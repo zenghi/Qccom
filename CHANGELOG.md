@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.32
+
+- Reserve space for both log scrollbars so they stay clear of the text.
+- Save toolbox pins in activity-bar order when they are added or removed.
+- Keep the debug command in the input field after sending.
+
 ## 1.9.31
 
 - Remove log tabs and buffered output for missing serial devices after scanning ports.

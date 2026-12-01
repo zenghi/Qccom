@@ -240,10 +240,12 @@ impl Default for ToolboxUi {
 }
 
 impl ToolboxCfg {
-    pub(super) fn pin_activity(&mut self, tool: Tool) {
-        if !self.activity_pins.contains(&tool) {
-            self.activity_pins.push(tool);
+    pub(super) fn pin_activity(&mut self, tool: Tool) -> bool {
+        if self.activity_pins.contains(&tool) {
+            return false;
         }
+        self.activity_pins.push(tool);
+        true
     }
 }
 
@@ -1885,9 +1887,9 @@ mod activity_tests {
     fn pinned_tools_round_trip_in_drop_order_without_duplicates() {
         let mut settings: ToolboxCfg = serde_json::from_str("{}").unwrap();
         assert!(settings.activity_pins.is_empty());
-        settings.pin_activity(Tool::Mqtt);
-        settings.pin_activity(Tool::Udp);
-        settings.pin_activity(Tool::Mqtt);
+        assert!(settings.pin_activity(Tool::Mqtt));
+        assert!(settings.pin_activity(Tool::Udp));
+        assert!(!settings.pin_activity(Tool::Mqtt));
         let saved = serde_json::to_string(&settings).unwrap();
         let restored: ToolboxCfg = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.activity_pins, [Tool::Mqtt, Tool::Udp]);

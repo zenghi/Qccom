@@ -3313,9 +3313,6 @@ impl App {
                         );
                         if send_now {
                             self.send_input(false);
-                            if !self.repeat {
-                                self.send_text.clear();
-                            }
                         }
                         r
                     } else {
@@ -3367,7 +3364,6 @@ impl App {
                     }
                     if !self.s.multiline && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         self.send_input(false);
-                        self.send_text.clear();
                         r.request_focus();
                     }
                     if stacked {
@@ -3395,7 +3391,6 @@ impl App {
                         }
                         if r.clicked() {
                             self.send_input(false);
-                            self.send_text.clear();
                         }
                         if !slim {
                             ui.add(egui::DragValue::new(&mut self.s.repeat_ms).range(10..=3_600_000).suffix(" ms").speed(10));
@@ -3837,35 +3832,31 @@ impl App {
 
         let inner = card_rect.shrink2(vec2(1.0, 6.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-        let spacing = child.spacing_mut();
-        spacing.item_spacing = vec2(0.0, 0.0);
-        // Virtual rows report the width of the currently visible lines. A scrollbar must never
-        // resize the viewport in response, or the next frame may measure a different set of rows.
-        spacing.scroll.floating = true;
-        spacing.scroll.floating_allocated_width = 0.0;
-        let serial_scroll_width = if self.s.transport == Transport::Serial {
-            const WIDTH: f32 = 10.0;
-            let scroll = &mut spacing.scroll;
-            scroll.floating_width = WIDTH;
-            scroll.bar_width = WIDTH;
-            scroll.handle_min_length = 30.0;
-            scroll.foreground_color = true;
-            scroll.dormant_handle_opacity = 0.72;
-            scroll.active_handle_opacity = 0.86;
-            scroll.interact_handle_opacity = 1.0;
-            scroll.dormant_background_opacity = 0.55;
-            scroll.active_background_opacity = 0.72;
-            scroll.interact_background_opacity = 0.86;
-            WIDTH + scroll.bar_inner_margin
-        } else {
-            0.0
+        let scroll = egui::style::ScrollStyle {
+            bar_width: 10.0,
+            bar_inner_margin: 8.0,
+            bar_outer_margin: 2.0,
+            handle_min_length: 30.0,
+            foreground_color: true,
+            ..egui::style::ScrollStyle::solid()
         };
+        let reserved = egui::Vec2::splat(scroll.allocated_width());
+        let viewport = Rect::from_min_size(inner.min, (inner.size() - reserved).max(egui::Vec2::ZERO));
+        child.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        child.spacing_mut().scroll = scroll;
+        child.visuals_mut().clip_rect_margin = 0.0;
         let digits = (self.buf.total().max(1) as f64).log10().floor() as usize + 1;
         let char_w = ui.fonts(|f| f.glyph_width(&font, '0'));
         let gutter = if self.s.show_ln { (digits.max(4) as f32) * char_w + 22.0 } else { 10.0 };
 
         let dragging = self.tsel.is_some_and(|s| s.drag);
-        let mut sa = egui::ScrollArea::both().auto_shrink([false, false]);
+        // Virtual rows only measure the lines on screen. Reserving both gutters keeps
+        // the viewport stable as scrolling exposes lines of different lengths.
+        let mut sa = egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .min_scrolled_width(0.0)
+            .min_scrolled_height(0.0)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
         let shift = ui.input(|i| i.modifiers.shift);
         let (pressed, down, ptr) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
         let mut clicked: Option<u64> = None;
@@ -3887,8 +3878,8 @@ impl App {
         let mut vis_first: Option<(u64, usize)> = None;
         let mut vis_last: Option<(u64, usize)> = None;
         // —— 快速滚动：Alt+滚轮 十倍速、翻页 / 首尾键、中键自动滚动 ——
-        let hovered = ui.rect_contains_pointer(inner);
-        let max_y = (n as f32 * row_h - inner.height()).max(0.0);
+        let hovered = ui.rect_contains_pointer(viewport);
+        let max_y = (n as f32 * row_h - viewport.height()).max(0.0);
         let mut want = if dragging {
             Some(self.log_scroll_y + self.drag_scroll)
         } else if self.auto_scroll && self.at_bottom {
@@ -3905,7 +3896,7 @@ impl App {
             })
         };
         if let Some(row) = self.scroll_to.take().and_then(|id| self.row_index(id)) {
-            want = Some(row as f32 * row_h - inner.height() / 3.0);
+            want = Some(row as f32 * row_h - viewport.height() / 3.0);
         }
         if hovered {
             let (alt, dy) = ui.input(|i| (i.modifiers.alt, i.raw_scroll_delta.y));
@@ -3918,7 +3909,7 @@ impl App {
             }
         }
         if ui.memory(|m| m.focused().is_none()) && self.goto_time.is_none() {
-            let page = (inner.height() - row_h * 2.0).max(row_h);
+            let page = (viewport.height() - row_h * 2.0).max(row_h);
             ui.input_mut(|i| {
                 if i.consume_key(Modifiers::NONE, Key::PageUp) {
                     want = Some(self.log_scroll_y - page);
@@ -3991,7 +3982,7 @@ impl App {
                 let text_pos = pos2(rect.left() + gutter, rect.center().y - galley.size().y / 2.0);
                 let nchars = galley.job.text.chars().count();
                 let char_at = |x: f32| galley.cursor_from_pos(vec2(x - text_pos.x, galley.size().y / 2.0)).ccursor.index.min(nchars);
-                if inner.y_range().contains(rect.center().y) {
+                if viewport.y_range().contains(rect.center().y) {
                     vis_first.get_or_insert((id, 0));
                     vis_last = Some((id, nchars));
                 }
@@ -4209,13 +4200,13 @@ impl App {
                 }
                 // 拖出日志区上下边缘：自动滚动，离得越远滚得越快
                 if let Some(pp) = ptr {
-                    if pp.y < inner.top() {
-                        self.drag_scroll = -((inner.top() - pp.y) * 0.5).clamp(4.0, 60.0);
+                    if pp.y < viewport.top() {
+                        self.drag_scroll = -((viewport.top() - pp.y) * 0.5).clamp(4.0, 60.0);
                         if let Some(f) = vis_first {
                             ts.b = f;
                         }
-                    } else if pp.y > inner.bottom() {
-                        self.drag_scroll = ((pp.y - inner.bottom()) * 0.5).clamp(4.0, 60.0);
+                    } else if pp.y > viewport.bottom() {
+                        self.drag_scroll = ((pp.y - viewport.bottom()) * 0.5).clamp(4.0, 60.0);
                         if let Some(l) = vis_last {
                             ts.b = l;
                         }
@@ -4292,8 +4283,7 @@ impl App {
             self.bottom_total = Some(self.buf.total());
         }
         if n as f32 * row_h > out.inner_rect.height() {
-            let mut rect = out.inner_rect;
-            rect.max.x -= serial_scroll_width;
+            let rect = out.inner_rect.translate(vec2(scroll.bar_inner_margin, 0.0));
             self.overview(ui, rect, n, open);
         }
         if let Some(a) = self.auto_anchor {
@@ -5232,8 +5222,10 @@ impl App {
                 });
             });
         if let Some(tool) = toolbox::activity_drop(ctx, bar.response.rect) {
-            self.s.tb.pin_activity(tool);
-            ctx.request_repaint();
+            if self.s.tb.pin_activity(tool) {
+                self.work.layout_changed_at = Some(Instant::now());
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -5265,6 +5257,7 @@ impl App {
                         r.context_menu(|ui| {
                             if ui.button(t("从活动栏取消固定")).clicked() {
                                 self.s.tb.activity_pins.retain(|&pin| pin != tool);
+                                self.work.layout_changed_at = Some(Instant::now());
                                 ui.close_menu();
                             }
                         });

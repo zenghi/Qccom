@@ -3832,13 +3832,22 @@ impl App {
 
         let inner = card_rect.shrink2(vec2(1.0, 6.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        const BAR_WIDTH: f32 = 10.0;
+        const BAR_INNER_MARGIN: f32 = 8.0;
+        const BAR_OUTER_MARGIN: f32 = 2.0;
+        // Egui's floating style enables translucency. Reserve enough space to
+        // keep even the expanded handle outside the clipped log.
         let scroll = egui::style::ScrollStyle {
-            bar_width: 10.0,
-            bar_inner_margin: 8.0,
-            bar_outer_margin: 2.0,
+            bar_width: BAR_WIDTH,
+            bar_inner_margin: BAR_INNER_MARGIN,
+            bar_outer_margin: BAR_OUTER_MARGIN,
             handle_min_length: 30.0,
-            foreground_color: true,
-            ..egui::style::ScrollStyle::solid()
+            floating_width: 6.0,
+            floating_allocated_width: BAR_WIDTH + BAR_INNER_MARGIN + BAR_OUTER_MARGIN,
+            dormant_handle_opacity: 0.47,
+            active_handle_opacity: 0.54,
+            interact_handle_opacity: 0.67,
+            ..egui::style::ScrollStyle::floating()
         };
         let reserved = egui::Vec2::splat(scroll.allocated_width());
         let viewport = Rect::from_min_size(inner.min, (inner.size() - reserved).max(egui::Vec2::ZERO));

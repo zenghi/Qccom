@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.33
+
+- Use translucent log scrollbars in both themes, with more contrast on hover and drag.
+
 ## 1.9.32
 
 - Reserve space for both log scrollbars so they stay clear of the text.

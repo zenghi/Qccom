@@ -1,9 +1,9 @@
 {
-  "version": "1.9.32",
+  "version": "1.9.33",
   "url": "https://order-1309900828.cos.ap-shanghai.myqcloud.com/qccom.exe",
-  "sha256": "71170be0fb1bee192314bf23d4d81ef40fef50a856c9f28ea7e0fa03c9e8e704",
+  "sha256": "847d30d98e6f230d073bbd3960473f3dc1dce978a1c48e0fd3eb022e4a813614",
   "size": 20340736,
   "date": "2026-12-01",
-  "notes": "日志横向和纵向滚动条独立留位，避免遮挡日志内容。\n工具箱拖到侧栏后保存固定顺序，重启恢复布局。\n调试命令发送后保留输入内容，可直接重复发送。",
+  "notes": "浅色和深色主题的日志滚动条恢复为半透明，悬停或拖动时提高对比度。横向与纵向滚动条各自留位，避免遮挡日志。",
   "force": false
 }

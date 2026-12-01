@@ -1789,6 +1789,9 @@ mod tests {
         let settings = Settings { telemetry: false, auto_update: false, ..Default::default() };
         let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::with_settings(&ctx, settings, vec![], vec![]);
+        let keep_port = PortEntry { name: "COM2".into(), desc: String::new() };
+        let missing_port = PortEntry { name: "COM3".into(), desc: String::new() };
+        app.on_ports(vec![keep_port.clone(), missing_port.clone()]);
         app.choose_serial_port("COM2", false);
         let keep = app.session_slot;
         app.serial_opened = true;
@@ -1799,7 +1802,7 @@ mod tests {
         app.buf.sys("old device data");
         app.tv.feed(b"old terminal data");
         app.reconnect = Some(("COM3".into(), Instant::now()));
-        app.on_ports(vec![PortEntry { name: "COM2".into(), desc: String::new() }]);
+        app.on_ports(vec![keep_port.clone()]);
         assert_eq!(app.session_slot, keep);
         assert_eq!(app.serial_log_slots(), [keep]);
         assert_eq!(app.buf.get(0).unwrap().plain, "still available");
@@ -1808,6 +1811,58 @@ mod tests {
             assert_eq!(app.buf.total(), app.buf.dropped);
             assert!(app.tv.screen_text().is_empty());
         });
+
+        app.on_ports(vec![keep_port, missing_port]);
+        assert_eq!(app.session_slot, missing);
+        assert_eq!(app.s.port, "COM3");
+        assert_eq!(app.serial_log_slots(), [keep, missing]);
+        assert!(app.reconnect.is_some());
+        assert_eq!(app.buf.total() - app.buf.dropped, 1);
+        assert!(app.buf.get(app.buf.dropped).unwrap().plain.ends_with("COM3"));
+    }
+
+    #[test]
+    fn replug_restores_a_closed_port_log_without_switching_away_from_an_open_port() {
+        for fallback_open in [false, true] {
+            let settings = Settings { telemetry: false, auto_update: false, auto_reconnect: false, follow_new_port: false, ..Default::default() };
+            let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+            let mut app = App::with_settings(&ctx, settings, vec![], vec![]);
+            let port = |name: &str| PortEntry { name: name.into(), desc: String::new() };
+            app.on_ports(vec![port("COM2"), port("COM3")]);
+            let fallback = app.selected_serial;
+            app.serial_opened = true;
+            app.buf.sys("other device log");
+            app.choose_serial_port("COM3", false);
+            let returning = app.selected_serial;
+            app.serial_opened = true;
+            app.s.cfg.baud = 230_400;
+            app.buf.sys("stale device log");
+            app.on_ports(vec![port("COM2")]);
+            assert_eq!(app.selected_serial, fallback);
+            assert_eq!(app.serial_log_slots(), [fallback]);
+            assert_eq!(app.current_layout().serial_tabs, ["COM2"]);
+
+            let (cmd, _commands) = std::sync::mpsc::channel();
+            if fallback_open {
+                app.conn = Some(crate::serial::Connection { cmd });
+            }
+            app.on_ports(vec![port("COM2"), port("COM3"), port("COM4")]);
+            let expected = if fallback_open { fallback } else { returning };
+            assert_eq!(app.selected_serial, expected);
+            assert_eq!(app.session_slot, expected);
+            assert_eq!(app.serial_log_slots(), [fallback, returning]);
+            app.with_session(returning, |app| {
+                assert_eq!(app.s.cfg.baud, 230_400);
+                assert!(app.conn.is_none() && app.reconnect.is_none());
+                assert_eq!(app.buf.total() - app.buf.dropped, 1);
+                assert!(app.buf.get(app.buf.dropped).unwrap().plain.ends_with("COM3"));
+            });
+            app.with_session(fallback, |app| {
+                assert_eq!(app.conn.is_some(), fallback_open);
+                assert_eq!(app.buf.get(0).unwrap().plain, "other device log");
+                assert!(app.buf.get(1).unwrap().plain.ends_with("COM4"));
+            });
+        }
     }
 
     #[test]

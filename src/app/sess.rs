@@ -392,7 +392,7 @@ impl App {
             || self.is_mapping_monitor(name)
     }
 
-    pub(super) fn prune_missing_serial_ports(&mut self) {
+    pub(super) fn prune_missing_serial_ports(&mut self, remember_selection: bool) {
         let missing: Vec<_> = self.serial_tabs.iter().copied().filter(|&slot| !self.serial_port_present(self.serial_port_for(slot))).collect();
         if missing.is_empty() {
             return;
@@ -401,6 +401,9 @@ impl App {
             self.remove_serial_pane(slot);
         }
         if missing.contains(&self.selected_serial) {
+            if remember_selection && (self.serial_replug.is_none() || self.slot_online(0)) {
+                self.serial_replug = Some(self.selected_serial);
+            }
             self.selected_serial = self.serial_tabs.iter().copied()
                 .find(|slot| !missing.contains(slot) && !self.serial_tab_docked(*slot))
                 .unwrap_or_else(|| self.new_serial_log_slot());
@@ -409,12 +412,13 @@ impl App {
             self.use_session(self.selected_serial);
         }
         for slot in missing {
+            let returning = self.serial_replug == Some(slot);
             let waiting = self.with_session(slot, |app| {
-                if app.conn.is_none() && app.reconnect.is_none() && app.autobaud.is_none() && app.lent.is_none() {
+                if !returning && app.conn.is_none() && app.reconnect.is_none() && app.autobaud.is_none() && app.lent.is_none() {
                     return false;
                 }
-                // Keep an in-flight connection or reconnect in the background, with no
-                // device tab or old log visible while the port is absent.
+                // Keep the settings and any pending reconnect in the background.
+                // The device tab and old log stay hidden while the port is absent.
                 app.clear();
                 app.tv.reset();
                 app.paused = false;
@@ -571,6 +575,9 @@ impl App {
         self.stop_serial_tab_mapping(slot);
         self.remove_serial_pane(slot);
         self.serial_tabs.remove(index);
+        if self.serial_replug == Some(slot) {
+            self.serial_replug = None;
+        }
         if slot == self.session_slot {
             let opened: Vec<_> = self.serial_log_slots().into_iter().filter(|&slot| !self.serial_tab_docked(slot)).collect();
             let next = opened

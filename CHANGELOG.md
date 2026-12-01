@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.34
+
+- Restore the selected serial port's log when the device is plugged back in and the current port is idle.
+- Keep the current log selected when its serial connection is open.
+
 ## 1.9.33
 
 - Use translucent log scrollbars in both themes, with more contrast on hover and drag.

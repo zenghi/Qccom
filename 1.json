@@ -1,9 +1,9 @@
 {
-  "version": "1.9.33",
+  "version": "1.9.34",
   "url": "https://order-1309900828.cos.ap-shanghai.myqcloud.com/qccom.exe",
-  "sha256": "847d30d98e6f230d073bbd3960473f3dc1dce978a1c48e0fd3eb022e4a813614",
-  "size": 20340736,
+  "sha256": "b5cfbbd9a93051a25df8f69687721e1a6e14758514efb9b95f118ccd1eb7f778",
+  "size": 20341760,
   "date": "2026-12-01",
-  "notes": "浅色和深色主题的日志滚动条恢复为半透明，悬停或拖动时提高对比度。横向与纵向滚动条各自留位，避免遮挡日志。",
+  "notes": "串口掉线后，同一 COM 口回插时恢复日志页和串口参数。当前串口空闲时自动切回回插的端口，当前串口已打开时继续显示它的日志。",
   "force": false
 }

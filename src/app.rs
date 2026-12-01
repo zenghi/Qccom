@@ -372,6 +372,8 @@ pub struct App {
     buf: LogBuf,
     ports: Vec<PortEntry>,
     ports_seen: bool,
+    /// Selected serial session waiting for its port to reappear.
+    serial_replug: Option<usize>,
     port_updates: Receiver<Vec<PortEntry>>,
     /// 命令行指定的端口（比如 Linux 的 /dev/pts/3 虚拟串口，系统扫描不到）
     extra_port: Option<String>,
@@ -619,6 +621,7 @@ impl App {
             buf,
             ports: vec![],
             ports_seen: false,
+            serial_replug: None,
             port_updates,
             extra_port,
             evt_tx,
@@ -1315,16 +1318,30 @@ impl App {
             self.note_plugs(&old, &list);
         }
         self.ports = list;
-        self.prune_missing_serial_ports();
+        self.prune_missing_serial_ports(!first_scan);
         self.with_slot(0, |app| app.select_after_port_scan(first_scan, &new));
     }
 
     fn select_after_port_scan(&mut self, first_scan: bool, new: &[String]) {
         let empty_log = self.buf.total() == self.buf.dropped;
+        let replugged = self.serial_replug.filter(|&slot| new.iter().any(|name| sess::serial_name_eq(self.serial_port_for(slot), name)));
         if !first_scan {
             for n in new {
-                self.buf.sys(tf("检测到串口 {}", &[&n]));
+                if replugged.is_none_or(|slot| !sess::serial_name_eq(self.serial_port_for(slot), n)) {
+                    self.buf.sys(tf("检测到串口 {}", &[&n]));
+                }
             }
+        }
+        if let Some(slot) = replugged {
+            self.serial_replug = None;
+            self.with_session(slot, |app| {
+                app.serial_opened = true;
+                app.buf.sys(tf("检测到串口 {}", &[&app.s.port]));
+            });
+            if !self.can_send() && self.autobaud.is_none() {
+                self.use_session(slot);
+            }
+            return;
         }
         if self.conn.is_some() || self.autobaud.is_some() || self.reconnect.is_some() {
             return;
@@ -1333,7 +1350,11 @@ impl App {
             !self.serial_port_busy(name)
                 && !self.serial_tabs.iter().any(|&slot| slot != self.session_slot && sess::serial_name_eq(self.serial_port_for(slot), name))
         };
-        if !first_scan && self.serial_tabs.len() == 1 && self.s.follow_new_port && empty_log {
+        if !first_scan
+            && self.s.follow_new_port
+            && empty_log
+            && self.serial_tabs.iter().filter(|&&slot| self.serial_port_present(self.serial_port_for(slot))).take(2).count() == 1
+        {
             if let Some(name) = new.iter().find(|name| free(name)) {
                 if self.serial_opened {
                     self.choose_serial_port(name, false);
@@ -5742,8 +5763,7 @@ impl eframe::App for App {
                 self.handle_req(r);
             }
         }
-        let port_updates = self.port_updates.try_iter().last();
-        if let Some(ports) = port_updates {
+        while let Ok(ports) = self.port_updates.try_recv() {
             self.on_ports(ports);
         }
         self.tick_background();

@@ -162,6 +162,7 @@ pub struct GitView {
     branch_filter: String,
     confirm: Option<Confirm>,
     checkout_error: Option<String>,
+    occupied_worktree: Option<(String, String)>,
     busy: Option<String>,
     scroll_to_sel: bool,
     activated: bool,
@@ -218,6 +219,7 @@ impl GitView {
             branch_filter: String::new(),
             confirm: None,
             checkout_error: None,
+            occupied_worktree: None,
             busy: None,
             scroll_to_sel: false,
             activated: false,
@@ -289,6 +291,7 @@ impl GitView {
         self.limit = PAGE;
         self.confirm = None;
         self.checkout_error = None;
+        self.occupied_worktree = None;
         self.busy = None;
         self.ops = Default::default();
         self.watcher = None;
@@ -620,6 +623,12 @@ impl GitView {
 
     fn ask_checkout(&mut self, b: &Branch) {
         let (args, target) = git::switch_args(b, &self.branches);
+        if b.kind != RefKind::Tag {
+            if let Some(used) = self.branches.iter().find(|x| x.kind == RefKind::Local && x.name == target && !x.head && !x.worktree.is_empty()) {
+                self.occupied_worktree = Some((target, used.worktree.clone()));
+                return;
+            }
+        }
         let mut body = tf("将当前分支切换到「{}」。", &[&target]);
         if b.kind == RefKind::Remote {
             body.push('\n');
@@ -628,12 +637,6 @@ impl GitView {
         if b.kind == RefKind::Tag {
             body.push('\n');
             body.push_str(&t("标签会以“分离头指针”方式检出，适合查看旧版本代码。"));
-        }
-        if b.kind != RefKind::Tag {
-            if let Some(used) = self.branches.iter().find(|x| x.kind == RefKind::Local && x.name == target && !x.head && !x.worktree.is_empty()) {
-                body.push_str("\n\n");
-                body.push_str(&tf("该分支已在工作树 {} 中使用。可打开该目录继续工作，或先在其中切换到其他分支。", &[&used.worktree]));
-            }
         }
         let n = self.dirty_count();
         if n > 0 {
@@ -736,6 +739,7 @@ impl GitView {
                 self.checkout_error = None;
             }
         }
+        self.occupied_worktree_modal(ctx);
         self.confirm_modal(ctx);
         self.tag_window(ctx);
         if ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
@@ -1719,6 +1723,35 @@ impl GitView {
             } else {
                 self.toast(t("文件在工作区里已不存在"), WARN());
             }
+        }
+    }
+
+    fn occupied_worktree_modal(&mut self, ctx: &egui::Context) {
+        let Some((branch, path)) = &self.occupied_worktree else { return };
+        let mut refresh = false;
+        let mut close = false;
+        let dialog = egui::Modal::new(egui::Id::new("git-occupied-worktree")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading(branch.as_str());
+            ui.label(tf("该分支已在工作树 {} 中使用。可打开该目录继续工作，或先在其中切换到其他分支。", &[path]));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(t("复制路径")).clicked() {
+                    ctx.copy_text(path.clone());
+                }
+                if ui.button(t("刷新")).clicked() {
+                    refresh = true;
+                }
+                if ui.button(t("关闭")).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if refresh || close || dialog.should_close() {
+            self.occupied_worktree = None;
+        }
+        if refresh {
+            self.load_branches();
         }
     }
 

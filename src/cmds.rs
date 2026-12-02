@@ -1,5 +1,7 @@
 //! 快捷命令面板：多组自定义命令，一键发送，可整组依次发送。
 
+mod llcom;
+
 use crate::i18n::{t, tf};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Rect, RichText, Sense, Shape};
 use serde::{Deserialize, Serialize};
@@ -121,16 +123,28 @@ pub struct CmdPanel {
     /// 正在编辑：(组, 命令下标；None 表示新建, 草稿)
     editing: Option<(usize, Option<usize>, QuickCmd)>,
     renaming: Option<(usize, String)>,
+    import: Option<llcom::Preview>,
+    import_error: Option<String>,
 }
 
 impl CmdPanel {
-    pub fn ui(&mut self, ui: &mut egui::Ui, groups: &mut Vec<CmdGroup>, cur: &mut usize, connected: bool, sending_seq: Option<(usize, usize)>) -> Option<CmdAction> {
+    pub fn ui(&mut self, ui: &mut egui::Ui, groups: &mut Vec<CmdGroup>, cur: &mut usize, online: impl Fn(Option<u8>) -> bool, sending_seq: Option<(usize, usize)>) -> Option<CmdAction> {
         let mut action = None;
         if groups.is_empty() {
             groups.push(CmdGroup::default());
         }
         *cur = (*cur).min(groups.len() - 1);
 
+        if let Some(preview) = &self.import {
+            if let Some(append) = preview.ui(ui, &groups[*cur].name) {
+                if let Some(preview) = self.import.take() {
+                    if append {
+                        preview.append(&mut groups[*cur]);
+                    }
+                }
+            }
+            return None;
+        }
         // 标题
         // 分组标签
         ui.horizontal_wrapped(|ui| {
@@ -194,7 +208,21 @@ impl CmdPanel {
                 self.renaming = Some((*cur, groups[*cur].name.clone()));
             }
         });
-        ui.label(RichText::new(t("双击分组名可重命名，右键更多操作")).small().color(TEXT3()));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(t("双击分组名可重命名，右键更多操作")).small().color(TEXT3()));
+            if ui.small_button(t("导入 LLCOM 命令表")).clicked() {
+                if let Some(path) = crate::diagnostics::file_dialog().add_filter("LLCOM", &["lclst"]).pick_file() {
+                    self.import_error = None;
+                    match llcom::Preview::open(&path, &groups[*cur].cmds) {
+                        Ok(preview) => self.import = Some(preview),
+                        Err(err) => self.import_error = Some(err),
+                    }
+                }
+            }
+        });
+        if let Some(err) = &self.import_error {
+            ui.colored_label(ERR(), err);
+        }
         ui.add_space(8.0);
 
         let gi = *cur;
@@ -210,7 +238,11 @@ impl CmdPanel {
                 .stroke(st(1.0, VIOLET().gamma_multiply(0.35)))
                 .corner_radius(CornerRadius::same(6))
                 .min_size(vec2(0.0, 26.0));
-            if ui.add_enabled(connected && !groups[gi].cmds.is_empty(), b).on_hover_text(t("按顺序发送本组全部命令")).clicked() {
+            if ui
+                .add_enabled(!groups[gi].cmds.is_empty() && groups[gi].cmds.iter().all(|cmd| online(cmd.target)), b)
+                .on_hover_text(t("按顺序发送本组全部命令"))
+                .clicked()
+            {
                 action = Some(CmdAction::SendAll(gi));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -237,7 +269,8 @@ impl CmdPanel {
                     continue;
                 }
                 let c = &groups[gi].cmds[ci];
-                let r = cmd_card(ui, c, Some(ci), connected, t("连接串口后可发送；右键编辑"));
+                let connected = online(c.target);
+                let r = cmd_card(ui, c, Some(ci), connected, t("目标连接未就绪；右键编辑"));
                 if r.clicked() {
                     if connected {
                         action = Some(CmdAction::Send(c.clone()));

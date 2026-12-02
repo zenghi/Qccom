@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0 (unreleased)
+
+- Streamline the connection controls, status bar and empty log view. Preview the actual outgoing bytes, line endings and destination before sending a command.
+- Switch Git branches from compact views. Protect unsaved editor buffers and ignored working files, and identify branches already checked out in another worktree.
+- Preview LLCOM quick-send lists before importing commands into a group. Preserve command order and report duplicates, skipped entries and script references.
+- Process batches of short serial frames without shifting the remaining buffer after every frame.
+
 ## 1.9.34
 
 - Restore the selected serial port's log when the device is plugged back in and the current port is idle.

@@ -369,13 +369,9 @@ impl LogBuf {
         // 隔了很久才来的数据：之前没收全的半帧丢掉（作为一行原样显示）
         let stale = self.last_rx.is_some_and(|t| now.duration_since(t).as_millis() > f.timeout_ms as u128);
         self.last_rx = Some(now);
-        let mut out = vec![];
-        if stale && !f.pending.is_empty() {
-            out.push((std::mem::take(&mut f.pending), None));
-        }
+        let partial = (stale && !f.pending.is_empty()).then(|| (std::mem::take(&mut f.pending), None));
         f.pending.extend_from_slice(data);
-        out.extend(f.drain());
-        for (raw, ok) in out {
+        for (raw, ok) in partial.into_iter().chain(f.drain()) {
             self.close_open();
             let mut l = Line::new(Dir::Rx, raw, enc);
             l.check_ok = ok;
@@ -515,8 +511,11 @@ impl Framer {
     /// 切出所有完整的帧：(字节, 校验是否通过)；帧头前面的杂数据单独成一行（校验 None）
     fn drain(&mut self) -> Vec<(Vec<u8>, Option<bool>)> {
         let mut out = vec![];
+        // Walk the batch in place. Removing each frame individually shifts every
+        // remaining byte once per frame on high-throughput binary streams.
+        let mut consumed = 0;
         loop {
-            let b = &self.pending;
+            let b = &self.pending[consumed..];
             let start = if self.header.is_empty() {
                 Some(0)
             } else {
@@ -526,30 +525,33 @@ impl Framer {
                 // 没找到帧头：保留可能是帧头开头的最后几个字节，其余算杂数据
                 let keep = self.header.len().saturating_sub(1).min(b.len());
                 if b.len() > keep + 256 {
-                    let junk: Vec<u8> = self.pending.drain(..b.len() - keep).collect();
-                    out.push((junk, None));
+                    let n = b.len() - keep;
+                    out.push((b[..n].to_vec(), None));
+                    consumed += n;
                 }
                 break;
             };
             if start > 0 {
-                let junk: Vec<u8> = self.pending.drain(..start).collect();
-                out.push((junk, None));
+                out.push((b[..start].to_vec(), None));
+                consumed += start;
                 continue;
             }
             let Some(n) = self.frame_len(b) else { break };
             if n > 65536 {
                 // 长度字段明显不对：跳过这个帧头继续找
-                let junk: Vec<u8> = self.pending.drain(..self.header.len().max(1)).collect();
-                out.push((junk, Some(false)));
+                let skip = self.header.len().max(1);
+                out.push((b[..skip].to_vec(), Some(false)));
+                consumed += skip;
                 continue;
             }
             if b.len() < n {
                 break;
             }
-            let frame: Vec<u8> = self.pending.drain(..n).collect();
-            let ok = self.check.verify(&frame);
-            out.push((frame, Some(ok)));
+            let frame = &b[..n];
+            out.push((frame.to_vec(), Some(self.check.verify(frame))));
+            consumed += n;
         }
+        self.pending.drain(..consumed);
         out
     }
 }
@@ -835,6 +837,49 @@ mod tests {
         b.push_rx(&rest, Encoding::Utf8);
         assert_eq!(b.lines.len(), 3);
         assert_eq!(b.lines[2].check_ok, Some(false));
+    }
+
+    #[test]
+    fn frame_batch_preserves_junk_checks_and_split_header() {
+        use crate::checksum::Check;
+        let mut framer = Framer::new(vec![0xaa, 0x55], LenSpec::Fixed(4), Check::Sum8, 1000);
+        let valid = [0xaa, 0x55, 1, 0];
+        let invalid = [0xaa, 0x55, 1, 1];
+        framer.pending.extend(valid.repeat(512));
+        framer.pending.extend(invalid);
+        framer.pending.extend([7; 257]);
+        framer.pending.push(0xaa);
+        let frames = framer.drain();
+        assert_eq!(frames.len(), 514);
+        assert!(frames[..512].iter().all(|(bytes, ok)| bytes == &valid && *ok == Some(true)));
+        assert_eq!(frames[512], (invalid.to_vec(), Some(false)));
+        assert_eq!(frames[513], (vec![7; 257], None));
+        assert_eq!(framer.pending, [0xaa]);
+        framer.pending.extend(&valid[1..]);
+        assert_eq!(framer.drain(), [(valid.to_vec(), Some(true))]);
+        assert!(framer.pending.is_empty());
+    }
+
+    #[test]
+    #[ignore = "manual release-mode throughput measurement"]
+    fn benchmark_short_frame_batches() {
+        use crate::checksum::Check;
+        let frame = [0xaa, 0x55, 1, 2, 3, 4, 5, 14];
+        for count in [512, 8192] {
+            let input = frame.repeat(count);
+            let mut framer = Framer::new(vec![0xaa, 0x55], LenSpec::Fixed(frame.len()), Check::Sum8, 1000);
+            let mut times = Vec::new();
+            for _ in 0..31 {
+                framer.pending.extend_from_slice(&input);
+                let start = std::time::Instant::now();
+                let frames = std::hint::black_box(framer.drain());
+                times.push(start.elapsed());
+                assert_eq!(frames.len(), count);
+                assert!(frames.iter().all(|(_, ok)| *ok == Some(true)));
+            }
+            times.sort_unstable();
+            eprintln!("{count} eight-byte frames, median of 31 batches: {:?}", times[15]);
+        }
     }
 
     #[test]

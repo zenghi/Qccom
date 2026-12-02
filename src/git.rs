@@ -44,6 +44,7 @@ pub struct Branch {
     pub hash: String,
     pub upstream: String,
     pub upstream_ref: String,
+    pub worktree: String,
     pub ahead: u32,
     pub behind: u32,
     pub gone: bool,
@@ -60,12 +61,12 @@ pub enum RefKind {
 }
 
 pub fn branches(root: &Path) -> Result<Vec<Branch>, String> {
-    let fmt = "%(refname)%00%(symref)%00%(HEAD)%00%(objectname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)%00%(contents:subject)%00%(upstream)";
+    let fmt = "%(refname)%00%(symref)%00%(HEAD)%00%(objectname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)%00%(contents:subject)%00%(upstream)%00%(worktreepath)";
     let out = git(root, &["for-each-ref", &format!("--format={fmt}"), "--sort=-committerdate", "refs/heads", "refs/remotes", "refs/tags"])?;
     let mut v = vec![];
     for l in out.lines() {
         let f: Vec<&str> = l.split('\0').collect();
-        if f.len() < 9 || !f[1].is_empty() {
+        if f.len() < 10 || !f[1].is_empty() {
             continue;
         }
         let (kind, name) = if let Some(n) = f[0].strip_prefix("refs/heads/") {
@@ -86,6 +87,7 @@ pub fn branches(root: &Path) -> Result<Vec<Branch>, String> {
             hash: f[3].into(),
             upstream: f[4].into(),
             upstream_ref: f[8].into(),
+            worktree: f[9].into(),
             ahead,
             behind,
             gone,
@@ -97,14 +99,14 @@ pub fn branches(root: &Path) -> Result<Vec<Branch>, String> {
 }
 
 pub fn switch_args(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
-    let local_switch = |name: &str| (vec!["switch".into(), "--no-guess".into(), "--".into(), name.into()], name.into());
+    let local_switch = |name: &str| (vec!["switch".into(), "--no-overwrite-ignore".into(), "--no-guess".into(), "--".into(), name.into()], name.into());
     match b.kind {
         RefKind::Local => local_switch(&b.name),
-        RefKind::Tag => (vec!["switch".into(), "--detach".into(), "--".into(), b.refname.clone()], b.name.clone()),
+        RefKind::Tag => (vec!["switch".into(), "--no-overwrite-ignore".into(), "--detach".into(), "--".into(), b.refname.clone()], b.name.clone()),
         RefKind::Remote => {
             let local = b.name.split_once('/').map_or(b.name.as_str(), |(_, branch)| branch);
             let locals = || branches.iter().filter(|x| x.kind == RefKind::Local);
-            if let Some(tracker) = locals().filter(|x| x.upstream_ref == b.refname).min_by_key(|x| x.name != local) {
+            if let Some(tracker) = locals().filter(|x| x.upstream_ref == b.refname).min_by_key(|x| (!x.head && !x.worktree.is_empty(), !x.head, x.name != local)) {
                 return local_switch(&tracker.name);
             }
             let available = |name: &str| {
@@ -118,9 +120,28 @@ pub fn switch_args(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
                 let base = b.name.replace('/', "-");
                 (1..).map(|i| if i == 1 { base.clone() } else { format!("{base}-{i}") }).find(|n| available(n)).unwrap()
             };
-            (vec!["switch".into(), "-c".into(), target.clone(), "--track".into(), "--".into(), b.refname.clone()], target)
+            (vec!["switch".into(), "--no-overwrite-ignore".into(), "-c".into(), target.clone(), "--track".into(), "--".into(), b.refname.clone()], target)
         }
     }
+}
+
+/// Git protects worktree changes, but cannot see unsaved editor buffers.
+pub fn switch(root: &Path, args: &[&str], unsaved: &[PathBuf]) -> Result<String, String> {
+    let paths: Vec<_> = unsaved.iter().filter_map(|p| p.strip_prefix(root).ok()).collect();
+    if !paths.is_empty() {
+        let target = args.last().ok_or_else(|| t("缺少目标分支"))?;
+        let target = if args.contains(&"--no-guess") { format!("refs/heads/{target}") } else { target.to_string() };
+        let mut diff = vec!["--literal-pathspecs", "diff", "--cached", "--no-renames", "--name-only", "-z", &target, "--"];
+        for path in &paths {
+            diff.push(path.to_str().ok_or_else(|| t("请先保存未保存的文件"))?);
+        }
+        let changed = git(root, &diff)?;
+        if !changed.is_empty() {
+            let files = changed.trim_end_matches('\0').replace('\0', ", ");
+            return Err(format!("{}\n{}", tf("目标版本会更改尚未保存的文件：{}", &[&files]), t("请先保存未保存的文件")));
+        }
+    }
+    git(root, args)
 }
 
 /// "[ahead 2, behind 1]" / "[gone]"
@@ -499,6 +520,55 @@ mod tests {
     }
 
     #[test]
+    fn switch_protects_ignored_files_buffers_and_other_worktrees() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.name", "Tester"]);
+        run(&["config", "user.email", "tester@example.invalid"]);
+        std::fs::write(root.join(".gitignore"), "board.local\n").unwrap();
+        std::fs::write(root.join("main.c"), "base").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "base"]);
+        run(&["switch", "-qc", "topic"]);
+        std::fs::write(root.join("main.c"), "topic").unwrap();
+        std::fs::write(root.join("board.local"), "tracked").unwrap();
+        run(&["add", "-f", "board.local"]);
+        run(&["commit", "-qam", "topic"]);
+        run(&["switch", "-q", "main"]);
+        let refs = branches(root).unwrap();
+        let topic = refs.iter().find(|b| b.name == "topic").unwrap();
+        let (args, _) = switch_args(topic, &refs);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        assert!(switch(root, &args, &[root.join("main.c")]).unwrap_err().contains("main.c"));
+        assert_eq!(run(&["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        std::fs::write(root.join("board.local"), "local settings").unwrap();
+        assert!(switch(root, &args, &[]).is_err());
+        assert_eq!(std::fs::read(root.join("board.local")).unwrap(), b"local settings");
+        std::fs::remove_file(root.join("board.local")).unwrap();
+        std::fs::write(root.join("main.c"), "on disk changes").unwrap();
+        assert!(switch(root, &args, &[]).is_err());
+        assert_eq!(std::fs::read(root.join("main.c")).unwrap(), b"on disk changes");
+        std::fs::write(root.join("main.c"), "base").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        run(&["worktree", "add", "--quiet", other.path().to_str().unwrap(), "topic"]);
+        assert!(switch(root, &args, &[]).is_err());
+        run(&["remote", "add", "origin", "."]);
+        run(&["update-ref", "refs/remotes/origin/topic", "refs/heads/topic"]);
+        run(&["branch", "--set-upstream-to=origin/topic", "topic"]);
+        run(&["branch", "--track", "available", "origin/topic"]);
+        let refs = branches(root).unwrap();
+        let remote = refs.iter().find(|b| b.name == "origin/topic").unwrap();
+        let (args, target) = switch_args(remote, &refs);
+        assert_eq!(target, "available");
+        std::fs::write(root.join(".gitignore"), "board.local\nlocal.log\n").unwrap();
+        switch(root, &args.iter().map(String::as_str).collect::<Vec<_>>(), &[root.join(".gitignore")]).unwrap();
+        assert_eq!(run(&["symbolic-ref", "--short", "HEAD"]).trim(), "available");
+        assert_eq!(std::fs::read_to_string(root.join(".gitignore")).unwrap(), "board.local\nlocal.log\n");
+    }
+
+    #[test]
     fn real_repo() {
         // 在临时目录建一个小仓库，确认整套命令能跑通
         let dir = std::env::temp_dir().join(format!("qccom-git-test-{}", std::process::id()));
@@ -537,7 +607,7 @@ mod tests {
             let branches = branches(&dir).unwrap();
             let b = branches.iter().find(|b| b.kind == kind && b.name == name).unwrap();
             let (args, target) = switch_args(b, &branches);
-            run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            switch(&dir, &args.iter().map(String::as_str).collect::<Vec<_>>(), &[]).unwrap();
             target
         };
         assert_eq!(checkout(RefKind::Tag, "dev"), "dev");

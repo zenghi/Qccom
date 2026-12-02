@@ -352,6 +352,7 @@ mod toolbox5;
 mod work;
 mod workui;
 mod preview_ui;
+mod send_preview;
 
 /// 日志里按字选择的范围：(行号, 字符位置)，字符位置按这一行显示出来的文字计（含时间戳等前缀）
 #[derive(Clone, Copy, PartialEq)]
@@ -438,7 +439,7 @@ pub struct App {
     ble: Option<crate::ble::Hub>,
     ble_filter: String,
     /// 整组依次发送的队列：(组, 剩余数据, 下一条的时间)
-    seq: Option<(usize, VecDeque<Vec<u8>>, Instant)>,
+    seq: Option<(usize, VecDeque<sess::QueuedSend>, Instant)>,
     last_rx_at: Option<Instant>,
     last_tx_at: Option<Instant>,
     at_bottom: bool,
@@ -1031,39 +1032,44 @@ impl App {
         false
     }
 
-    fn send_data(&mut self, data: Vec<u8>, echo: bool) {
+    fn send_data(&mut self, data: Vec<u8>, echo: bool) -> bool {
         if data.is_empty() {
-            return;
+            return true;
         }
         if let Some(conn) = &self.conn {
-            if self.s.transport == Transport::Serial && self.vcom.is_some() {
-                if conn.cmd.send(Cmd::SendObserved(data)).is_err() {
-                    self.toast(t("未连接"), WARN());
-                }
+            let sent = if self.s.transport == Transport::Serial && self.vcom.is_some() {
+                conn.cmd.send(Cmd::SendObserved(data)).is_ok()
             } else if echo && matches!(self.s.transport, Transport::TcpClient | Transport::TcpServer) {
-                if self.connected.is_none() || conn.cmd.send(Cmd::SendObserved(data)).is_err() {
-                    self.toast(t("未连接"), WARN());
-                }
+                self.connected.is_some() && conn.cmd.send(Cmd::SendObserved(data)).is_ok()
             } else if echo {
                 if conn.cmd.send(Cmd::Send(data.clone())).is_ok() {
                     self.record_tx(data);
+                    return true;
                 }
+                false
             } else {
                 let len = data.len();
                 if conn.cmd.send(Cmd::Send(data)).is_ok() {
                     self.note_tx(len);
+                    return true;
                 }
+                false
+            };
+            if !sent {
+                self.toast(t("未连接"), WARN());
             }
-            return;
+            return sent;
         }
         #[cfg(windows)]
         if self.s.transport == Transport::Serial && self.mappings.serial_view_port(&self.s.port).is_some() {
             if let Err(error) = self.mappings.send_serial(&self.s.port, data) {
                 self.toast(error, WARN());
+                return false;
             }
-            return;
+            return true;
         }
         self.toast(t("未连接"), WARN());
+        false
     }
 
     fn note_tx(&mut self, len: usize) {
@@ -1077,58 +1083,22 @@ impl App {
     }
 
     fn send_input(&mut self, from_timer: bool) {
-        let text = self.send_text.clone();
-        let multi = self.s.multiline && text.contains('\n');
-        // 多行逐行发送：每行一包，按间隔排队
-        if multi && self.s.line_by_line {
-            let mut q = VecDeque::new();
-            for line in text.lines().filter(|l| !l.trim().is_empty()) {
-                match self.encode_input(line) {
-                    Ok(d) => q.push_back(d),
-                    Err(e) => {
-                        self.repeat = false;
-                        self.toast(e, ERR());
-                        return;
-                    }
-                }
-            }
-            if !from_timer {
-                self.remember(text);
-            }
-            self.hist_pos = None;
-            if !self.can_send() {
-                self.toast(t("未连接"), WARN());
-                return;
-            }
-            self.seq = Some((usize::MAX, q, Instant::now()));
-            return;
-        }
-        let data = if multi && !self.s.hex_send {
-            // 整段一起发：行与行之间用所选的换行符
-            let le = self.line_ending();
-            let sep = if le == LineEnding::None {
-                "\n".to_string()
-            } else {
-                String::from_utf8_lossy(le.bytes()).into_owned()
-            };
-            let joined = text.lines().collect::<Vec<_>>().join(&sep);
-            self.encode_input(&joined)
-        } else {
-            self.encode_input(&text)
-        };
-        let data = match data {
-            Ok(d) => d,
-            Err(e) => {
+        let packets = match self.prepare_input(&self.send_text) {
+            Ok(packets) => packets,
+            Err(error) => {
                 self.repeat = false;
-                self.toast(e, ERR());
+                self.toast(error, ERR());
                 return;
             }
         };
-        if !from_timer && !text.is_empty() {
-            self.remember(text);
+        if !from_timer && !self.send_text.is_empty() {
+            self.remember(self.send_text.clone());
         }
         self.hist_pos = None;
-        self.send_bytes(data);
+        match packets {
+            send_preview::Packets::Single(data) => self.send_bytes(data),
+            send_preview::Packets::Lines(lines) => self.queue_input_lines(lines),
+        }
     }
 
     /// 命令栏的一段文字 → 要发的字节（HEX 模式自动加校验，文本模式加换行符）
@@ -1163,12 +1133,11 @@ impl App {
     }
 
     fn send_quick(&mut self, c: &QuickCmd) {
-        match c.bytes(self.s.encoding, self.line_ending()) {
-            Ok(d) => match c.target {
-                Some(k) if k as usize != self.cur_slot() => self.send_to_slot(k as usize, d),
-                _ => self.send_bytes(d),
-            },
-            Err(e) => self.toast(e, ERR()),
+        match self.prepare_quick(c) {
+            Ok(packet) => {
+                self.dispatch_queued(packet);
+            }
+            Err(error) => self.toast(error, ERR()),
         }
     }
 
@@ -1176,7 +1145,7 @@ impl App {
         let Some(g) = self.s.groups.get(gi) else { return };
         let mut q = VecDeque::new();
         for c in &g.cmds {
-            match c.bytes(self.s.encoding, self.line_ending()) {
+            match self.prepare_quick(c) {
                 Ok(d) => q.push_back(d),
                 Err(e) => {
                     self.toast(tf("「{}」{}", &[&c.name, &e]), ERR());
@@ -1502,25 +1471,16 @@ impl App {
         }
         // 整组依次发送（gi = usize::MAX 是命令栏多行逐行发送）
         if let Some((gi, mut q, next)) = self.seq.take() {
-            if self.can_send() {
-                if Instant::now() >= next {
-                    if let Some(d) = q.pop_front() {
-                        self.send_bytes(d);
-                    }
-                    let ms = if gi == usize::MAX {
-                        self.s.line_gap_ms
-                    } else {
-                        self.s.groups.get(gi).map_or(200, |g| g.interval_ms)
-                    };
-                    let iv = Duration::from_millis(ms as u64);
-                    if !q.is_empty() {
-                        self.seq = Some((gi, q, Instant::now() + iv));
-                        self.ctx.request_repaint_after(iv);
-                    }
-                } else {
-                    self.ctx.request_repaint_after(next - Instant::now());
-                    self.seq = Some((gi, q, next));
+            if Instant::now() >= next {
+                if q.pop_front().is_some_and(|packet| self.dispatch_queued(packet)) && !q.is_empty() {
+                    let ms = if gi == usize::MAX { self.s.line_gap_ms } else { self.s.groups.get(gi).map_or(200, |g| g.interval_ms) };
+                    let interval = Duration::from_millis(ms as u64);
+                    self.seq = Some((gi, q, Instant::now() + interval));
+                    self.ctx.request_repaint_after(interval);
                 }
+            } else {
+                self.ctx.request_repaint_after(next - Instant::now());
+                self.seq = Some((gi, q, next));
             }
         }
         self.instrument_tick();
@@ -2518,7 +2478,8 @@ impl App {
                 });
                 ui.label(RichText::new(t("命令栏、快捷命令发出的内容都会发布到这个主题")).small().color(TEXT3()));
                 let after = (m.pub_topic.clone(), m.qos, m.retain);
-                if before != after && connected {
+                // 握手期间也把修改排入同一连接，后续发布使用界面上的主题。
+                if before != after {
                     if let Some(c) = &self.conn {
                         let _ = c.cmd.send(Cmd::PubOptions(after.0, after.1, after.2));
                     }
@@ -2703,113 +2664,58 @@ impl App {
 
     fn connect_button(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
         let net = self.s.transport != Transport::Serial;
         #[cfg(windows)]
         let sharing_port = !net && self.conn.is_none() && self.mappings.owns(&self.s.port, &self.s.mapping);
         #[cfg(not(windows))]
         let sharing_port = false;
-        let resp = if sharing_port {
-            resp.on_hover_text(t("请先在「网络分享」中停止共享此串口"))
-        } else {
-            resp
-        };
         let ble_ok = self.s.transport != Transport::Ble || !self.s.net.ble.id.is_empty();
         let enabled = !sharing_port && self.autobaud.is_none() && ble_ok && (net || !self.s.port.is_empty() || self.conn.is_some());
         let connecting = net && self.conn.is_some() && self.connected.is_none();
-        let hov = resp.hovered() && enabled;
-        let p = ui.painter();
-        let tv = ui.input(|i| i.time) as f32;
-        let r = CornerRadius::same(7);
-        if let Some(b) = self.autobaud {
-            p.rect(rect, r, BG2(), st(1.0, ACCENT().gamma_multiply(0.5)), egui::StrokeKind::Inside);
-            // 扫描进度条动画
-            let x = rect.left() + (tv * 0.8).fract() * rect.width();
-            let bar = Rect::from_min_max(pos2((x - 40.0).max(rect.left()), rect.bottom() - 2.0), pos2(x.min(rect.right()), rect.bottom()));
-            p.rect_filled(bar, 1.0, ACCENT());
-            let txt = if b > 0 { tf("正在识别 {} …", &[&b]) } else { t("正在识别 …").into() };
-            p.text(rect.center(), Align2::CENTER_CENTER, txt, FontId::new(13.5, bold()), ACCENT());
-            ui.ctx().request_repaint();
+        let (label, tip, fill, ink, edge, icon) = if let Some(baud) = self.autobaud {
+            let label = if baud > 0 { tf("正在识别 {} …", &[&baud]) } else { t("正在识别 …").into() };
+            (label, t("正在识别波特率"), BG2(), ACCENT(), ACCENT(), Icon::Pulse)
         } else if connecting {
-            p.rect(rect, r, BG2(), st(1.0, ACCENT().gamma_multiply(0.5)), egui::StrokeKind::Inside);
-            let x = rect.left() + (tv * 0.8).fract() * rect.width();
-            let bar = Rect::from_min_max(pos2((x - 40.0).max(rect.left()), rect.bottom() - 2.0), pos2(x.min(rect.right()), rect.bottom()));
-            p.rect_filled(bar, 1.0, ACCENT());
-            p.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                if hov { t("取消") } else { t("正在连接 …") },
-                FontId::new(13.5, bold()),
-                if hov { ERR() } else { ACCENT() },
-            );
-            ui.ctx().request_repaint();
+            (t("取消").into(), t("正在连接 …"), BG2(), TEXT(), ACCENT(), Icon::Close)
         } else if self.conn.is_some() {
-            // 已连接：绿色呼吸光晕 + 描边按钮
-            let glow = 0.5 + 0.5 * (tv * 2.0).sin();
-            p.add(
-                epaint::Shadow {
-                    offset: [0, 0],
-                    blur: 18,
-                    spread: 0,
-                    color: OK().gamma_multiply(0.10 + 0.08 * glow),
-                }
-                .as_shape(rect, r),
-            );
-            p.rect(
-                rect,
-                r,
-                if hov { ERR().gamma_multiply(0.12) } else { BG2() },
-                st(1.0, if hov { ERR() } else { OK().gamma_multiply(0.6) }),
-                egui::StrokeKind::Inside,
-            );
-            let (txt, col) = if hov {
-                (t("断开连接"), ERR())
-            } else if net {
-                (t("● 已连接"), OK())
-            } else {
-                (t("断开连接"), TEXT())
-            };
-            p.text(rect.center(), Align2::CENTER_CENTER, txt, FontId::new(13.5, bold()), col);
-            ui.ctx().request_repaint_after(Duration::from_millis(50));
+            (t("断开连接").into(), t("已连接"), BG2(), TEXT(), OK(), Icon::Plug)
         } else if self.reconnect.is_some() {
-            p.rect(rect, r, BG2(), st(1.0, WARN().gamma_multiply(0.6)), egui::StrokeKind::Inside);
             let wait = if net { t("等待自动重连…") } else { t("等待设备重新插入…") };
-            p.text(rect.center(), Align2::CENTER_CENTER, if hov { t("取消重连") } else { wait }, FontId::new(13.5, bold()), WARN());
+            (t("取消重连").into(), wait, BG2(), TEXT(), WARN(), Icon::Close)
         } else {
-            let fill = if !enabled {
-                BG3()
-            } else if hov {
-                accent_hover()
-            } else {
-                ACCENT()
-            };
-            if enabled {
-                p.add(
-                    epaint::Shadow {
-                        offset: [0, 4],
-                        blur: 16,
-                        spread: 0,
-                        color: ACCENT().gamma_multiply(if hov { 0.35 } else { 0.2 }),
-                    }
-                    .as_shape(rect, r),
-                );
-            }
-            p.rect_filled(rect, r, fill);
-            let tc = if enabled { ON_ACCENT() } else { TEXT3() };
-            p.text(rect.center() - vec2(10.0, 0.0), Align2::CENTER_CENTER, t("连接"), FontId::new(14.0, bold()), tc);
-            p.text(
-                rect.right_center() - vec2(14.0, 0.0),
-                Align2::RIGHT_CENTER,
-                "F5",
-                FontId::new(11.0, FontFamily::Monospace),
-                tc.gamma_multiply(0.6),
-            );
+            (t("连接").into(), t("连接"), ACCENT(), ON_ACCENT(), ACCENT(), Icon::Plug)
+        };
+        let active = enabled || self.autobaud.is_some();
+        let text = RichText::new(&label).font(FontId::new(14.0, bold())).color(if active { ink } else { TEXT3() });
+        let button = egui::Button::new(text)
+            .fill(if active { fill } else { BG2() })
+            .stroke(st(1.0, if active { edge } else { LINE() }))
+            .corner_radius(R_WIDGET)
+            .min_size(vec2(w, 36.0));
+        let response = ui.add_enabled(enabled, button);
+        let rect = response.rect;
+        if response.has_focus() {
+            ui.painter().rect_stroke(rect.expand(2.0), R_WIDGET, st(1.5, TEXT()), egui::StrokeKind::Outside);
         }
-        if resp.clicked() && enabled {
+        let shortcut = self.km.label(Act::Connect);
+        let key_font = FontId::new(11.0, FontFamily::Monospace);
+        let key_width = ui.fonts(|f| f.layout_no_wrap(shortcut.clone(), key_font.clone(), ink).size().x);
+        let label_width = ui.fonts(|f| f.layout_no_wrap(label, FontId::new(14.0, bold()), ink).size().x);
+        let flank = (rect.width() - label_width) * 0.5;
+        let detail = if active { ink } else { TEXT3() };
+        if flank >= 38.0 {
+            draw_icon(ui.painter(), Rect::from_center_size(rect.left_center() + vec2(19.0, 0.0), vec2(16.0, 16.0)), icon, detail);
+        }
+        if enabled && flank >= key_width + 18.0 {
+            ui.painter().text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, &shortcut, key_font, detail);
+        }
+        let response = if sharing_port {
+            response.on_disabled_hover_text(t("请先在「网络分享」中停止共享此串口"))
+        } else {
+            response.on_hover_text(tip)
+        };
+        if response.clicked() {
             self.toggle_connect();
-        }
-        if hov {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     }
 
@@ -2920,7 +2826,7 @@ impl App {
 
     fn debug_panel_button(&mut self, ui: &mut egui::Ui, panel: DebugDrawer, narrow: bool) {
         let (icon, tip, docked) = match panel {
-            DebugDrawer::Devices => (Icon::Sidebar, t("侧边栏  Ctrl+B"), !self.s.sidebar),
+            DebugDrawer::Devices => (Icon::Sidebar, t("侧边栏  Ctrl+B"), self.s.sidebar),
             DebugDrawer::Commands => (Icon::Commands, t("快捷命令面板  Ctrl+J"), self.s.cmd_panel),
         };
         let active = if narrow { self.debug_drawer == Some(panel) } else { docked };
@@ -3335,7 +3241,7 @@ impl App {
             .show(ui, |ui| {
                 let stacked = ui.available_width() < 260.0;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("›").font(FontId::new(18.0, mono_bold())).color(if can_send { VIOLET() } else { TEXT3() }));
+                    self.send_preview_menu(ui);
                     // 窄窗口只留换行符、HEX 和发送
                     let available = ui.available_size_before_wrap().x;
                     let slim = simple || available < 640.0;
@@ -3504,10 +3410,10 @@ impl App {
                         if self.s.multiline && !slim {
                             toggle_chip(ui, &mut self.s.line_by_line, t("逐行"), t("每行单独发一包，间隔可在设置里调整"));
                         }
-                        ui.add_enabled_ui(!self.s.hex_send, |ui| {
+                        ui.add_enabled_ui(!self.s.hex_send && self.s.transport != Transport::Mqtt, |ui| {
                             egui::ComboBox::from_id_salt("le")
                                 .width(if stacked { 54.0 } else { 64.0 })
-                                .selected_text(self.s.line_ending.name())
+                                .selected_text(self.line_ending().name())
                                 .show_ui(ui, |ui| {
                                     for le in [LineEnding::None, LineEnding::Lf, LineEnding::Cr, LineEnding::CrLf] {
                                         ui.selectable_value(&mut self.s.line_ending, le, le.name());
@@ -3677,11 +3583,30 @@ impl App {
             } else {
                 (TEXT3(), t("未连接").to_string())
             };
-            let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 5.0, col.gamma_multiply(0.2));
-            ui.painter().circle_filled(rect.center(), 2.5, col);
-            let shown_text = if narrow { truncate(&text, 25) } else { text.clone() };
-            ui.label(RichText::new(shown_text).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT2())).on_hover_text(text);
+            let connected = self.connected.is_some() && self.autobaud.is_none();
+            let state_label = if connected && !narrow { t("已连接") } else { &text };
+            let shown_state = if narrow { truncate(state_label, 20) } else { state_label.to_owned() };
+            let indicator = egui::Frame::new()
+                .fill(BG2())
+                .stroke(st(1.0, LINE()))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(6, 1))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (r, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                        if connected {
+                            ui.painter().circle_filled(r.center(), 3.0, col);
+                        } else {
+                            ui.painter().circle_stroke(r.center(), 2.5, st(1.5, col));
+                        }
+                        ui.label(RichText::new(shown_state).size(11.5).color(TEXT()));
+                    });
+                }).response;
+            indicator.on_hover_text(self.last_error.as_deref().filter(|_| !connected).unwrap_or(&text));
+            if connected && !narrow {
+                ui.label(RichText::new(&text).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT2())).on_hover_text(&text);
+            }
             if self.conn.is_some() || mapped_path.is_some() {
                 // 收发指示灯：有数据时亮 120 ms，像硬件上的 RX/TX 灯
                 ui.add_space(6.0);
@@ -3932,6 +3857,7 @@ impl App {
                 self.compact_header,
                 mapping_hint.as_deref(),
                 &self.logo,
+                &self.km,
             );
         }
 
@@ -4992,7 +4918,7 @@ impl App {
                 top: 10,
                 bottom: 8,
             }))
-            .show_separator_line(false)
+            .show_separator_line(true)
             .show_inside(ui, |ui| self.header(ui, narrow, fixed_serial));
         if narrow {
             self.show_debug_drawer(ui, salt);
@@ -6341,31 +6267,8 @@ pub(crate) fn hud_corners(p: &egui::Painter, r: Rect, color: Color32) {
     }
 }
 
-fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: bool, compact: bool, mapping_hint: Option<&str>, logo: &egui::TextureHandle) {
-    let p = ui.painter();
-    // 点阵背景
-    let step = 22.0;
-    let dot = LINE();
-    let mut y = rect.top() + step;
-    while y < rect.bottom() - 4.0 {
-        let mut x = rect.left() + step;
-        while x < rect.right() - 4.0 {
-            p.circle_filled(pos2(x, y), 0.8, dot);
-            x += step;
-        }
-        y += step;
-    }
-    let c = rect.center() - vec2(0.0, 30.0);
-    p.add(
-        epaint::Shadow {
-            offset: [0, 0],
-            blur: 60,
-            spread: 0,
-            color: ACCENT().gamma_multiply(0.12),
-        }
-        .as_shape(Rect::from_center_size(c, vec2(40.0, 40.0)), 20.0),
-    );
-    p.image(logo.id(), Rect::from_center_size(c, vec2(72.0, 72.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), logo_tint());
+fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: bool, compact: bool, mapping_hint: Option<&str>, logo: &egui::TextureHandle, km: &Keymap) {
+    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let (title, sub) = if let Some(sub) = mapping_hint {
         (t("网络分享已就绪"), sub)
     } else if connected {
@@ -6379,37 +6282,50 @@ fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: 
     } else {
         (t("准备就绪"), t("左侧选好端口，点「连接」；不知道波特率就点「⚡ 自动」"))
     };
-    p.text(c + vec2(0.0, 52.0), Align2::CENTER_CENTER, title, FontId::new(17.0, bold()), TEXT());
-    let wrap = (rect.width() - 40.0).max(120.0);
+    let compact_height = rect.height() < 180.0;
+    let show_logo = !compact_height;
+    let sub_font = FontId::new(13.0, FontFamily::Proportional);
     let g = ui.fonts(|f| {
-        let mut job = egui::text::LayoutJob::simple(sub.to_string(), FontId::new(13.0, FontFamily::Proportional), TEXT2(), wrap);
+        let mut job = egui::text::LayoutJob::simple(sub.to_owned(), sub_font, TEXT2(), (rect.width() - 28.0).max(1.0));
         job.halign = Align::Center;
         f.layout_job(job)
     });
-    p.galley(pos2(c.x, c.y + 68.0), g.clone(), TEXT2());
-    if mapping_hint.is_some() {
-        return;
-    }
-    let extra = (g.size().y - 18.0).max(0.0);
-    let keys = [("F5", t("连接")), ("Ctrl+F", t("搜索")), ("Ctrl+L", t("清屏")), ("Ctrl+S", t("保存"))];
+    let show_sub = rect.height() >= g.size().y + 38.0;
+    let keys = [(Act::Connect, t("连接")), (Act::LogFind, t("搜索")), (Act::LogClear, t("清屏")), (Act::LogSave, t("保存"))];
     let font = FontId::new(11.0, FontFamily::Monospace);
-    let widths: Vec<f32> = keys
-        .iter()
-        .map(|(k, v)| ui.fonts(|f| f.layout_no_wrap(format!("{k}  {v}"), font.clone(), TEXT()).size().x) + 20.0)
-        .collect();
-    let total: f32 = widths.iter().sum::<f32>() + 8.0 * (keys.len() - 1) as f32;
-    if total > rect.width() - 24.0 {
+    let keys: Vec<_> = keys.into_iter().filter_map(|(action, label)| {
+        let key = km.label(action);
+        if key.is_empty() {
+            return None;
+        }
+        let width = ui.fonts(|f| f.layout_no_wrap(format!("{key}  {label}"), font.clone(), TEXT()).size().x) + 20.0;
+        Some((key, label, width))
+    }).collect();
+    let total = keys.iter().map(|(_, _, width)| width).sum::<f32>() + 8.0 * keys.len().saturating_sub(1) as f32;
+    let content_height = if show_logo { 60.0 } else { 0.0 } + 22.0 + if show_sub { 6.0 + g.size().y } else { 0.0 };
+    let show_keys = mapping_hint.is_none() && !keys.is_empty() && total <= rect.width() - 24.0 && content_height + 68.0 <= rect.height();
+    let c = rect.center();
+    let top = c.y - (content_height + if show_keys { 44.0 } else { 0.0 }) * 0.5;
+    let title_y = top + if show_logo { 60.0 } else { 0.0 };
+    if show_logo {
+        p.image(logo.id(), Rect::from_center_size(pos2(c.x, top + 23.0), vec2(46.0, 46.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), logo_tint());
+    }
+    p.text(pos2(c.x, title_y), Align2::CENTER_TOP, title, FontId::new(17.0, bold()), TEXT());
+    if show_sub {
+        p.galley(pos2(c.x, title_y + 28.0), g, TEXT2());
+    }
+    if !show_keys {
         return;
     }
     let mut x = c.x - total / 2.0;
-    let y = c.y + 112.0 + extra;
-    for ((k, v), w) in keys.iter().zip(widths) {
+    let y = top + content_height + 32.0;
+    for (k, v, w) in keys {
         let r = Rect::from_min_size(pos2(x, y - 12.0), vec2(w, 24.0));
         p.rect(r, CornerRadius::same(5), BG2(), st(1.0, LINE()), egui::StrokeKind::Inside);
         let g = ui.fonts(|f| f.layout_no_wrap(k.to_string(), font.clone(), TEXT()));
         let kx = r.left() + 10.0;
-        p.text(pos2(kx, r.center().y), Align2::LEFT_CENTER, *k, font.clone(), TEXT());
-        p.text(pos2(kx + g.size().x + 8.0, r.center().y), Align2::LEFT_CENTER, *v, font.clone(), TEXT3());
+        p.text(pos2(kx, r.center().y), Align2::LEFT_CENTER, k, font.clone(), TEXT());
+        p.text(pos2(kx + g.size().x + 8.0, r.center().y), Align2::LEFT_CENTER, v, font.clone(), TEXT2());
         x += w + 8.0;
     }
 }
@@ -6907,9 +6823,10 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts: &[(T, &str
             ui.spacing_mut().item_spacing.x = 2.0;
             for (o, name) in opts.iter().rev() {
                 let on = *v == *o;
-                let b = egui::Button::new(RichText::new(*name).size(12.0).color(if on { TEXT() } else { TEXT3() }))
-                    .fill(if on { BG3() } else { Color32::TRANSPARENT })
-                    .stroke(st(1.0, if on { LINE_HI() } else { Color32::TRANSPARENT }))
+                let b = egui::Button::new(RichText::new(*name).size(12.0).color(if on { ON_ACCENT() } else { TEXT2() }))
+                    .selected(on)
+                    .fill(if on { ACCENT() } else { Color32::TRANSPARENT })
+                    .stroke(egui::Stroke::NONE)
                     .corner_radius(CornerRadius::same(4))
                     .min_size(vec2(44.0, 22.0));
                 if ui.add(b).clicked() {

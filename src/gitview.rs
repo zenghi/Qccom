@@ -161,6 +161,7 @@ pub struct GitView {
     open_tags: bool,
     branch_filter: String,
     confirm: Option<Confirm>,
+    checkout_error: Option<String>,
     busy: Option<String>,
     scroll_to_sel: bool,
     activated: bool,
@@ -216,6 +217,7 @@ impl GitView {
             open_tags: false,
             branch_filter: String::new(),
             confirm: None,
+            checkout_error: None,
             busy: None,
             scroll_to_sel: false,
             activated: false,
@@ -286,6 +288,7 @@ impl GitView {
         self.rows.clear();
         self.limit = PAGE;
         self.confirm = None;
+        self.checkout_error = None;
         self.busy = None;
         self.ops = Default::default();
         self.watcher = None;
@@ -466,14 +469,15 @@ impl GitView {
         if self.busy.is_some() || self.ops.checking {
             return;
         }
+        self.checkout_error = None;
         self.busy = Some(label.clone());
+        let unsaved = self.unsaved.clone();
         self.spawn(move |r| {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            let result = git::git(&r, &a);
             if a.first() == Some(&"switch") {
-                Msg::Checkout(label, result)
+                Msg::Checkout(label, git::switch(&r, &a, &unsaved))
             } else {
-                Msg::Op(label, result)
+                Msg::Op(label, git::git(&r, &a))
             }
         });
     }
@@ -572,7 +576,7 @@ impl GitView {
                             self.file_sel = None;
                             self.toast(tf("{} 完成", &[&label]), OK());
                         }
-                        Err(e) => self.toast(tf("{} 失败：{}", &[&label, &friendly_err(&e)]), ERR()),
+                        Err(e) => self.checkout_error = Some(tf("{} 失败：{}", &[&label, &e])),
                     }
                     self.refresh();
                 }
@@ -624,6 +628,12 @@ impl GitView {
         if b.kind == RefKind::Tag {
             body.push('\n');
             body.push_str(&t("标签会以“分离头指针”方式检出，适合查看旧版本代码。"));
+        }
+        if b.kind != RefKind::Tag {
+            if let Some(used) = self.branches.iter().find(|x| x.kind == RefKind::Local && x.name == target && !x.head && !x.worktree.is_empty()) {
+                body.push_str("\n\n");
+                body.push_str(&tf("该分支已在工作树 {} 中使用。可打开该目录继续工作，或先在其中切换到其他分支。", &[&used.worktree]));
+            }
         }
         let n = self.dirty_count();
         if n > 0 {
@@ -704,6 +714,9 @@ impl GitView {
                 });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0())).show_inside(ui, |ui| {
+            if !sidebar {
+                self.compact_branch_picker(ui);
+            }
             if self.diff.is_some() {
                 self.diff_view(ui);
             } else if narrow && self.sel == Sel::Work {
@@ -712,6 +725,17 @@ impl GitView {
                 self.commit_list(ui, !sidebar);
             }
         });
+        if let Some(message) = &self.checkout_error {
+            let mut open = true;
+            egui::Window::new(t("切换分支失败")).open(&mut open).collapsible(false).show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    ui.label(message.as_str());
+                });
+            });
+            if !open {
+                self.checkout_error = None;
+            }
+        }
         self.confirm_modal(ctx);
         self.tag_window(ctx);
         if ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
@@ -949,6 +973,30 @@ impl GitView {
 
     // ------------------------------------------------------------ 中间：提交图谱
 
+    fn compact_branch_picker(&mut self, ui: &mut Ui) {
+        let mut target = None;
+        ui.menu_button(format!("{} · {} ▾", t("切换分支"), self.head_name()), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.branch_filter).hint_text(t("筛选分支…")));
+            let query = self.branch_filter.to_lowercase();
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                for branch in self.branches.iter().filter(|b| b.name.to_lowercase().contains(&query)) {
+                    let label = match branch.kind {
+                        RefKind::Local => t("本地分支"),
+                        RefKind::Remote => t("远程分支"),
+                        RefKind::Tag => t("标签"),
+                    };
+                    if ui.add_enabled(!branch.head && self.busy.is_none(), egui::Button::new(format!("{label} · {}", branch.name))).clicked() {
+                        target = Some(branch.clone());
+                        ui.close_menu();
+                    }
+                }
+            });
+        });
+        if let Some(target) = target {
+            self.ask_checkout(&target);
+        }
+    }
+
     fn commit_list(&mut self, ui: &mut Ui, work_button: bool) {
         if work_button && self.sel != Sel::Work {
             let n = self.dirty_count();
@@ -979,6 +1027,8 @@ impl GitView {
                 if r.inner {
                     self.scope = None;
                     self.reset_log();
+                } else if !s.head && ui.add_enabled(self.busy.is_none(), egui::Button::new(t("切换…"))).clicked() {
+                    self.ask_checkout(&s);
                 }
             } else {
                 ui.label(RichText::new(t("全部分支")).size(12.0).color(TEXT3()));
@@ -1144,7 +1194,7 @@ impl GitView {
                         title: t("检出提交"),
                         body: tf("把工作区切换到提交 {}（分离头指针），适合查看或调试旧版本。之后可以在左侧双击任意分支切回去。", &[&short]),
                         ok: t("检出"),
-                        args: vec!["switch".into(), "--detach".into(), c.hash.clone()],
+                        args: vec!["switch".into(), "--no-overwrite-ignore".into(), "--detach".into(), "--".into(), c.hash.clone()],
                         label: tf("检出 {}", &[&short]),
                     });
                 }

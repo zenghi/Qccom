@@ -785,6 +785,9 @@ impl App {
         if self.conn.is_some() || self.reconnect.is_some() {
             self.disconnect();
         }
+        if !pr.groups.is_empty() {
+            self.cmd_ui = CmdPanel::default();
+        }
         pr.apply_settings(&mut self.s, name);
         self.baud_text = self.s.cfg.baud.to_string();
         self.parse_keywords();

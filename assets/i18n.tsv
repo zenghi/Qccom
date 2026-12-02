@@ -3726,3 +3726,24 @@ QCCOM 有焦点时，快捷命令填入当前输入框或终端。	When QCCOM is
 程序文件已由另一个窗口更新，请重新打开 QCCOM。	Another window has updated the executable. Reopen QCCOM.	程式檔案已由另一個視窗更新，請重新開啟 QCCOM。							Outra janela atualizou o executável. Abra o QCCOM novamente.
 无法恢复旧程序，备份文件 {}：{}	Could not restore the previous executable. Backup at {} ({})	無法還原舊程式，備份檔案 {}：{}							Não foi possível restaurar o executável anterior. Cópia em {} ({})
 比较页有未保存的修改，请保存后再更新。	Save the changes on the Compare page before updating.	比較頁有未儲存的修改，請儲存後再更新。							Salve as alterações na página Comparar antes de atualizar.
+QCCOM 预览版	QCCOM Preview	QCCOM 預覽版							QCCOM Prévia
+独立串口调试	Serial Debug · Independent	獨立串口除錯							Depuração serial independente
+独立文件比较	File Compare · Independent	獨立檔案比較							Comparação de arquivos independente
+串口调试	Serial Debug	串口除錯							Depuração serial
+完整工作台	Full Workbench	完整工作台							Área de trabalho completa
+简洁串口	Simple Serial	簡潔串口							Serial simplificado
+独立运行	Run Separately	獨立執行							Executar separadamente
+发送到 {}	Send to {}	傳送至 {}							Enviar para {}
+未选择串口	Select a serial port to send	請選擇要傳送的串口							Selecione uma porta serial
+停止定时发送	Stop repeat send	停止定時傳送							Parar envio repetido
+常用命令	Quick commands	常用命令							Comandos rápidos
+文件比较	File Compare	檔案比較							Comparar arquivos
+自动重连	Auto reconnect	自動重新連線							Reconectar automaticamente
+多行输入	Multiline input	多行輸入							Entrada de várias linhas
+添加或修复	Add or repair	新增或修復							Adicionar ou reparar
+请选择要比较的文件或目录	Choose a file or folder to compare	請選擇要比較的檔案或資料夾							Escolha um arquivo ou pasta para comparar
+路径不存在：{}	Path does not exist: {}	路徑不存在：{}							O caminho não existe: {}
+请先选为比较左侧	Select the left side for comparison first	請先選為比較左側							Escolha primeiro o lado esquerdo da comparação
+请选择两个文件或两个目录进行比较	Choose two files or two folders to compare	請選擇兩個檔案或兩個資料夾進行比較							Escolha dois arquivos ou duas pastas para comparar
+请选择另一个文件或目录进行比较	Choose a different file or folder to compare	請選擇其他檔案或資料夾進行比較							Escolha um arquivo ou pasta diferente para comparar
+启用后设置将保存在 {}	Settings will be saved in {}	啟用後設定將儲存在 {}							As configurações serão salvas em {}

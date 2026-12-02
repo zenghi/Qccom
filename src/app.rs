@@ -74,6 +74,8 @@ pub struct Settings {
     pub line_ending: LineEnding,
     pub hex_send: bool,
     pub send_buttons: [QuickCmd; 2],
+    /// Startup view for the workbench preview.
+    pub preview_simple_serial: bool,
     pub shell_menu_noticed: bool,
     pub history: Vec<String>,
     pub keywords: String,
@@ -211,6 +213,7 @@ impl Default for Settings {
             line_ending: LineEnding::CrLf,
             hex_send: false,
             send_buttons: Default::default(),
+            preview_simple_serial: false,
             shell_menu_noticed: false,
             history: vec![],
             keywords: String::new(),
@@ -348,6 +351,7 @@ mod toolbox4;
 mod toolbox5;
 mod work;
 mod workui;
+mod preview_ui;
 
 /// 日志里按字选择的范围：(行号, 字符位置)，字符位置按这一行显示出来的文字计（含时间戳等前缀）
 #[derive(Clone, Copy, PartialEq)]
@@ -556,6 +560,11 @@ impl App {
 
     fn with_settings(cc: &eframe::CreationContext<'_>, mut s: Settings, args: Vec<String>, startup: Vec<crate::shellint::Req>) -> Self {
         update::cleanup();
+        let standalone_serial = crate::preview::mode() == Some(crate::preview::Mode::Serial);
+        if standalone_serial {
+            s.auto_update = false;
+            s.telemetry = false;
+        }
         serialx::recover_missing_profile(&mut s);
         let just_updated = args.iter().any(|a| a == "--updated");
         // --open 文件 / --replay 文件：启动后打开或回放日志
@@ -592,7 +601,9 @@ impl App {
         let gitv = GitView::new(std::mem::take(&mut s.git), cc.egui_ctx.clone());
         let cmpv = crate::compareview::CompareView::new(std::mem::take(&mut s.cmp));
         crate::hub::set_enabled(s.telemetry);
-        crate::hub::start_telemetry();
+        if !standalone_serial {
+            crate::hub::start_telemetry();
+        }
         let mut comm = crate::community::Community::default();
         comm.seen_notice = s.seen_notice;
         let mut shell_s = std::mem::take(&mut s.shell);
@@ -755,7 +766,8 @@ impl App {
         app.compile_rules();
         app.compile_triggers();
         app.apply_frame();
-        let restore_main = open_dir.is_none() && app.open_log.is_none() && app.extra_port.is_none() && startup.is_empty();
+        let prefer_simple = app.s.preview_simple_serial && crate::preview::is_workbench();
+        let restore_main = !standalone_serial && !prefer_simple && open_dir.is_none() && app.open_log.is_none() && app.extra_port.is_none() && startup.is_empty();
         app.restore_startup_workspace(restore_main);
         if let Some(d) = open_dir {
             app.code.open_root(d);
@@ -769,7 +781,12 @@ impl App {
         for r in startup {
             app.handle_req(r);
         }
-        app.restore_startup_dock();
+        if standalone_serial {
+            app.startup_window_frames = 0;
+            app.set_page(Page::Debug);
+        } else {
+            app.restore_startup_dock();
+        }
         if just_updated {
             app.toast(tf("已更新到 v{}", &[&env!("CARGO_PKG_VERSION")]), OK());
         } else if !app.code.recovery.is_empty() && app.page != Page::Code {
@@ -1320,6 +1337,58 @@ impl App {
         self.ports = list;
         self.prune_missing_serial_ports(!first_scan);
         self.with_slot(0, |app| app.select_after_port_scan(first_scan, &new));
+    }
+
+    fn paint_toast(&mut self, ctx: &egui::Context) {
+        if let Some((msg, col, at)) = self.toast.clone() {
+            let age = at.elapsed().as_secs_f32();
+            if age > 3.0 {
+                self.toast = None;
+            } else {
+                let a = (3.0 - age).min(1.0) * (age * 6.0).min(1.0);
+                egui::Area::new(egui::Id::new("toast"))
+                    .anchor(Align2::RIGHT_BOTTOM, vec2(-28.0, -86.0 - (1.0 - (age * 6.0).min(1.0)) * 8.0))
+                    .interactable(false)
+                    .order(egui::Order::Foreground)
+                    .show(ctx, |ui| {
+                        let r = egui::Frame::new()
+                            .fill(BG2().gamma_multiply(a))
+                            .stroke(st(1.0, LINE_HI().gamma_multiply(a)))
+                            .corner_radius(R_CARD)
+                            .shadow(epaint::Shadow {
+                                offset: [0, 6],
+                                blur: 20,
+                                spread: 0,
+                                color: shade((160.0 * a) as u8),
+                            })
+                            .inner_margin(egui::Margin {
+                                left: 16,
+                                right: 16,
+                                top: 9,
+                                bottom: 9,
+                            })
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(msg).color(TEXT().gamma_multiply(a)));
+                            })
+                            .response
+                            .rect;
+                        ui.painter()
+                            .rect_filled(Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(3.0, r.height() - 16.0)), 1.5, col.gamma_multiply(a));
+                    });
+                ctx.request_repaint_after(Duration::from_millis(30));
+            }
+        }
+    }
+
+    fn update_connections(&mut self) {
+        while let Ok(ports) = self.port_updates.try_recv() {
+            self.on_ports(ports);
+        }
+        self.tick_background();
+        self.handle_events();
+        self.tick();
+        self.scan_log_tick();
+        self.link_tick();
     }
 
     fn select_after_port_scan(&mut self, first_scan: bool, new: &[String]) {
@@ -3061,7 +3130,10 @@ impl App {
         }
         let condensed = ui.available_width() < 360.0;
         let levels_in_menu = self.compact_header || ui.available_width() < 266.0;
-        egui::popup::popup_below_widget(ui, pop, &more, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        // The overflow button is at the right edge of the toolbar.
+        let mut popup_anchor = more.clone();
+        popup_anchor.rect.min.x = (more.rect.right() - 260.0).max(ui.ctx().screen_rect().left());
+        egui::popup::popup_below_widget(ui, pop, &popup_anchor, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             if condensed {
                 ui.set_min_width(240.0);
                 if minimal {
@@ -3095,6 +3167,9 @@ impl App {
                     });
                 }
                 ui.separator();
+            }
+            if self.page == Page::Debug && self.s.transport == Transport::Serial && !self.compact_header {
+                self.preview_serial_mode_item(ui, false);
             }
             self.more_menu(ui);
         });
@@ -3239,7 +3314,7 @@ impl App {
 
     // ------------------------------------------------------------ 命令栏
 
-    fn command_bar(&mut self, ui: &mut egui::Ui) {
+    fn command_bar(&mut self, ui: &mut egui::Ui, simple: bool) {
         let send_id = ui.make_persistent_id("send");
         let focused = ui.memory(|m| m.has_focus(send_id));
         if focused {
@@ -3263,7 +3338,7 @@ impl App {
                     ui.label(RichText::new("›").font(FontId::new(18.0, mono_bold())).color(if can_send { VIOLET() } else { TEXT3() }));
                     // 窄窗口只留换行符、HEX 和发送
                     let available = ui.available_size_before_wrap().x;
-                    let slim = available < 640.0;
+                    let slim = simple || available < 640.0;
                     let right_w = if stacked {
                         8.0
                     } else if slim {
@@ -3441,19 +3516,27 @@ impl App {
                         });
                     });
                 });
-                ui.horizontal_wrapped(|ui| {
-                    for i in 0..2 {
-                        let cmd = &self.s.send_buttons[i];
-                        let label = if cmd.name.is_empty() { tf("自定义发送 {}", &[&(i + 1)]) } else { cmd.name.clone() };
-                        let r = ui.small_button(truncate(&label, 20)).on_hover_text(format!("{}\n{}", cmd.payload, t("右键编辑")));
-                        if r.secondary_clicked() || (r.clicked() && cmd.payload.is_empty()) {
-                            self.send_button_edit = Some((i, cmd.clone()));
-                        } else if r.clicked() {
-                            self.send_quick(&cmd.clone());
-                        }
-                    }
-                });
+                if simple {
+                    ui.collapsing(t("常用命令"), |ui| self.quick_send_buttons(ui));
+                } else {
+                    self.quick_send_buttons(ui);
+                }
             });
+    }
+
+    fn quick_send_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for i in 0..2 {
+                let cmd = &self.s.send_buttons[i];
+                let label = if cmd.name.is_empty() { tf("自定义发送 {}", &[&(i + 1)]) } else { cmd.name.clone() };
+                let r = ui.small_button(truncate(&label, 20)).on_hover_text(format!("{}\n{}", cmd.payload, t("右键编辑")));
+                if r.secondary_clicked() || (r.clicked() && cmd.payload.is_empty()) {
+                    self.send_button_edit = Some((i, cmd.clone()));
+                } else if r.clicked() {
+                    self.send_quick(&cmd.clone());
+                }
+            }
+        });
     }
 
     fn send_button_dialog(&mut self, ctx: &egui::Context) {
@@ -3820,6 +3903,7 @@ impl App {
     }
 
     fn log_view(&mut self, ui: &mut egui::Ui) {
+        let preview_serial = self.preview_serial_visible();
         let card_rect = ui.max_rect();
         let painter = ui.painter().clone();
         painter.rect(card_rect, R_CARD, BG0(), st(1.0, LINE()), egui::StrokeKind::Inside);
@@ -4047,7 +4131,7 @@ impl App {
                     }
                     // Ctrl+点击 main.c:42：在旁边打开代码
                     let ctrl = ui.input(|i| i.modifiers.command);
-                    if ctrl && resp.hovered() && in_text && self.code.root().is_some() {
+                    if !preview_serial && ctrl && resp.hovered() && in_text && self.code.root().is_some() {
                         if let Some((_, _, f, line)) = work::src_ref(&l.plain) {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             if resp.clicked() {
@@ -4159,40 +4243,42 @@ impl App {
                         ctx_mark = Some(id);
                         ui.close_menu();
                     }
-                    if has_svd && l.plain.contains(|c: char| c == '=' || c == ':') && menu_item(ui, t("按 SVD 解码寄存器值"), "") {
-                        ctx_regs = Some(l.plain.clone());
-                        ui.close_menu();
-                    }
-                    if let Some((_, _, f, line)) = self.code.root().and_then(|_| work::src_ref(&l.plain)) {
-                        if menu_item(ui, &tf("在旁边打开 {}:{}", &[&f, &line]), "Ctrl+Click") {
-                            src_click = Some((f, line));
+                    if !preview_serial {
+                        if has_svd && l.plain.contains(|c: char| c == '=' || c == ':') && menu_item(ui, t("按 SVD 解码寄存器值"), "") {
+                            ctx_regs = Some(l.plain.clone());
                             ui.close_menu();
                         }
-                    }
-                    ui.menu_button(t("用工具打开"), |ui| {
-                        ui.set_min_width(200.0);
-                        let line = if self.s.view == ViewMode::Hex && l.dir != Dir::Sys {
-                            l.raw.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
-                        } else {
-                            l.plain.clone()
-                        };
-                        if menu_item(ui, t("数据转换"), "") {
-                            ctx_tool = Some(("convert", line.clone()));
+                        if let Some((_, _, f, line)) = self.code.root().and_then(|_| work::src_ref(&l.plain)) {
+                            if menu_item(ui, &tf("在旁边打开 {}:{}", &[&f, &line]), "Ctrl+Click") {
+                                src_click = Some((f, line));
+                                ui.close_menu();
+                            }
+                        }
+                        ui.menu_button(t("用工具打开"), |ui| {
+                            ui.set_min_width(200.0);
+                            let line = if self.s.view == ViewMode::Hex && l.dir != Dir::Sys {
+                                l.raw.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
+                            } else {
+                                l.plain.clone()
+                            };
+                            if menu_item(ui, t("数据转换"), "") {
+                                ctx_tool = Some(("convert", line.clone()));
+                                ui.close_menu();
+                            }
+                            if menu_item(ui, t("校验计算"), "") {
+                                ctx_tool = Some(("crc", line.clone()));
+                                ui.close_menu();
+                            }
+                        });
+                        if menu_item(ui, t("发到社区求助"), "") {
+                            ctx_cmd = Some(if has_sel { 4 } else { 5 });
+                            ctx_copy_line = Some(l.plain.clone());
                             ui.close_menu();
                         }
-                        if menu_item(ui, t("校验计算"), "") {
-                            ctx_tool = Some(("crc", line.clone()));
+                        if l.dir != Dir::Sys && !l.plain.trim().is_empty() && menu_item(ui, t("用此行新建应答规则"), "") {
+                            ctx_trigger = Some(l.plain.trim().to_string());
                             ui.close_menu();
                         }
-                    });
-                    if menu_item(ui, t("发到社区求助"), "") {
-                        ctx_cmd = Some(if has_sel { 4 } else { 5 });
-                        ctx_copy_line = Some(l.plain.clone());
-                        ui.close_menu();
-                    }
-                    if l.dir != Dir::Sys && !l.plain.trim().is_empty() && menu_item(ui, t("用此行新建应答规则"), "") {
-                        ctx_trigger = Some(l.plain.trim().to_string());
-                        ui.close_menu();
                     }
                     ui.separator();
                     if menu_item(ui, t("全选"), "Ctrl+A") {
@@ -4846,16 +4932,21 @@ impl App {
             }
         }
         if !compact && !narrow {
-            egui::SidePanel::left(salt.with("side"))
+            let commands_min = if self.s.cmd_panel && !self.s.api_mode { 220.0 } else { 0.0 };
+            let max_width = (ui.available_width() - MIN_LOG_PANE_WIDTH - commands_min).clamp(240.0, 460.0);
+            let id = if self.page == Page::Debug { "serial-devices-panel" } else { "tool-connection-panel" };
+            egui::SidePanel::left(id)
                 .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin {
                     left: 16,
                     right: 14,
                     top: 14,
                     bottom: 8,
                 }))
-                .exact_width(276.0)
-                .resizable(false)
-                .show_animated_inside(ui, self.s.sidebar, |ui| self.sidebar(ui));
+                .default_width(276.0)
+                .width_range(240.0..=max_width)
+                .resizable(true)
+                .show_separator_line(true)
+                .show_animated_inside(ui, self.s.sidebar, |ui| bounded_sidebar(ui, |ui| self.sidebar(ui)));
         }
         if self.s.api_mode {
             if narrow {
@@ -4915,7 +5006,7 @@ impl App {
                     bottom: 10,
                 }))
                 .show_separator_line(false)
-                .show_inside(ui, |ui| self.command_bar(ui));
+                .show_inside(ui, |ui| self.command_bar(ui, false));
         }
         let bottom = if self.s.terminal { 10 } else { 0 };
         egui::CentralPanel::default()
@@ -5033,10 +5124,11 @@ impl App {
             Req::Open(p) => {
                 let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                 if matches!(ext.as_str(),"qcap"|"mf4"|"qrec"){
+                    self.s.preview_simple_serial = false;
                     self.set_page(Page::Debug); self.with_session(self.selected_serial,|app|{app.open_lab();app.plot.lab.open_path(p);});
                 } else if ext == "log" {
                     self.set_page(Page::Debug);
-                    self.load_log_path(&p, false);
+                    self.with_session(self.selected_serial, |app| app.load_log_path(&p, false));
                 } else {
                     self.set_page(Page::Code);
                     self.code.open_file(&p, None);
@@ -5185,6 +5277,9 @@ impl App {
                             if menu_item(ui, &keymap::act_label(a), &keys) {
                                 pick = Some(a);
                             }
+                        }
+                        if crate::preview::is_workbench() {
+                            self.preview_independent_menu(ui);
                         }
                         ui.separator();
                         ui.menu_button(t("界面主题"), |ui| {
@@ -5734,6 +5829,23 @@ impl eframe::App for App {
         crate::titlebar::apply(frame, !crate::theme::is_light(), BG0(), TEXT(), LINE());
         crate::bgimg::set(&self.s.bg);
         self.restore_startup_window(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && self.cmpv.has_unsaved() && !self.close_anyway {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_anyway = true;
+            self.set_page(Page::Compare);
+            self.toast(t("比较页有未保存的修改；再关一次会直接退出"), WARN());
+        }
+        let reqs: Vec<crate::shellint::Req> = self.fwd.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap())).unwrap_or_default();
+        if !reqs.is_empty() {
+            crate::shellint::show_forwarded_window(ctx);
+            for r in reqs {
+                self.handle_req(r);
+            }
+        }
+        if self.preview_serial_visible() {
+            self.update_preview_serial(ctx, frame);
+            return;
+        }
         self.nav_tick(ctx);
         self.work_tick(ctx);
         // 调试页显示串口；工具箱里选了网络工具就显示那个连接；主页面不用连接时看副页面
@@ -5750,27 +5862,7 @@ impl eframe::App for App {
         if matches!(self.page, Page::Debug | Page::Tools) {
             self.s.api_mode = self.page == Page::Tools && self.s.tb.tool == toolbox::Tool::Api;
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.cmpv.has_unsaved() && !self.close_anyway {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.close_anyway = true;
-            self.set_page(Page::Compare);
-            self.toast(t("比较页有未保存的修改；再关一次会直接退出"), WARN());
-        }
-        let reqs: Vec<crate::shellint::Req> = self.fwd.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap())).unwrap_or_default();
-        if !reqs.is_empty() {
-            crate::shellint::show_forwarded_window(ctx);
-            for r in reqs {
-                self.handle_req(r);
-            }
-        }
-        while let Ok(ports) = self.port_updates.try_recv() {
-            self.on_ports(ports);
-        }
-        self.tick_background();
-        self.handle_events();
-        self.tick();
-        self.scan_log_tick();
-        self.link_tick();
+        self.update_connections();
 
         self.poll_update(ctx);
         self.follow_system_theme(ctx);
@@ -6015,44 +6107,7 @@ impl eframe::App for App {
 
         // 提示气泡
         self.update_card(ctx);
-        if let Some((msg, col, at)) = self.toast.clone() {
-            let age = at.elapsed().as_secs_f32();
-            if age > 3.0 {
-                self.toast = None;
-            } else {
-                let a = (3.0 - age).min(1.0) * (age * 6.0).min(1.0);
-                egui::Area::new(egui::Id::new("toast"))
-                    .anchor(Align2::RIGHT_BOTTOM, vec2(-28.0, -86.0 - (1.0 - (age * 6.0).min(1.0)) * 8.0))
-                    .interactable(false)
-                    .order(egui::Order::Foreground)
-                    .show(ctx, |ui| {
-                        let r = egui::Frame::new()
-                            .fill(BG2().gamma_multiply(a))
-                            .stroke(st(1.0, LINE_HI().gamma_multiply(a)))
-                            .corner_radius(R_CARD)
-                            .shadow(epaint::Shadow {
-                                offset: [0, 6],
-                                blur: 20,
-                                spread: 0,
-                                color: shade((160.0 * a) as u8),
-                            })
-                            .inner_margin(egui::Margin {
-                                left: 16,
-                                right: 16,
-                                top: 9,
-                                bottom: 9,
-                            })
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(msg).color(TEXT().gamma_multiply(a)));
-                            })
-                            .response
-                            .rect;
-                        ui.painter()
-                            .rect_filled(Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(3.0, r.height() - 16.0)), 1.5, col.gamma_multiply(a));
-                    });
-                ctx.request_repaint_after(Duration::from_millis(30));
-            }
-        }
+        self.paint_toast(ctx);
         if frame.storage().is_some() {
             self.track_work_layout(ctx);
         }
@@ -6060,6 +6115,16 @@ impl eframe::App for App {
 }
 
 // ---------------------------------------------------------------- 小部件
+
+fn bounded_sidebar(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    let rect = ui.available_rect_before_wrap();
+    ui.set_min_width(rect.width());
+    // SidePanel persists the measured width of its contents. Keep its reservation
+    // independent of widgets that report a minimum width larger than the viewport.
+    let mut content = ui.new_child(egui::UiBuilder::new().id_salt("sidebar-content").max_rect(rect));
+    content.set_clip_rect(ui.clip_rect().intersect(rect));
+    contents(&mut content);
+}
 
 pub(crate) fn brand(ui: &mut egui::Ui, logo: &egui::TextureHandle, extra: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
@@ -7112,6 +7177,28 @@ pub fn parse_hex(s: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_width_does_not_follow_overflowing_contents() {
+        let ctx = egui::Context::default();
+        for _ in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                let panel = egui::SidePanel::left("bounded-sidebar-test")
+                    .default_width(210.0)
+                    .width_range(170.0..=340.0)
+                    .show(ctx, |ui| {
+                        bounded_sidebar(ui, |ui| {
+                            ui.allocate_exact_size(vec2(ui.available_width() + 12.0, 22.0), Sense::hover());
+                        });
+                    });
+                assert_eq!(panel.response.rect.width(), 210.0);
+            });
+        }
+    }
 
     #[test]
     fn legacy_desktop_shortcuts_load_for_local_migration() {

@@ -274,6 +274,7 @@ impl App {
                     });
                 });
             } else {
+                let max_width = (ui.available_width() - MIN_LOG_PANE_WIDTH).clamp(170.0, 340.0);
                 egui::SidePanel::left("toolbox_nav")
                     .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin {
                         left: 14,
@@ -281,9 +282,11 @@ impl App {
                         top: 16,
                         bottom: 8,
                     }))
-                    .exact_width(210.0)
-                    .resizable(false)
-                    .show_inside(ui, |ui| self.toolbox_nav(ui));
+                    .default_width(210.0)
+                    .width_range(170.0..=max_width)
+                    .resizable(true)
+                    .show_separator_line(true)
+                    .show_inside(ui, |ui| bounded_sidebar(ui, |ui| self.toolbox_nav(ui)));
             }
             self.tool_tabs(ui);
         }

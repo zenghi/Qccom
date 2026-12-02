@@ -68,9 +68,6 @@ impl App {
                     .stroke(st(1.0, col.gamma_multiply(0.35)))
                     .min_size(vec2(52.0, 22.0));
                 if ui.add_enabled(err.is_none() || !scanning, b).clicked() {
-                    if !scanning {
-                        self.ble_hub().send(HubCmd::Clear);
-                    }
                     self.ble_hub().send(HubCmd::Scan(!scanning));
                 }
                 if scanning {
@@ -94,7 +91,7 @@ impl App {
             });
             ui.add_space(6.0);
         }
-        if saved_missing {
+        if saved_missing && !scanning {
             let device = &self.s.net.ble;
             let name = if device.name.is_empty() { &device.id } else { &device.name };
             let mut reconnect = false;

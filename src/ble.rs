@@ -4,6 +4,7 @@
 //! 界面通过 [`Hub::send`] 发命令，从 [`Hub::st`] 读设备列表和特征表。连上以后对外表现得和其它连接方式一样：
 //! 通知数据走 `Evt::Packet`，发送区的数据写到选中的特征。
 
+use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use btleplug::api::{Central, CentralEvent, CharPropFlags, Characteristic, Manage
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use eframe::egui;
 use futures::stream::{Stream, StreamExt};
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -126,6 +128,11 @@ pub struct Shared {
 }
 
 impl Shared {
+    fn clear_discovery(&mut self) {
+        self.devices.clear();
+        self.err = None;
+    }
+
     fn clear_link(&mut self) {
         self.gen = None;
         self.chars.clear();
@@ -161,7 +168,6 @@ impl Shared {
 
 pub enum HubCmd {
     Scan(bool),
-    Clear,
     Connect {
         gen: u64,
         id: String,
@@ -289,22 +295,34 @@ async fn adapter() -> Result<Adapter, String> {
 }
 
 async fn run(mut rx: UnboundedReceiver<HubCmd>, st: Arc<Mutex<Shared>>, ctx: egui::Context) {
-    let central = match adapter().await {
-        Ok(a) => a,
-        Err(e) => {
-            st.lock().unwrap().err = Some(e.clone());
-            ctx.request_repaint();
-            // 蓝牙用不了：连接请求直接回失败，其它命令忽略
-            while let Some(c) = rx.recv().await {
-                if let HubCmd::Connect { gen, tx, .. } = c {
-                    let _ = tx.send(Evt::Closed(gen, Some(e.clone())));
+    let mut retry_scan = false;
+    let central = loop {
+        let err = match adapter().await {
+            Ok(a) => break a,
+            Err(e) => e,
+        };
+        st.lock().unwrap().err = Some(err.clone());
+        ctx.request_repaint();
+        loop {
+            match rx.recv().await {
+                None => return,
+                Some(HubCmd::Scan(true)) => {
+                    retry_scan = true;
+                    break;
+                }
+                Some(HubCmd::Connect { gen, tx, .. }) => {
+                    let _ = tx.send(Evt::Closed(gen, Some(err.clone())));
                     ctx.request_repaint();
                 }
+                _ => {}
             }
-            return;
         }
     };
     let mut events: Option<Events> = central.events().await.ok();
+    if retry_scan {
+        start_discovery(&central, &mut events, &st, &ctx).await;
+    }
+    let mut updates = HashMap::new();
     let mut live: Option<Live> = None;
     // 适配器在设备断开时可能清除扫描记录；自己保留最近连接的 ID。
     let mut known = None;
@@ -317,6 +335,10 @@ async fn run(mut rx: UnboundedReceiver<HubCmd>, st: Arc<Mutex<Shared>>, ctx: egu
         };
         match ev {
             Ev::Cmd(None) => break,
+            Ev::Cmd(Some(HubCmd::Scan(true))) => {
+                updates.clear();
+                start_discovery(&central, &mut events, &st, &ctx).await;
+            }
             Ev::Cmd(Some(c)) => handle(c, &central, &st, &mut live, &mut known, &ctx).await,
             Ev::Central(None) => events = None,
             Ev::Central(Some(CentralEvent::DeviceDisconnected(id))) => {
@@ -331,10 +353,14 @@ async fn run(mut rx: UnboundedReceiver<HubCmd>, st: Arc<Mutex<Shared>>, ctx: egu
                     ctx.request_repaint();
                 }
             }
-            Ev::Central(Some(_)) => {}
+            Ev::Central(Some(e)) => {
+                if let Some(id) = discovery_id(e).filter(|_| st.lock().unwrap().scanning) {
+                    updates.entry(id).or_insert_with(Instant::now);
+                }
+            }
             Ev::Tick => {
-                if st.lock().unwrap().scanning {
-                    refresh(&central, &st).await;
+                if !updates.is_empty() && st.lock().unwrap().scanning {
+                    refresh(&central, &st, updates.drain()).await;
                     ctx.request_repaint();
                 }
             }
@@ -347,11 +373,58 @@ async fn run(mut rx: UnboundedReceiver<HubCmd>, st: Arc<Mutex<Shared>>, ctx: egu
     }
 }
 
-/// 扫描中：把适配器知道的设备同步到列表里（保持原来的顺序，免得列表跳来跳去）
-async fn refresh(central: &Adapter, st: &Arc<Mutex<Shared>>) {
-    let Ok(list) = central.peripherals().await else { return };
+fn discovery_id(event: CentralEvent) -> Option<PeripheralId> {
+    match event {
+        CentralEvent::DeviceDiscovered(id)
+        | CentralEvent::DeviceUpdated(id)
+        | CentralEvent::RssiUpdate { id, .. }
+        | CentralEvent::ManufacturerDataAdvertisement { id, .. }
+        | CentralEvent::ServiceDataAdvertisement { id, .. }
+        | CentralEvent::ServicesAdvertisement { id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+async fn start_discovery(central: &Adapter, events: &mut Option<Events>, st: &Arc<Mutex<Shared>>, ctx: &egui::Context) {
+    {
+        let mut s = st.lock().unwrap();
+        s.clear_discovery();
+        s.scanning = true;
+    }
+    ctx.request_repaint();
+    let result = async {
+        if events.is_none() {
+            *events = Some(central.events().await.map_err(|e| e.to_string())?);
+        }
+        // BlueZ emits cached discoveries when the event stream is subscribed.
+        if let Some(stream) = events {
+            for _ in 0..2048 {
+                match stream.next().now_or_never() {
+                    Some(Some(_)) => {}
+                    Some(None) => {
+                        *events = None;
+                        return Err(t("设备断开了连接").into());
+                    }
+                    None => break,
+                }
+            }
+        }
+        set_scan(central, true).await
+    }
+    .await;
+    let mut s = st.lock().unwrap();
+    s.scanning = result.is_ok();
+    s.err = result.err().map(|e| tf("无法开始扫描：{}", &[&e]));
+    ctx.request_repaint();
+}
+
+/// Only refresh devices observed during this scan. The adapter may retain old addresses and names.
+async fn refresh(central: &Adapter, st: &Arc<Mutex<Shared>>, updates: impl Iterator<Item = (PeripheralId, Instant)>) {
+    let mut updates = updates.collect::<Vec<_>>();
+    updates.sort_unstable_by_key(|(_, seen)| *seen);
     let mut found = Vec::new();
-    for p in list {
+    for (id, seen) in updates {
+        let Ok(p) = central.peripheral(&id).await else { continue };
         let Ok(Some(pr)) = p.properties().await else { continue };
         // WinRT 允许按缓存地址创建对象；没收到广播的对象不属于附近设备列表。
         #[cfg(windows)]
@@ -360,13 +433,13 @@ async fn refresh(central: &Adapter, st: &Arc<Mutex<Shared>>) {
         }
         let name = pr.local_name.or(pr.advertisement_name).unwrap_or_default();
         found.push(Dev {
-            id: p.id().to_string(),
+            id: id.to_string(),
             name: name.trim_matches('\0').trim().to_string(),
             addr: pr.address.to_string(),
             rssi: pr.rssi,
             services: pr.services,
             company: pr.manufacturer_data.keys().next().copied(),
-            seen: Instant::now(),
+            seen,
         });
     }
     update_devices(&mut st.lock().unwrap().devices, found);
@@ -376,10 +449,7 @@ fn update_devices(existing: &mut Vec<Dev>, found: Vec<Dev>) {
     for d in found {
         match existing.iter_mut().find(|x| x.id == d.id) {
             Some(x) => {
-                // 只有信号值变了才算「又看到了」（BlueZ 会一直报缓存里的设备）
-                if d.rssi.is_some() && (d.rssi != x.rssi || d.seen.saturating_duration_since(x.seen) < Duration::from_secs(5)) {
-                    x.seen = d.seen;
-                }
+                x.seen = d.seen;
                 if !d.name.is_empty() {
                     x.name = d.name;
                 }
@@ -710,20 +780,11 @@ async fn handle(c: HubCmd, central: &Adapter, st: &Arc<Mutex<Shared>>, live: &mu
         ctx.request_repaint();
     };
     match c {
-        HubCmd::Scan(on) => {
-            let r = set_scan(central, on).await;
-            let mut s = st.lock().unwrap();
-            match r {
-                Ok(()) => {
-                    s.scanning = on;
-                    s.err = None;
-                }
-                Err(e) if on => s.err = Some(tf("无法开始扫描：{}", &[&e])),
-                Err(_) => s.scanning = false,
-            }
+        HubCmd::Scan(_) => {
+            let _ = set_scan(central, false).await;
+            st.lock().unwrap().scanning = false;
             ctx.request_repaint();
         }
-        HubCmd::Clear => st.lock().unwrap().devices.clear(),
         HubCmd::Connect {
             gen,
             id,
@@ -1167,8 +1228,12 @@ mod demo {
                         }
                     }
                 }
-                Some(HubCmd::Scan(on)) => s.scanning = on,
-                Some(HubCmd::Clear) => s.devices.clear(),
+                Some(HubCmd::Scan(on)) => {
+                    if on {
+                        s.clear_discovery();
+                    }
+                    s.scanning = on;
+                }
                 Some(HubCmd::Connect { gen, id, label, tx, .. }) => {
                     s.scanning = false;
                     s.clear_link();
@@ -1337,7 +1402,7 @@ mod tests {
         assert_eq!(devices[0].name, "Ada");
         assert_eq!(devices[0].rssi, Some(-43));
         assert_eq!(devices[0].seen, later);
-        assert_eq!(devices[1].seen, now);
+        assert_eq!(devices[1].seen, later);
     }
 
     fn notify_char(svc: u16, chr: u16) -> Chr {

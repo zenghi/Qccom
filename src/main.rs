@@ -40,6 +40,7 @@ mod modbus;
 mod net;
 mod pattern;
 mod portuse;
+mod preview;
 mod record;
 mod remote;
 mod script;
@@ -67,7 +68,7 @@ static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::
 /// 程序数据目录（设置、崩溃恢复）：便携模式下是 exe 旁边的 qccom-data，否则是系统的应用数据目录
 pub fn data_dir() -> std::path::PathBuf {
     DATA_DIR
-        .get_or_init(|| portable_dir().or_else(|| eframe::storage_dir("qccom")).unwrap_or_else(|| std::path::PathBuf::from(".")))
+        .get_or_init(|| preview::data_dir().or_else(portable_dir).or_else(|| eframe::storage_dir("qccom")).unwrap_or_else(|| std::path::PathBuf::from(".")))
         .clone()
 }
 
@@ -83,13 +84,18 @@ pub fn portable_dir() -> Option<std::path::PathBuf> {
 
 static INSTANCE: std::sync::OnceLock<(u16, Option<std::net::TcpListener>)> = std::sync::OnceLock::new();
 
+fn instance_base_port() -> u16 {
+    preview::mode().map_or(29170, preview::Mode::base_port)
+}
+
 /// 第几个窗口（从 1 开始）。每个窗口占住一个本机端口来确定编号，窗口关掉编号自动释放；
 /// 第 2 个起的窗口各用一份设置，互不覆盖。
 pub fn instance() -> u16 {
     INSTANCE
         .get_or_init(|| {
+            let base = instance_base_port();
             for n in 1..=1024u16 {
-                if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", 29170 + n)) {
+                if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", base + n)) {
                     return (n, Some(l));
                 }
             }
@@ -106,6 +112,9 @@ pub fn claim_instance(l: std::net::TcpListener) {
 
 /// 第 1 个窗口的监听端口（收其他进程转来的打开请求）
 pub fn instance_listener() -> Option<&'static std::net::TcpListener> {
+    if preview::mode().is_some_and(|mode| mode != preview::Mode::Workbench) {
+        return None;
+    }
     INSTANCE.get().and_then(|(n, l)| if *n == 1 { l.as_ref() } else { None })
 }
 
@@ -132,7 +141,7 @@ fn reclaim_updated_slot(args: &[String]) {
     if let Some(n) = slot.filter(|n| (1..=1024).contains(n)) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", 29170 + n)) {
+            if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", instance_base_port() + n)) {
                 let _ = INSTANCE.set((n, Some(listener)));
                 break;
             }
@@ -150,8 +159,25 @@ fn main() -> eframe::Result {
     }
     // Files and comparisons reuse the first window; projects open a separate workspace.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    let shell_request = match shellint::explorer_request(&args) {
+        Some(Ok(Some(pair))) => Some(pair),
+        Some(Ok(None)) => return Ok(()),
+        Some(Err(message)) => {
+            shellint::explorer_error(&message);
+            return Ok(());
+        }
+        None => None,
+    };
+    #[cfg(not(windows))]
+    let shell_request: Option<shellint::Req> = None;
+    let args = if shell_request.is_some() { Vec::new() } else { args };
+    let independent_tool = args.iter().any(|arg| matches!(arg.as_str(), "--serial-window" | "--compare-window"));
+    if (cfg!(feature = "ux-preview") || independent_tool) && args.first().map(String::as_str) != Some("--mcp") {
+        return preview::run(args, shell_request);
+    }
     reclaim_updated_slot(&args);
-    let startup = shellint::parse_args(&args);
+    let startup = shell_request.map_or_else(|| shellint::parse_args(&args), |req| vec![req]);
     if args.first().map(String::as_str) == Some("--mcp") {
         std::process::exit(mcp::stdio(&args[1..]));
     }

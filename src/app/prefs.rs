@@ -260,7 +260,7 @@ fn font_preview(ui: &mut egui::Ui, log_size: f32) {
 }
 
 impl App {
-    fn set_shell_menu(&mut self, v: bool) {
+    pub(super) fn set_shell_menu(&mut self, v: bool) {
         let r = if v { crate::shellint::install() } else { crate::shellint::uninstall() };
         match r {
             Ok(()) => {
@@ -441,9 +441,15 @@ impl App {
                 self.check_update(true);
             }
         });
-        let portable = crate::portable_dir();
+        let preview_portable = crate::preview::portable_location();
+        let portable = if let Some(path) = &preview_portable {
+            path.is_dir().then(|| path.clone())
+        } else {
+            crate::portable_dir()
+        };
         let desc = match &portable {
             Some(d) => tf("已启用：设置和恢复数据保存在 {}", &[&d.display()]),
+            None if preview_portable.is_some() => tf("启用后设置将保存在 {}", &[&preview_portable.as_ref().unwrap().display()]),
             None => t("把设置保存在程序旁边的 qccom-data 文件夹里，整个文件夹拷到 U 盘就能带着走").to_string(),
         };
         row(ui, q, t("便携模式"), &desc, |ui| {
@@ -464,6 +470,9 @@ impl App {
             let mut v = on;
             if switch(ui, &mut v).changed() {
                 self.set_shell_menu(v);
+            }
+            if on && cfg!(windows) && ui.button(t("添加或修复")).clicked() {
+                self.set_shell_menu(true);
             }
         });
         row(
@@ -1606,6 +1615,15 @@ fn theme_card(ui: &mut egui::Ui, mode: &str, name: &str, on: bool) -> egui::Resp
 
 /// 在 exe 旁边建 qccom-data，并把现有设置拷过去（下次启动就从那里读）
 fn enable_portable() -> std::io::Result<()> {
+    if let Some(root) = crate::preview::portable_location() {
+        let current = crate::data_dir();
+        let dir = crate::preview::instance_directory(&root);
+        std::fs::create_dir_all(&dir)?;
+        if current.join("app.ron").is_file() {
+            std::fs::copy(current.join("app.ron"), dir.join("app.ron"))?;
+        }
+        return Ok(());
+    }
     let exe = std::env::current_exe()?;
     let dir = exe.parent().ok_or_else(|| std::io::Error::other("exe dir"))?.join("qccom-data");
     std::fs::create_dir_all(&dir)?;

@@ -8,9 +8,6 @@ use std::sync::{Arc, Mutex};
 
 use crate::i18n::t;
 
-/// 第 1 个窗口占的端口，其他进程把要打开的文件转给它
-pub const PORT: u16 = 29171;
-
 /// 转发的一条命令：打开文件 / 文件夹，或者加入比较
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Req {
@@ -119,8 +116,9 @@ pub fn forward(reqs: &[Req]) -> bool {
     if reqs.is_empty() {
         return false;
     }
+    let port = crate::instance_base_port() + 1;
     for _ in 0..20 {
-        if let Ok(mut s) = TcpStream::connect_timeout(&([127, 0, 0, 1], PORT).into(), std::time::Duration::from_millis(300)) {
+        if let Ok(mut s) = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_millis(300)) {
             let mut msg = String::from("QCCOM1\n");
             for r in reqs {
                 msg.push_str(&r.line());
@@ -141,7 +139,7 @@ pub fn forward(reqs: &[Req]) -> bool {
             return true;
         }
         // 没人在听：自己占住端口当第 1 个窗口
-        if let Ok(l) = TcpListener::bind(("127.0.0.1", PORT)) {
+        if let Ok(l) = TcpListener::bind(("127.0.0.1", port)) {
             crate::claim_instance(l);
             return false;
         }
@@ -251,27 +249,66 @@ fn exe() -> Result<PathBuf, String> {
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use std::os::windows::process::CommandExt;
+    use crate::i18n::tf;
+    use std::ffi::{c_void, OsString};
+    use std::fs::{self, File, OpenOptions};
+    use std::io;
+    use winreg::{enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE}, RegKey};
 
-    const KEYS: [&str; 5] = [
-        r"HKCU\Software\Classes\*\shell\QCCOM",
-        r"HKCU\Software\Classes\*\shell\QCCOMCompare",
-        r"HKCU\Software\Classes\Directory\shell\QCCOM",
-        r"HKCU\Software\Classes\Directory\shell\QCCOMCompare",
-        r"HKCU\Software\Classes\Directory\Background\shell\QCCOM",
-    ];
+    const PREVIEW: bool = cfg!(feature = "ux-preview");
+    const NAME: &str = if PREVIEW { "QCCOMPreview" } else { "QCCOM" };
+    const PROGID: &str = if PREVIEW { "QCCOM.PreviewEditor" } else { "QCCOM.Editor" };
+    const ROOTS: [&str; 2] = [r"*\shell", r"Directory\shell"];
+    const BACKGROUND: &str = r"Directory\Background\shell";
+    const MENU_VERSION: u32 = 2;
+    const PICK_ARG: &str = "--explorer-compare-left";
+    const WITH_ARG: &str = "--explorer-compare-with";
 
-    const PROGID: &str = "QCCOM.Editor";
-
-    fn classes() -> std::io::Result<winreg::RegKey> {
-        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-            .create_subkey(r"Software\Classes").map(|(k,_)| k)
+    fn key(root: &str, suffix: &str) -> String {
+        format!(r"{root}\{NAME}{suffix}")
     }
 
-    fn associations(exe: &str) -> std::io::Result<()> {
-        let classes = classes()?;
+    fn label(title: &str) -> String {
+        if PREVIEW {
+            format!("{title} ({})", t("预览"))
+        } else {
+            title.to_owned()
+        }
+    }
+
+    fn classes() -> io::Result<RegKey> {
+        RegKey::predef(HKEY_CURRENT_USER).create_subkey(r"Software\Classes").map(|(key, _)| key)
+    }
+
+    // Explorer invokes each verb in a separate process. Serialize edits to the
+    // anchor and the two menu entries that display it.
+    fn menu_lock() -> io::Result<File> {
+        let id = if PREVIEW { "QCCOM-Preview" } else { "qccom" };
+        let dir = eframe::storage_dir(id).unwrap_or_else(|| std::env::temp_dir().join(id));
+        fs::create_dir_all(&dir)?;
+        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("explorer-menu.lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHChangeNotify(event: i32, flags: u32, first: *const c_void, second: *const c_void);
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: isize, text: *const u16, title: *const u16, flags: u32) -> i32;
+    }
+
+    fn refresh_explorer() {
+        // SHCNE_ASSOCCHANGED, SHCNF_IDLIST. Explorer should rebuild the next menu.
+        unsafe { SHChangeNotify(0x08000000, 0, std::ptr::null(), std::ptr::null()) };
+    }
+
+    fn associations(classes: &RegKey, exe: &str) -> io::Result<()> {
         let (prog, _) = classes.create_subkey(PROGID)?;
-        prog.set_value("", &"QCCOM Editor")?;
+        prog.set_value("", &label("QCCOM Editor"))?;
         prog.create_subkey("DefaultIcon")?.0.set_value("", &format!("\"{exe}\",0"))?;
         prog.create_subkey(r"shell\open\command")?.0.set_value("", &format!("\"{exe}\" --file \"%1\""))?;
         for (_, extensions) in crate::highlight::EMBEDDED_TYPES {
@@ -284,73 +321,166 @@ mod sys {
         Ok(())
     }
 
-    // Upgrade the Explorer integration only for the executable the user already registered.
-    pub fn upgrade_associations() {
-        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-        let Ok(classes) = hkcu.open_subkey(r"Software\Classes") else { return };
-        let Ok(exe) = exe() else { return };
-        let command = format!("\"{}\" --file \"%1\"", exe.display());
-        let owned = classes.open_subkey(r"*\shell\QCCOM\command").and_then(|k| k.get_value::<String,_>("")).is_ok_and(|s| s == command);
-        if owned && !classes.open_subkey(PROGID).and_then(|k| k.get_value::<u32,_>("AssociationVersion")).is_ok_and(|v| v == 1) {
-            let _ = associations(&exe.to_string_lossy());
+    fn remove_missing(result: io::Result<()>) -> io::Result<()> {
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
         }
     }
 
-    fn remove_associations() -> std::io::Result<()> {
-        let classes = classes()?;
-        for (_, extensions) in crate::highlight::EMBEDDED_TYPES {
-            for ext in *extensions {
-                if let Ok(list) = classes.open_subkey_with_flags(format!(r".{ext}\OpenWithProgids"),winreg::enums::KEY_SET_VALUE) {
-                    if let Err(e) = list.delete_value(PROGID) {
-                        if e.kind() != std::io::ErrorKind::NotFound { return Err(e); }
-                    }
+    fn verb(classes: &RegKey, path: &str, title: &str, exe: &str, flag: &str, arg: &str) -> io::Result<RegKey> {
+        let menu = classes.create_subkey(path)?.0;
+        menu.set_value("", &title)?;
+        menu.set_value("Icon", &format!("\"{exe}\",0"))?;
+        menu.create_subkey("command")?.0.set_value("", &format!("\"{exe}\" {flag} \"{arg}\""))?;
+        Ok(menu)
+    }
+
+    fn get_anchor(state: &RegKey) -> Option<PathBuf> {
+        state.get_value::<OsString, _>("LeftPath").ok().map(PathBuf::from)
+    }
+
+    fn update_pair_label(classes: &RegKey, anchor: Option<&Path>) -> io::Result<()> {
+        for root in ROOTS {
+            let menu = classes.open_subkey_with_flags(key(root, "CompareWith"), KEY_READ | KEY_WRITE)?;
+            if let Some(anchor) = anchor {
+                let named = anchor.file_name().unwrap_or(anchor.as_os_str()).to_string_lossy();
+                let mut short: String = named.chars().filter(|c| !c.is_control()).take(70).collect();
+                if named.chars().count() > 70 {
+                    short.push('…');
                 }
+                // Explorer interprets an ampersand as a keyboard accelerator.
+                let title = tf("与“{}”比较", &[&short.replace('&', "&&")]);
+                menu.set_value("", &label(&title))?;
+                remove_missing(menu.delete_value("LegacyDisable"))?;
+            } else {
+                menu.set_value("LegacyDisable", &"")?;
             }
         }
-        match classes.delete_subkey_all(PROGID) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            r => r,
-        }
+        Ok(())
     }
 
-    fn reg(args: &[&str]) -> Result<(), String> {
-        let out = std::process::Command::new("reg").args(args).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    fn install_impl(classes: &RegKey, exe: &str) -> io::Result<()> {
+        for (i, root) in ROOTS.into_iter().enumerate() {
+            let arg = if i == 0 { "%1" } else { r"%1\." };
+            let open = if i == 0 { "--file" } else { "--project" };
+            verb(classes, &key(root, ""), &label(t("用 QCCOM 打开")), exe, open, arg)?;
+            let first = label(&format!("{} · {}", t("用 QCCOM 比较"), t("选为比较左侧")));
+            verb(classes, &key(root, "Compare"), &first, exe, PICK_ARG, arg)?;
+            verb(classes, &key(root, "CompareWith"), &label(t("用 QCCOM 比较")), exe, WITH_ARG, arg)?;
+        }
+        verb(classes, &key(BACKGROUND, ""), &label(t("用 QCCOM 打开")), exe, "--project", r"%V\.")?;
+        associations(classes, exe)?;
+        let state = classes.open_subkey_with_flags(key(ROOTS[0], "Compare"), KEY_READ | KEY_WRITE)?;
+        state.set_value("MenuLanguage", &(crate::i18n::current() as u32))?;
+        let anchor = get_anchor(&state).filter(|p| p.exists());
+        update_pair_label(classes, anchor.as_deref())?;
+        state.set_value("MenuVersion", &MENU_VERSION)?;
+        Ok(())
+    }
+
+    // Refresh the verbs after an in-place update of an already registered executable.
+    pub fn upgrade_associations() {
+        let Ok(exe) = exe() else { return };
+        let Ok(classes) = classes() else { return };
+        let command = format!("\"{}\" --file \"%1\"", exe.display());
+        let owned = classes.open_subkey(format!(r"{}\command", key(ROOTS[0], ""))).and_then(|k| k.get_value::<String, _>("")).is_ok_and(|s| s == command);
+        let current = classes.open_subkey(key(ROOTS[0], "Compare")).and_then(|k| k.get_value::<u32, _>("MenuVersion")).is_ok_and(|v| v == MENU_VERSION);
+        if owned && !current {
+            let _ = install();
         }
     }
 
     pub fn installed() -> bool {
-        reg(&["query", KEYS[0]]).is_ok()
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!(r"Software\Classes\{}", key(ROOTS[0], ""))).is_ok()
     }
 
     pub fn install() -> Result<(), String> {
-        let exe = exe()?.display().to_string();
-        let icon = format!("\"{exe}\",0");
-        let items = [
-            (KEYS[0], t("用 QCCOM 打开"), "--file", "%1"),
-            (KEYS[1], t("用 QCCOM 比较"), "--compare", "%1"),
-            (KEYS[2], t("用 QCCOM 打开"), "--project", r"%1\."),
-            (KEYS[3], t("用 QCCOM 比较"), "--compare", "%1"),
-            (KEYS[4], t("用 QCCOM 打开"), "--project", r"%V\."),
-        ];
-        for (key, label, flag, arg) in items {
-            reg(&["add", key, "/ve", "/d", label, "/f"])?;
-            reg(&["add", key, "/v", "Icon", "/d", &icon, "/f"])?;
-            let cmd = format!("\"{exe}\" {flag} \"{arg}\"");
-            reg(&["add", &format!(r"{key}\command"), "/ve", "/d", &cmd, "/f"])?;
-        }
-        associations(&exe).map_err(|e| e.to_string())
+        let exe = exe()?;
+        let _lock = menu_lock().map_err(|e| e.to_string())?;
+        install_impl(&classes().map_err(|e| e.to_string())?, &exe.to_string_lossy()).map_err(|e| e.to_string())?;
+        refresh_explorer();
+        Ok(())
     }
 
     pub fn uninstall() -> Result<(), String> {
-        remove_associations().map_err(|e| e.to_string())?;
-        for k in KEYS {
-            let _ = reg(&["delete", k, "/f"]);
-        }
+        let remove = || -> io::Result<()> {
+            let _lock = menu_lock()?;
+            let classes = classes()?;
+            for (_, extensions) in crate::highlight::EMBEDDED_TYPES {
+                for ext in *extensions {
+                    if let Ok(list) = classes.open_subkey_with_flags(format!(r".{ext}\OpenWithProgids"), KEY_WRITE) {
+                        remove_missing(list.delete_value(PROGID))?;
+                    }
+                }
+            }
+            remove_missing(classes.delete_subkey_all(PROGID))?;
+            for root in ROOTS {
+                for suffix in ["", "Compare", "CompareWith"] {
+                    remove_missing(classes.delete_subkey_all(key(root, suffix)))?;
+                }
+            }
+            remove_missing(classes.delete_subkey_all(key(BACKGROUND, "")))
+        };
+        remove().map_err(|e| e.to_string())?;
+        refresh_explorer();
         Ok(())
+    }
+
+    pub fn explorer_request(args: &[String]) -> Option<Result<Option<Req>, String>> {
+        let pick = match args.first()?.as_str() {
+            PICK_ARG => true,
+            WITH_ARG => false,
+            _ => return None,
+        };
+        crate::i18n::apply("auto");
+        Some((|| {
+            let _lock = menu_lock().map_err(|e| e.to_string())?;
+            let classes = classes().map_err(|e| e.to_string())?;
+            let state = classes.open_subkey_with_flags(key(ROOTS[0], "Compare"), KEY_READ | KEY_WRITE).map_err(|e| e.to_string())?;
+            if let Ok(lang) = state.get_value::<u32, _>("MenuLanguage") {
+                crate::i18n::set(lang as usize);
+            }
+            let arg = args.get(1).ok_or_else(|| t("请选择要比较的文件或目录").to_owned())?;
+            let path = absolute(&shell_path(arg));
+            let path = path.components().collect::<PathBuf>();
+            let current = fs::metadata(&path).map_err(|_| tf("路径不存在：{}", &[&path.display()]))?;
+            if pick {
+                state.set_value("LeftPath", &path.as_os_str()).map_err(|e| e.to_string())?;
+                update_pair_label(&classes, Some(&path)).map_err(|e| e.to_string())?;
+                refresh_explorer();
+                return Ok(None);
+            }
+
+            let Some(left) = get_anchor(&state) else {
+                return Err(t("请先选为比较左侧").to_owned());
+            };
+            let previous = match fs::metadata(&left) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    remove_missing(state.delete_value("LeftPath")).map_err(|err| err.to_string())?;
+                    update_pair_label(&classes, None).map_err(|err| err.to_string())?;
+                    refresh_explorer();
+                    return Err(tf("路径不存在：{}", &[&left.display()]));
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            if previous.is_dir() != current.is_dir() {
+                return Err(t("请选择两个文件或两个目录进行比较").to_owned());
+            }
+            if left == path || fs::canonicalize(&left).is_ok_and(|a| fs::canonicalize(&path).is_ok_and(|b| a == b)) {
+                return Err(t("请选择另一个文件或目录进行比较").to_owned());
+            }
+            Ok(Some(Req::Pair(left, path)))
+        })())
+    }
+
+    pub fn explorer_error(message: &str) {
+        let message: Vec<_> = message.encode_utf16().chain(Some(0)).collect();
+        let title: Vec<_> = "QCCOM".encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            MessageBoxW(0, message.as_ptr(), title.as_ptr(), 0x30);
+        }
     }
 }
 
@@ -434,7 +564,7 @@ mod sys {
 }
 
 #[cfg(windows)]
-pub use sys::upgrade_associations;
+pub use sys::{explorer_error, explorer_request, upgrade_associations};
 pub use sys::{install, installed, uninstall};
 
 #[cfg(test)]

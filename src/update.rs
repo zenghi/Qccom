@@ -96,7 +96,7 @@ fn http_err(e: ureq::Error) -> String {
     }
 }
 
-/// "0.10.2" > "0.9.9"；忽略前缀 v 和预发布后缀
+/// Compare numeric releases, allowing a preview to update to the next preview or its final release.
 pub fn newer(remote: &str, local: &str) -> bool {
     let parse = |s: &str| -> Vec<u64> {
         s.trim()
@@ -114,6 +114,15 @@ pub fn newer(remote: &str, local: &str) -> bool {
         if x != y {
             return x > y;
         }
+    }
+    let preview_number = |version: &str| -> Option<u64> {
+        version.trim().split('+').next()?.split_once("-preview.")?.1.parse().ok()
+    };
+    if let Some(local_preview) = preview_number(local) {
+        if let Some(remote_preview) = preview_number(remote) {
+            return remote_preview > local_preview;
+        }
+        return !remote.trim().split('+').next().unwrap_or_default().contains('-');
     }
     false
 }
@@ -319,6 +328,15 @@ mod tests {
         assert!(!newer("0.4.0", "0.4.0"));
         assert!(!newer("0.4", "0.4.0"));
         assert!(!newer("0.3.9", "0.4.0"));
+    }
+
+    #[test]
+    fn preview_accepts_next_preview_and_same_version_final_release() {
+        assert!(newer("1.10.0-preview.3", "1.10.0-preview.2"));
+        assert!(newer("1.10.0", "1.10.0-preview.2"));
+        assert!(!newer("1.10.0-preview.1", "1.10.0-preview.2"));
+        assert!(!newer("1.10.0-preview.2", "1.10.0-preview.2"));
+        assert!(!newer("1.9.34", "1.10.0-preview.2"));
     }
 
     #[test]

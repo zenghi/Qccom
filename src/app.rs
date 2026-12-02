@@ -2673,18 +2673,18 @@ impl App {
         let ble_ok = self.s.transport != Transport::Ble || !self.s.net.ble.id.is_empty();
         let enabled = !sharing_port && self.autobaud.is_none() && ble_ok && (net || !self.s.port.is_empty() || self.conn.is_some());
         let connecting = net && self.conn.is_some() && self.connected.is_none();
-        let (label, tip, fill, ink, edge, icon) = if let Some(baud) = self.autobaud {
+        let (label, tip, fill, ink, edge) = if let Some(baud) = self.autobaud {
             let label = if baud > 0 { tf("正在识别 {} …", &[&baud]) } else { t("正在识别 …").into() };
-            (label, t("正在识别波特率"), BG2(), ACCENT(), ACCENT(), Icon::Pulse)
+            (label, t("正在识别波特率"), BG2(), ACCENT(), ACCENT())
         } else if connecting {
-            (t("取消").into(), t("正在连接 …"), BG2(), TEXT(), ACCENT(), Icon::Close)
+            (t("取消").into(), t("正在连接 …"), BG2(), TEXT(), ACCENT())
         } else if self.conn.is_some() {
-            (t("断开连接").into(), t("已连接"), BG2(), TEXT(), OK(), Icon::Plug)
+            (t("断开连接").into(), t("已连接"), BG2(), TEXT(), OK())
         } else if self.reconnect.is_some() {
             let wait = if net { t("等待自动重连…") } else { t("等待设备重新插入…") };
-            (t("取消重连").into(), wait, BG2(), TEXT(), WARN(), Icon::Close)
+            (t("取消重连").into(), wait, BG2(), TEXT(), WARN())
         } else {
-            (t("连接").into(), t("连接"), ACCENT(), ON_ACCENT(), ACCENT(), Icon::Plug)
+            (t("连接").into(), t("连接"), ACCENT(), ON_ACCENT(), ACCENT())
         };
         let active = enabled || self.autobaud.is_some();
         let text = RichText::new(&label).font(FontId::new(14.0, bold())).color(if active { ink } else { TEXT3() });
@@ -2704,9 +2704,6 @@ impl App {
         let label_width = ui.fonts(|f| f.layout_no_wrap(label, FontId::new(14.0, bold()), ink).size().x);
         let flank = (rect.width() - label_width) * 0.5;
         let detail = if active { ink } else { TEXT3() };
-        if flank >= 38.0 {
-            draw_icon(ui.painter(), Rect::from_center_size(rect.left_center() + vec2(19.0, 0.0), vec2(16.0, 16.0)), icon, detail);
-        }
         if enabled && flank >= key_width + 18.0 {
             ui.painter().text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, &shortcut, key_font, detail);
         }
@@ -2831,7 +2828,12 @@ impl App {
             DebugDrawer::Commands => (Icon::Commands, t("快捷命令面板  Ctrl+J"), self.s.cmd_panel),
         };
         let active = if narrow { self.debug_drawer == Some(panel) } else { docked };
-        if icon_button(ui, icon, tip, active).clicked() {
+        let button = if narrow && panel == DebugDrawer::Devices && ui.available_width() >= 360.0 {
+            ui.add(egui::Button::new(t("设备")).selected(active).min_size(vec2(44.0, 26.0))).on_hover_text(tip)
+        } else {
+            icon_button(ui, icon, tip, active)
+        };
+        if button.clicked() {
             self.toggle_debug_panel(panel, narrow);
         }
     }
@@ -2907,7 +2909,7 @@ impl App {
                         egui::TextEdit::singleline(&mut self.search)
                             .id(search_id)
                             .frame(false)
-                            .hint_text(if no_pills { t("搜索") } else { t("搜索日志   Ctrl+F") })
+                            .hint_text(if search_w < 120.0 { t("搜索") } else { t("搜索日志   Ctrl+F") })
                             .desired_width(search_w),
                     );
                     if self.focus_search {
@@ -6289,7 +6291,7 @@ fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: 
     } else if connected {
         (t("已连接，等待数据"), t("设备有输出时会实时显示在这里"))
     } else if no_ports {
-        (t("未发现串口"), t("插入 USB 转串口设备后会自动出现在左侧"))
+        (t("未发现串口"), t("插入 USB 转串口适配器后，在「设备」中选择端口"))
     } else if compact {
         (t("准备就绪"), t("在上方选好连接，点「连接」"))
     } else if net {

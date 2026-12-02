@@ -41,6 +41,7 @@ pub enum Tool {
     SizeDiff,
     Stack,
     Vectors,
+    Fault,
     Svd,
     Project,
     Ioc,
@@ -66,7 +67,7 @@ pub(super) fn groups() -> [(&'static str, &'static [Tool]); 7] {
         (t("服务器和网络"), &[Tool::Tftp, Tool::Http, Tool::Syslog, Tool::Broker, Tool::Discover, Tool::Ping, Tool::Subnet]),
         (
             t("固件和芯片"),
-            &[Tool::FwConv, Tool::FwPack, Tool::SizeDiff, Tool::Stack, Tool::Vectors, Tool::Svd, Tool::Project, Tool::Ioc],
+            &[Tool::FwConv, Tool::FwPack, Tool::SizeDiff, Tool::Stack, Tool::Fault, Tool::Vectors, Tool::Svd, Tool::Project, Tool::Ioc],
         ),
         (
             t("计算"),
@@ -1576,6 +1577,7 @@ pub(super) fn tool_mark(tool: Tool) -> &'static str {
         Tool::SizeDiff => "SIZE",
         Tool::Stack => "STK",
         Tool::Vectors => "IVT",
+        Tool::Fault => "PC",
         Tool::Svd => "SVD",
         Tool::Project => "PRJ",
         Tool::Ioc => "IOC",

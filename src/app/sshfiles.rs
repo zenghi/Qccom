@@ -2,7 +2,7 @@
 
 use crate::askpass::AuthRequest;
 use crate::remote::Host;
-use crate::ssh_files::{FileClient, FileCommand, FileEntry, FileEvent, FileKind, ScpTransfer};
+use crate::ssh_files::{FileClient, FileCommand, FileEntry, FileEvent, FileKind, FolderMode, FolderReport, ScpTransfer};
 use std::sync::mpsc::TryRecvError;
 
 use super::*;
@@ -35,6 +35,12 @@ impl Operation {
     }
 }
 
+#[derive(Clone)]
+enum FolderTransfer {
+    Upload { local: PathBuf, directory: String },
+    Download { remote: String, directory: PathBuf, name: String },
+}
+
 #[derive(Default)]
 pub(super) struct FileBrowser {
     pub visible: bool,
@@ -46,8 +52,11 @@ pub(super) struct FileBrowser {
     path_input: String,
     entries: Vec<FileEntry>,
     selected: Option<usize>,
-    progress: Option<(u64, Option<u64>)>,
+    progress: Option<(String, u64, Option<u64>)>,
     cancelling: bool,
+    missing_only: bool,
+    preview_request: Option<FolderTransfer>,
+    preview: Option<FolderReport>,
     uploads: VecDeque<PathBuf>,
     dropped: Vec<PathBuf>,
     auth: Option<(FileProtocol, AuthRequest)>,
@@ -127,8 +136,21 @@ impl FileBrowser {
                 self.operation = None;
             }
             FileEvent::Progress { name, done, total } => {
-                if self.operation.as_ref().and_then(Operation::transfer_name).is_some_and(|current| current == name) {
-                    self.progress = Some((done, total));
+                if self.operation.as_ref().and_then(Operation::transfer_name).is_some() {
+                    self.progress = Some((name, done, total));
+                }
+            }
+            FileEvent::FolderReport(report) => {
+                self.progress = None;
+                self.cancelling = false;
+                let operation = self.operation.take();
+                if self.preview_request.is_some() {
+                    self.preview = Some(report);
+                } else {
+                    self.notice = Some(tf("已新增 {} 个文件、{} 个目录，跳过 {} 个已有文件", &[&report.files, &report.directories, &report.skipped]));
+                    if let Some(Operation::Upload { directory, .. }) = operation {
+                        self.list(directory);
+                    }
                 }
             }
             FileEvent::Transferred => {
@@ -148,6 +170,8 @@ impl FileBrowser {
                 }
             }
             FileEvent::Error(error) => {
+                self.preview_request = None;
+                self.preview = None;
                 let cancelled = std::mem::take(&mut self.cancelling);
                 let refresh = match self.operation.take() {
                     Some(Operation::Upload { directory, .. }) => Some(directory),
@@ -178,6 +202,8 @@ impl FileBrowser {
     }
 
     fn close(&mut self) {
+        self.preview_request = None;
+        self.preview = None;
         self.cancel_auth(FileProtocol::Sftp);
         self.client = None;
         self.operation = None;
@@ -251,6 +277,8 @@ impl FileBrowser {
         let Some(client) = &self.client else { return false };
         match client.send(command) {
             Ok(()) => {
+                self.preview_request = None;
+                self.preview = None;
                 self.operation = Some(operation);
                 self.error = None;
                 self.progress = None;
@@ -270,6 +298,27 @@ impl FileBrowser {
 
     fn current_directory(&self) -> Option<&str> {
         self.directory.as_deref().filter(|path| *path == self.path_input)
+    }
+
+    fn folder_transfer(&mut self, request: FolderTransfer, mode: FolderMode) {
+        let (command, operation) = match request.clone() {
+            FolderTransfer::Upload { local, directory } => {
+                let name = local.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                (
+                    FileCommand::UploadDirectory {
+                        local,
+                        directory: directory.clone(),
+                        mode,
+                    },
+                    Operation::Upload { name, directory },
+                )
+            }
+            FolderTransfer::Download { remote, directory, name } => (FileCommand::DownloadDirectory { remote, directory, mode }, Operation::Download(name)),
+        };
+        self.notice = None;
+        if self.send(command, operation) && mode == FolderMode::Preview {
+            self.preview_request = Some(request);
+        }
     }
 
     fn start_uploads(&mut self, files: Vec<PathBuf>) {
@@ -372,6 +421,7 @@ impl FileBrowser {
         let pending_path = self.current_directory().is_none();
         let can_transfer = can_list && !self.busy() && !pending_path;
         let parent = self.directory.as_deref().and_then(parent_path).map(str::to_owned);
+        let folder = self.selected.and_then(|i| self.entries.get(i)).filter(|e| e.kind == FileKind::Directory).map(|e| e.name.clone());
         let downloadable = self
             .selected
             .and_then(|index| self.entries.get(index))
@@ -400,12 +450,52 @@ impl FileBrowser {
                     self.start_uploads(files);
                 }
             }
+            if ui.add_enabled(can_transfer, egui::Button::new(t("上传目录…"))).clicked() {
+                if let (Some(local), Some(directory)) = (crate::diagnostics::file_dialog().pick_folder(), self.current_directory().map(str::to_owned)) {
+                    self.folder_transfer(FolderTransfer::Upload { local, directory }, if self.missing_only { FolderMode::Preview } else { FolderMode::New });
+                }
+            }
+            if ui.add_enabled(can_transfer && folder.is_some(), egui::Button::new(t("下载目录…"))).clicked() {
+                if let (Some(name), Some(parent), Some(directory)) = (folder, self.current_directory(), crate::diagnostics::file_dialog().pick_folder()) {
+                    let remote = remote_child(parent, &name);
+                    self.folder_transfer(
+                        FolderTransfer::Download { remote, directory, name },
+                        if self.missing_only { FolderMode::Preview } else { FolderMode::New },
+                    );
+                }
+            }
             if ui.add_enabled(can_transfer && downloadable.is_some(), egui::Button::new(t("下载文件…"))).clicked() {
                 if let Some(name) = &downloadable {
                     self.download(name);
                 }
             }
         });
+        ui.add_enabled(can_transfer, egui::Checkbox::new(&mut self.missing_only, t("目录传输：预览并仅补缺失文件")));
+        if let (Some(request), Some(report)) = (self.preview_request.clone(), self.preview.as_ref()) {
+            let (source, destination) = match &request {
+                FolderTransfer::Upload { local, directory } => (local.display().to_string(), remote_child(directory, &local.file_name().unwrap_or_default().to_string_lossy())),
+                FolderTransfer::Download { remote, directory, name } => (remote.clone(), directory.join(name).display().to_string()),
+            };
+            ui.small(format!("{} → {}", display(&source), display(&destination)));
+            ui.small(tf("待新增 {} 个文件、{} 个目录，跳过 {} 个已有文件", &[&report.files, &report.directories, &report.skipped]));
+            if !report.sample.is_empty() {
+                ui.collapsing(t("查看待新增路径（最多 12 项）"), |ui| {
+                    for path in &report.sample {
+                        ui.small(display(path));
+                    }
+                });
+            }
+            let changes = report.files > 0 || report.directories > 0;
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(can_transfer && changes, egui::Button::new(t("仅复制缺失项"))).clicked() {
+                    self.folder_transfer(request, FolderMode::Missing);
+                }
+                if ui.small_button(t("取消")).clicked() {
+                    self.preview_request = None;
+                    self.preview = None;
+                }
+            });
+        }
         if !self.dropped.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(tf("{} 个文件待上传", &[&self.dropped.len()]));
@@ -578,7 +668,9 @@ impl FileBrowser {
                 }
             }
         });
-        if let Some((done, total)) = self.progress {
+        if let Some((name, done, total)) = &self.progress {
+            ui.small(display(name));
+            let (done, total) = (*done, *total);
             if let Some(total) = total.filter(|total| *total > 0) {
                 ui.add(egui::ProgressBar::new((done as f64 / total as f64).min(1.0) as f32).text(format!("{} / {}", human_bytes(done), human_bytes(total))));
             } else {

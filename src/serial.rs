@@ -98,7 +98,7 @@ pub enum Cmd {
 pub enum Evt {
     /// (连接代号, 端口名)
     Opened(u64, String),
-    Data(Vec<u8>),
+    Data(u64, Vec<u8>),
     Sent(u64, Vec<u8>),
     /// 一整包数据，带来源标签（MQTT 主题、UDP 对方地址）
     Packet(String, Vec<u8>),
@@ -111,7 +111,7 @@ pub enum Evt {
     /// 输入信号线状态变化：(连接代号, [CTS, DSR, RI, CD])
     Signals(u64, [bool; 4]),
     /// 双口监听时第二个串口（B）收到的数据
-    DataB(Vec<u8>),
+    DataB(u64, Vec<u8>),
     AutoBaudProgress(u32),
     AutoBaudDone(Result<(u32, f32), String>),
 }
@@ -226,7 +226,7 @@ fn open_sim(gen: u64, name: &str, cfg: PortConfig, side_b: bool, tx: Sender<Evt>
                 match simport::read(&name) {
                     None => break Some(t("仿真串口已移除").to_string()),
                     Some(d) if !d.is_empty() => {
-                        if tx.send(if side_b { Evt::DataB(d) } else { Evt::Data(d) }).is_err() {
+                        if tx.send(if side_b { Evt::DataB(gen, d) } else { Evt::Data(gen, d) }).is_err() {
                             break None;
                         }
                         ctx.request_repaint_after(Duration::from_millis(33));
@@ -290,7 +290,7 @@ fn io_loop(gen: u64, mut port: Box<dyn serialport::SerialPort>, name: String, si
             Ok(0) => {}
             Ok(n) => {
                 let d = buf[..n].to_vec();
-                if tx.send(if side_b { Evt::DataB(d) } else { Evt::Data(d) }).is_err() {
+                if tx.send(if side_b { Evt::DataB(gen, d) } else { Evt::Data(gen, d) }).is_err() {
                     break None;
                 }
                 // 合并重绘：最多约 30 FPS，数据再快界面也不会把 CPU 吃满

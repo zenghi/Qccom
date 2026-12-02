@@ -77,6 +77,7 @@ pub(super) struct CommandTarget {
 }
 
 pub(super) struct QueuedSend {
+    pub(super) interval_ms: Option<u32>,
     target: CommandTarget,
     pub(super) bytes: Vec<u8>,
 }
@@ -885,6 +886,7 @@ impl App {
             .ok_or_else(|| tf("「{}」没有连接", &[&crate::cmds::target_name(cmd.target)]))?;
         let ending = if transport == Transport::Mqtt { LineEnding::None } else { self.s.line_ending };
         Ok(QueuedSend {
+            interval_ms: cmd.interval_ms,
             target,
             bytes: cmd.bytes(self.s.encoding, ending)?,
         })
@@ -895,7 +897,14 @@ impl App {
             self.toast(t("未连接"), WARN());
             return;
         };
-        let queue = lines.into_iter().map(|bytes| QueuedSend { target: target.clone(), bytes }).collect();
+        let queue = lines
+            .into_iter()
+            .map(|bytes| QueuedSend {
+                target: target.clone(),
+                bytes,
+                interval_ms: None,
+            })
+            .collect();
         self.seq = Some((usize::MAX, queue, Instant::now()));
     }
 
@@ -1350,6 +1359,49 @@ mod tests {
     }
 
     #[test]
+    fn grouped_command_override_controls_wire_encoding_and_post_send_delay() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        let (cmd, wire) = mpsc::channel();
+        app.conn = Some(Connection { cmd });
+        app.connected = Some("uart-a".into());
+        app.s.groups = vec![CmdGroup {
+            cmds: vec![
+                QuickCmd {
+                    payload: "中".into(),
+                    encoding: Some(Encoding::Gbk),
+                    ending: Some(LineEnding::CrLf),
+                    interval_ms: Some(1000),
+                    ..Default::default()
+                },
+                QuickCmd {
+                    payload: "00 FF".into(),
+                    hex: true,
+                    ..Default::default()
+                },
+            ],
+            interval_ms: 0,
+            ..Default::default()
+        }];
+        app.send_group(0);
+        let before = Instant::now();
+        app.tick_conn();
+        assert!(matches!(wire.try_recv(), Ok(Cmd::Send(bytes)) if bytes == [0xd6, 0xd0, 13, 10]));
+        let (_, remaining, due) = app.seq.as_mut().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert!(*due >= before + Duration::from_millis(1000));
+        *due = Instant::now();
+        app.tick_conn();
+        assert!(matches!(wire.try_recv(), Ok(Cmd::Send(bytes)) if bytes == [0, 255]));
+        assert!(app.seq.is_none());
+    }
+
+    #[test]
     fn quick_commands_pin_the_connection_and_use_its_line_ending() {
         let settings = Settings {
             telemetry: false,
@@ -1439,6 +1491,7 @@ mod tests {
         app.serial_opened = true;
         app.connected = Some(app.s.port.clone());
         let a_input = app.evt_tx.clone();
+        let a_gen = app.conn_gen;
         let a = app.session_slot;
         assert_eq!(app.serial_log_slots(), [a]);
 
@@ -1452,8 +1505,8 @@ mod tests {
         app.serial_opened = true;
         app.connected = Some(app.s.port.clone());
         assert_eq!(app.serial_log_slots(), [a, b]);
-        app.evt_tx.send(Evt::Data(b"from B\n".to_vec())).unwrap();
-        a_input.send(Evt::Data(b"from A\n".to_vec())).unwrap();
+        app.evt_tx.send(Evt::Data(app.conn_gen, b"from B\n".to_vec())).unwrap();
+        a_input.send(Evt::Data(a_gen, b"from A\n".to_vec())).unwrap();
         app.tick_background();
         app.handle_events();
 

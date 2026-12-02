@@ -897,6 +897,7 @@ impl App {
     }
 
     fn disconnect_with(&mut self, cmd: Cmd) {
+        self.receive_disconnected();
         self.plot.lab.reset_decoder();
         self.reconnect = None;
         if let Some(c) = self.conn.take() {
@@ -912,8 +913,21 @@ impl App {
     }
 
     /// 收到数据（串口、TCP、回放都走这里）
-    fn on_rx(&mut self, d: Vec<u8>) {
+    fn on_rx(&mut self, mut d: Vec<u8>) {
         self.note_rx(d.len());
+        let consumed = self.receive_data(&d);
+        if consumed == d.len() {
+            return;
+        }
+        if consumed > 0 {
+            d.drain(..consumed);
+        }
+        if let Some(data) = self.finish_ack_filter(d) {
+            self.terminal_rx(data);
+        }
+    }
+
+    fn terminal_rx(&mut self, d: Vec<u8>) {
         let logs = self.instrument_rx(&d);
         let r = self.tv.feed(logs.as_deref().unwrap_or(&d));
         if !r.is_empty() {
@@ -1022,6 +1036,9 @@ impl App {
     }
 
     fn can_send(&self) -> bool {
+        if self.receiving() {
+            return false;
+        }
         if self.conn.is_some() {
             return true;
         }
@@ -1033,6 +1050,13 @@ impl App {
     }
 
     fn send_data(&mut self, data: Vec<u8>, echo: bool) -> bool {
+        if self.receiving() {
+            return false;
+        }
+        self.write_connection(data, echo)
+    }
+
+    fn write_connection(&mut self, data: Vec<u8>, echo: bool) -> bool {
         if data.is_empty() {
             return true;
         }
@@ -1208,11 +1232,11 @@ impl App {
                     }
                 }
                 Evt::Opened(..) => {}
-                Evt::Data(d) if accept_serial_data => self.on_rx(d),
+                Evt::Data(gen, d) if gen == self.conn_gen && accept_serial_data => self.on_rx(d),
                 Evt::Data(..) => {}
                 Evt::Sent(gen, d) if gen == self.conn_gen && accept_serial_data => self.record_tx(d),
                 Evt::Sent(..) => {}
-                Evt::DataB(d) if accept_serial_data => self.on_sniff_data(d),
+                Evt::DataB(gen, d) if self.is_sniff_gen(gen) && accept_serial_data => self.on_sniff_data(d),
                 Evt::DataB(..) => {}
                 Evt::Signals(gen, sig) => {
                     if gen == self.conn_gen {
@@ -1234,6 +1258,7 @@ impl App {
                     let was_open = self.connected.is_some();
                     let net = self.s.transport != Transport::Serial;
                     let name = self.connected.take().unwrap_or_else(|| if net { self.s.net.label(self.s.transport) } else { self.s.port.clone() });
+                    self.receive_disconnected();
                     self.conn = None;
                     self.connected_at = None;
                     self.repeat = false;
@@ -1471,11 +1496,12 @@ impl App {
         // 整组依次发送（gi = usize::MAX 是命令栏多行逐行发送）
         if let Some((gi, mut q, next)) = self.seq.take() {
             if Instant::now() >= next {
+                let row_interval = q.front().and_then(|packet| packet.interval_ms);
                 if q.pop_front().is_some_and(|packet| self.dispatch_queued(packet)) && !q.is_empty() {
                     let ms = if gi == usize::MAX {
                         self.s.line_gap_ms
                     } else {
-                        self.s.groups.get(gi).map_or(200, |g| g.interval_ms)
+                        row_interval.unwrap_or_else(|| self.s.groups.get(gi).map_or(200, |g| g.interval_ms))
                     };
                     let interval = Duration::from_millis(ms as u64);
                     self.seq = Some((gi, q, Instant::now() + interval));

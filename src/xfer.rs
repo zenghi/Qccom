@@ -1,6 +1,8 @@
 //! XMODEM / XMODEM-1K / YMODEM 发送：很多 bootloader（U-Boot loady/loadx、STM32 IAP、各种串口升级）都用它们。
 //! 纯状态机：收到的字节交给 on_rx，定时调 on_tick，返回要发出去的数据。
 
+mod receive;
+pub use receive::{ReceiveMode, Receiver};
 use std::time::{Duration, Instant};
 
 use crate::checksum::crc16_ccitt;

@@ -65,6 +65,19 @@ pub fn from_map(m: &crate::binview::parse::MapInfo) -> Table {
 pub fn parse_csv(text: &str) -> Table {
     let first = text.lines().next().unwrap_or("");
     let delim = [',', ';', '\t', '|'].into_iter().max_by_key(|d| first.matches(*d).count()).unwrap_or(',');
+    let (mut rows, _) = delimited_rows(text, delim);
+    // 第一行全不是数字就当表头
+    let header = if rows.first().is_some_and(|r| r.iter().all(|c| c.trim().parse::<f64>().is_err())) && rows.len() > 1 {
+        rows.remove(0)
+    } else {
+        let n = rows.iter().map(Vec::len).max().unwrap_or(0);
+        (1..=n).map(|i| format!("#{i}")).collect()
+    };
+    Table { header, rows, key: vec![0] }
+}
+
+/// Parse records without guessing headers. The flag reports an unclosed quote.
+pub(crate) fn delimited_rows(text: &str, delim: char) -> (Vec<Vec<String>>, bool) {
     let mut rows: Vec<Vec<String>> = vec![];
     let mut row: Vec<String> = vec![];
     let mut cell = String::new();
@@ -100,14 +113,7 @@ pub fn parse_csv(text: &str) -> Table {
         rows.push(row);
     }
     rows.retain(|r| !(r.len() == 1 && r[0].trim().is_empty()));
-    // 第一行全不是数字就当表头
-    let header = if rows.first().is_some_and(|r| r.iter().all(|c| c.trim().parse::<f64>().is_err())) && rows.len() > 1 {
-        rows.remove(0)
-    } else {
-        let n = rows.iter().map(Vec::len).max().unwrap_or(0);
-        (1..=n).map(|i| format!("#{i}")).collect()
-    };
-    Table { header, rows, key: vec![0] }
+    (rows, quoted)
 }
 
 fn key_of(r: &[String], key: &[usize]) -> String {

@@ -161,7 +161,7 @@ impl Io {
         self.send(Evt::Opened(self.gen, label.to_string()));
     }
     pub(crate) fn data(&self, d: &[u8]) {
-        self.send(Evt::Data(d.to_vec()));
+        self.send(Evt::Data(self.gen, d.to_vec()));
     }
     pub(crate) fn packet(&self, tag: String, d: &[u8]) {
         self.send(Evt::Packet(tag, d.to_vec()));
@@ -781,7 +781,7 @@ mod tests {
         let (mut peer, _) = l.accept().unwrap();
         assert!(wait_evt(&rx, |e| matches!(e, Evt::Opened(1, _))));
         peer.write_all(b"hello").unwrap();
-        assert!(wait_evt(&rx, |e| matches!(e, Evt::Data(d) if d == b"hello")));
+        assert!(wait_evt(&rx, |e| matches!(e, Evt::Data(_, d) if d == b"hello")));
         c.cmd.send(Cmd::SendObserved(b"ping".to_vec())).unwrap();
         assert!(wait_evt(&rx, |e| matches!(e, Evt::Sent(1, d) if d == b"ping")));
         let mut b = [0u8; 4];
@@ -812,7 +812,7 @@ mod tests {
         assert_eq!(&payload, b"s31-test");
         assert!(wait_evt(&rx, |e| matches!(e,Evt::Sent(9,d) if d == b"s31-test")));
         peer.write_all(b"OK").unwrap();
-        assert!(wait_evt(&rx, |e| matches!(e,Evt::Data(d) if d == b"OK")));
+        assert!(wait_evt(&rx, |e| matches!(e,Evt::Data(_, d) if d == b"OK")));
     }
 
     #[test]
@@ -829,7 +829,7 @@ mod tests {
         let mut cl = TcpStream::connect("127.0.0.1:47811").unwrap();
         assert!(wait_evt(&rx, |e| matches!(e, Evt::Peers(1))));
         cl.write_all(b"abc").unwrap();
-        assert!(wait_evt(&rx, |e| matches!(e, Evt::Data(d) if d == b"abc")));
+        assert!(wait_evt(&rx, |e| matches!(e, Evt::Data(_, d) if d == b"abc")));
         srv.cmd.send(Cmd::Send(b"xyz".to_vec())).unwrap();
         let mut b = [0u8; 3];
         cl.read_exact(&mut b).unwrap();

@@ -139,7 +139,10 @@ impl Profile {
     }
 
     fn serial_defaults() -> Self {
-        Self { net: None, ..Self::from_settings(&Settings::default()) }
+        Self {
+            net: None,
+            ..Self::from_settings(&Settings::default())
+        }
     }
 }
 
@@ -920,7 +923,11 @@ mod profile_tests {
     fn deleting_active_profile_restores_defaults_without_replacing_the_device() {
         let dir = tempfile::tempdir().unwrap();
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
-        let settings = Settings { telemetry: false, auto_update: false, ..Default::default() };
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
         let mut app = App::with_settings(&cc, settings, vec![], vec![]);
         app.s.profile = "Custom".into();
         app.s.port = "COM19".into();

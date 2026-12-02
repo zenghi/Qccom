@@ -30,7 +30,12 @@ pub enum Lang {
 
 // Shared by language detection and the optional desktop file associations.
 pub const EMBEDDED_TYPES: &[(Lang, &[&str])] = &[
-    (Lang::C, &["c", "h", "cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp", "tcc", "txx", "cppm", "ixx", "cu", "cuh", "ino", "pde"]),
+    (
+        Lang::C,
+        &[
+            "c", "h", "cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp", "tcc", "txx", "cppm", "ixx", "cu", "cuh", "ino", "pde",
+        ],
+    ),
     (Lang::Rust, &["rs"]),
     (Lang::Json, &["json", "jsonc", "json5", "code-workspace"]),
     (Lang::Asm, &["s", "asm", "inc", "a51", "s51", "pio"]),

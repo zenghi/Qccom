@@ -56,7 +56,9 @@ impl Mode {
 
 pub(crate) fn data_dir() -> Option<PathBuf> {
     mode()?;
-    let root = portable_location().filter(|p| p.is_dir()).or_else(|| eframe::storage_dir(STORAGE_ID))
+    let root = portable_location()
+        .filter(|p| p.is_dir())
+        .or_else(|| eframe::storage_dir(STORAGE_ID))
         .unwrap_or_else(|| std::env::temp_dir().join(STORAGE_ID));
     Some(instance_directory(&root))
 }
@@ -162,7 +164,11 @@ impl CompareWindow {
                 Req::Activate => {}
             }
         }
-        Self { view, message: None, close_anyway: false }
+        Self {
+            view,
+            message: None,
+            close_anyway: false,
+        }
     }
 }
 

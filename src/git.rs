@@ -106,7 +106,10 @@ pub fn switch_args(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
         RefKind::Remote => {
             let local = b.name.split_once('/').map_or(b.name.as_str(), |(_, branch)| branch);
             let locals = || branches.iter().filter(|x| x.kind == RefKind::Local);
-            if let Some(tracker) = locals().filter(|x| x.upstream_ref == b.refname).min_by_key(|x| (!x.head && !x.worktree.is_empty(), !x.head, x.name != local)) {
+            if let Some(tracker) = locals()
+                .filter(|x| x.upstream_ref == b.refname)
+                .min_by_key(|x| (!x.head && !x.worktree.is_empty(), !x.head, x.name != local))
+            {
                 return local_switch(&tracker.name);
             }
             let available = |name: &str| {
@@ -120,7 +123,18 @@ pub fn switch_args(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
                 let base = b.name.replace('/', "-");
                 (1..).map(|i| if i == 1 { base.clone() } else { format!("{base}-{i}") }).find(|n| available(n)).unwrap()
             };
-            (vec!["switch".into(), "--no-overwrite-ignore".into(), "-c".into(), target.clone(), "--track".into(), "--".into(), b.refname.clone()], target)
+            (
+                vec![
+                    "switch".into(),
+                    "--no-overwrite-ignore".into(),
+                    "-c".into(),
+                    target.clone(),
+                    "--track".into(),
+                    "--".into(),
+                    b.refname.clone(),
+                ],
+                target,
+            )
         }
     }
 }

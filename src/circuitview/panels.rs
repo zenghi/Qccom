@@ -96,7 +96,9 @@ impl CircuitView {
         ui.horizontal(|ui| {
             for (ex, title, icon) in [(false, t("元件"), Icon::Toolbox), (true, t("示例"), Icon::Folder)] {
                 if action(ui, title, Some(icon), self.lib_examples == ex, ACCENT()).clicked() {
-                    if self.lib_examples != ex { self.lib_filter.clear(); }
+                    if self.lib_examples != ex {
+                        self.lib_filter.clear();
+                    }
                     self.lib_examples = ex;
                 }
             }
@@ -283,8 +285,12 @@ impl CircuitView {
     pub(super) fn side(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 7.0;
         let mut tabs = vec![(RTab::Props, t("属性")), (RTab::Checks, t("检查")), (RTab::Nets, t("网络")), (RTab::Assistant, t("AI"))];
-        if self.example.is_some() { tabs.insert(0, (RTab::Example, t("示例"))); }
-        if self.tab == RTab::Know { tabs.push((RTab::Know, t("认识它"))); }
+        if self.example.is_some() {
+            tabs.insert(0, (RTab::Example, t("示例")));
+        }
+        if self.tab == RTab::Know {
+            tabs.push((RTab::Know, t("认识它")));
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
             for (tab, name) in tabs {
@@ -294,15 +300,13 @@ impl CircuitView {
             }
         });
         ui.separator();
-        egui::ScrollArea::vertical().id_salt("cv-inspector-scroll").auto_shrink([false, false]).show(ui, |ui| {
-            match self.tab {
-                RTab::Props => self.props_ui(ui),
-                RTab::Know => self.know_ui(ui),
-                RTab::Example => self.example_ui(ui),
-                RTab::Checks => self.issues_ui(ui),
-                RTab::Nets => self.net_ui(ui),
-                RTab::Assistant => self.assistant_ui(ui),
-            }
+        egui::ScrollArea::vertical().id_salt("cv-inspector-scroll").auto_shrink([false, false]).show(ui, |ui| match self.tab {
+            RTab::Props => self.props_ui(ui),
+            RTab::Know => self.know_ui(ui),
+            RTab::Example => self.example_ui(ui),
+            RTab::Checks => self.issues_ui(ui),
+            RTab::Nets => self.net_ui(ui),
+            RTab::Assistant => self.assistant_ui(ui),
         });
     }
 
@@ -407,7 +411,9 @@ impl CircuitView {
             });
             ui.add_space(4.0);
         }
-        if let Some(idx) = locate { self.locate_issue(idx); }
+        if let Some(idx) = locate {
+            self.locate_issue(idx);
+        }
     }
 
     fn net_ui(&mut self, ui: &mut egui::Ui) {

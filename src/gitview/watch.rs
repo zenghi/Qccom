@@ -23,7 +23,9 @@ impl RepoWatch {
         let ready = active.clone();
         std::thread::spawn(move || {
             let Ok(git_dir) = git::git(&root, &["rev-parse", "--absolute-git-dir"]) else { return };
-            let Ok(common_dir) = git::git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return };
+            let Ok(common_dir) = git::git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else {
+                return;
+            };
             let git_dir = PathBuf::from(git_dir.trim_end_matches(['\r', '\n']));
             let common_dir = PathBuf::from(common_dir.trim_end_matches(['\r', '\n']));
             let dirs = [root.clone(), git_dir, common_dir];
@@ -139,10 +141,14 @@ mod tests {
         std::fs::write(&path, "int value = 22;\n").unwrap();
         wait(&mut view, |v| v.diff.as_ref().is_some_and(|d| d.raw.contains("+int value = 22;")));
         run(&["add", "--", "driver.c"]);
-        wait(&mut view, |v| v.diff.as_ref().is_some_and(|d| d.staged_hunks == 1 && d.work.as_ref().is_some_and(|f| f.x == 'M' && f.y == ' ')));
+        wait(&mut view, |v| {
+            v.diff.as_ref().is_some_and(|d| d.staged_hunks == 1 && d.work.as_ref().is_some_and(|f| f.x == 'M' && f.y == ' '))
+        });
         assert_eq!(view.diff_scroll_id, scroll_id);
         run(&["commit", "-qm", "from terminal"]);
-        wait(&mut view, |v| v.diff.is_none() && v.dirty_count() == 0 && v.commits.first().is_some_and(|c| c.subject == "from terminal"));
+        wait(&mut view, |v| {
+            v.diff.is_none() && v.dirty_count() == 0 && v.commits.first().is_some_and(|c| c.subject == "from terminal")
+        });
         run(&["switch", "-qc", "external"]);
         wait(&mut view, |v| v.head_name() == "external");
     }

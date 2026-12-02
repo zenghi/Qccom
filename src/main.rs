@@ -68,7 +68,12 @@ static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::
 /// 程序数据目录（设置、崩溃恢复）：便携模式下是 exe 旁边的 qccom-data，否则是系统的应用数据目录
 pub fn data_dir() -> std::path::PathBuf {
     DATA_DIR
-        .get_or_init(|| preview::data_dir().or_else(portable_dir).or_else(|| eframe::storage_dir("qccom")).unwrap_or_else(|| std::path::PathBuf::from(".")))
+        .get_or_init(|| {
+            preview::data_dir()
+                .or_else(portable_dir)
+                .or_else(|| eframe::storage_dir("qccom"))
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+        })
         .clone()
 }
 
@@ -191,7 +196,9 @@ fn main() -> eframe::Result {
     }
     let n = instance();
     #[cfg(windows)]
-    if n == 1 { shellint::upgrade_associations(); }
+    if n == 1 {
+        shellint::upgrade_associations();
+    }
     let title = if n == 1 { "QCCOM".to_string() } else { format!("QCCOM ({n})") };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

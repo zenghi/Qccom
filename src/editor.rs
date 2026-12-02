@@ -421,8 +421,10 @@ impl Completion {
         let quoted = (lang == Lang::Json).then(|| json::quoted_range(buf.line(line), caret - ls)).flatten();
         let in_string = quoted.is_some();
         if let Some(r) = &quoted {
-            let before = &buf.text[ls..ls+r.start-1];
-            if before.trim_end().ends_with([':', '[']) { return None; }
+            let before = &buf.text[ls..ls + r.start - 1];
+            if before.trim_end().ends_with([':', '[']) {
+                return None;
+            }
         }
         let (start, end) = match quoted {
             Some(r) => (ls + r.start, ls + r.end),
@@ -452,7 +454,9 @@ impl Completion {
         if lang != Lang::Json || in_string {
             for source in live.iter().map(AsRef::as_ref).chain(std::iter::once(indexed)) {
                 let i = source.partition_point(|w| w.as_str() < prefix);
-                if source[i..].iter().take_while(|w| w.starts_with(prefix)).any(|w| add(w)) { break; }
+                if source[i..].iter().take_while(|w| w.starts_with(prefix)).any(|w| add(w)) {
+                    break;
+                }
             }
         }
         words.truncate(7);
@@ -3363,9 +3367,9 @@ mod tests {
         let menu = Completion::new(&b, start + "serial.po".len(), Lang::Json, &words, &[]).unwrap();
         assert_eq!(menu.words, ["serial.port-name"]);
         e.replace_at(&mut b, menu.range, menu.words[0].clone(), None, 0.0);
-        assert_eq!(b.text,r#"{"serial.port-name":true,"serial.port-name":false}"#);
+        assert_eq!(b.text, r#"{"serial.port-name":true,"serial.port-name":false}"#);
         let (_, partial) = ed(r#"{"enabled": fa}"#);
-        let c = Completion::new(&partial, partial.text.len()-1, Lang::Json, &words, &[]).unwrap();
+        let c = Completion::new(&partial, partial.text.len() - 1, Lang::Json, &words, &[]).unwrap();
         assert_eq!(c.words, ["false"]);
     }
 

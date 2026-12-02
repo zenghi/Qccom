@@ -55,10 +55,10 @@ pub struct Release {
 pub enum UpdEvt {
     /// 检查结果：Some = 有新版
     Checked(Result<Option<Release>, String>),
-        Progress(u64, u64),
+    Progress(u64, u64),
     /// 下载并校验完成，准备好的新文件路径
-        Ready(TempPath),
-        Failed(String),
+    Ready(TempPath),
+    Failed(String),
 }
 
 pub(crate) fn agent() -> Result<ureq::Agent, String> {
@@ -115,9 +115,7 @@ pub fn newer(remote: &str, local: &str) -> bool {
             return x > y;
         }
     }
-    let preview_number = |version: &str| -> Option<u64> {
-        version.trim().split('+').next()?.split_once("-preview.")?.1.parse().ok()
-    };
+    let preview_number = |version: &str| -> Option<u64> { version.trim().split('+').next()?.split_once("-preview.")?.1.parse().ok() };
     if let Some(local_preview) = preview_number(local) {
         if let Some(remote_preview) = preview_number(remote) {
             return remote_preview > local_preview;
@@ -156,25 +154,25 @@ pub fn check(tx: Sender<UpdEvt>, ctx: egui::Context) {
 }
 
 fn download_url_ok(url: &str) -> bool {
-    ureq::get(url)
-        .request_url()
-        .ok()
-        .is_some_and(|parsed| {
-            let url = parsed.as_url();
-            let local_http = url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-            (url.scheme() == "https" || local_http) && url.username().is_empty() && url.password().is_none()
-        })
+    ureq::get(url).request_url().ok().is_some_and(|parsed| {
+        let url = parsed.as_url();
+        let local_http = url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        (url.scheme() == "https" || local_http) && url.username().is_empty() && url.password().is_none()
+    })
 }
 
 fn current_executable() -> Result<&'static (PathBuf, Metadata), String> {
     static CURRENT: OnceLock<Result<(PathBuf, Metadata), String>> = OnceLock::new();
     // Remember the launch path. On Linux current_exe() follows the old file
     // if another QCCOM window has already renamed it during an update.
-    CURRENT.get_or_init(|| {
-        let path = std::env::current_exe().map_err(|e| e.to_string())?;
-        let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
-        Ok((path, metadata))
-    }).as_ref().map_err(Clone::clone)
+    CURRENT
+        .get_or_init(|| {
+            let path = std::env::current_exe().map_err(|e| e.to_string())?;
+            let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
+            Ok((path, metadata))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn fetch_update(r: &Release, dir: &Path, mut progress: impl FnMut(u64, u64)) -> Result<TempPath, String> {
@@ -268,7 +266,12 @@ pub fn download(r: Release, tx: Sender<UpdEvt>, ctx: egui::Context) {
 }
 
 fn lock_update(exe: &Path) -> Result<File, String> {
-    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(exe.with_extension("qccom-update-lock"))
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(exe.with_extension("qccom-update-lock"))
         .map_err(|e| tf("没有权限替换程序（{}）。可以把程序放到有写权限的文件夹再试", &[&e]))?;
     lock.try_lock().map_err(|e| tf("替换失败：{}", &[&e]))?;
     Ok(lock)

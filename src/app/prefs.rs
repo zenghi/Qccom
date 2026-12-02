@@ -1199,7 +1199,13 @@ impl App {
         let mut cancel = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| match event {
-                egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } => {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    repeat: false,
+                    ..
+                } => {
                     if captured.is_none() && !cancel {
                         if *key == Key::Escape && !modifiers.any() {
                             cancel = true;

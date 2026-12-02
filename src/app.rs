@@ -340,6 +340,8 @@ mod nav;
 mod palette;
 mod plot;
 mod prefs;
+mod preview_ui;
+mod send_preview;
 mod serialx;
 mod sess;
 mod sshfiles;
@@ -351,8 +353,6 @@ mod toolbox4;
 mod toolbox5;
 mod work;
 mod workui;
-mod preview_ui;
-mod send_preview;
 
 /// 日志里按字选择的范围：(行号, 字符位置)，字符位置按这一行显示出来的文字计（含时间戳等前缀）
 #[derive(Clone, Copy, PartialEq)]
@@ -1187,10 +1187,12 @@ impl App {
                     self.rx_bytes += d.len() as u64;
                     self.last_rx_at = Some(Instant::now());
                     self.rate_acc += d.len() as u64;
-                    let filtered=self.instrument_rx(&d);
-                    let bytes=filtered.as_deref().unwrap_or(&d);
-                    if bytes.is_empty() && self.buf.recording_path().is_none(){continue;}
-                    let bytes=if self.buf.recording_path().is_some(){d.as_slice()}else{bytes};
+                    let filtered = self.instrument_rx(&d);
+                    let bytes = filtered.as_deref().unwrap_or(&d);
+                    if bytes.is_empty() && self.buf.recording_path().is_none() {
+                        continue;
+                    }
+                    let bytes = if self.buf.recording_path().is_some() { d.as_slice() } else { bytes };
                     // 每包一行，前面带上来源（MQTT 主题 / UDP 对方地址）
                     let mut line = self.s.encoding.encode(&format!("\x1b[36m[{tag}]\x1b[0m "));
                     let end = bytes.iter().rposition(|&b| b != b'\r' && b != b'\n').map_or(0, |i| i + 1);
@@ -1296,7 +1298,11 @@ impl App {
                 });
             }
         }
-        let new: Vec<_> = list.iter().filter(|p| !self.ports.iter().any(|o| sess::serial_name_eq(&o.name, &p.name))).map(|p| p.name.clone()).collect();
+        let new: Vec<_> = list
+            .iter()
+            .filter(|p| !self.ports.iter().any(|o| sess::serial_name_eq(&o.name, &p.name)))
+            .map(|p| p.name.clone())
+            .collect();
         let first_scan = !self.ports_seen;
         self.ports_seen = true;
         if !first_scan {
@@ -1384,15 +1390,8 @@ impl App {
         if self.conn.is_some() || self.autobaud.is_some() || self.reconnect.is_some() {
             return;
         }
-        let free = |name: &str| {
-            !self.serial_port_busy(name)
-                && !self.serial_tabs.iter().any(|&slot| slot != self.session_slot && sess::serial_name_eq(self.serial_port_for(slot), name))
-        };
-        if !first_scan
-            && self.s.follow_new_port
-            && empty_log
-            && self.serial_tabs.iter().filter(|&&slot| self.serial_port_present(self.serial_port_for(slot))).take(2).count() == 1
-        {
+        let free = |name: &str| !self.serial_port_busy(name) && !self.serial_tabs.iter().any(|&slot| slot != self.session_slot && sess::serial_name_eq(self.serial_port_for(slot), name));
+        if !first_scan && self.s.follow_new_port && empty_log && self.serial_tabs.iter().filter(|&&slot| self.serial_port_present(self.serial_port_for(slot))).take(2).count() == 1 {
             if let Some(name) = new.iter().find(|name| free(name)) {
                 if self.serial_opened {
                     self.choose_serial_port(name, false);
@@ -1473,7 +1472,11 @@ impl App {
         if let Some((gi, mut q, next)) = self.seq.take() {
             if Instant::now() >= next {
                 if q.pop_front().is_some_and(|packet| self.dispatch_queued(packet)) && !q.is_empty() {
-                    let ms = if gi == usize::MAX { self.s.line_gap_ms } else { self.s.groups.get(gi).map_or(200, |g| g.interval_ms) };
+                    let ms = if gi == usize::MAX {
+                        self.s.line_gap_ms
+                    } else {
+                        self.s.groups.get(gi).map_or(200, |g| g.interval_ms)
+                    };
                     let interval = Duration::from_millis(ms as u64);
                     self.seq = Some((gi, q, Instant::now() + interval));
                     self.ctx.request_repaint_after(interval);
@@ -2317,9 +2320,7 @@ impl App {
         }
         let _ = open_network_shares;
         if self.conn.is_some() || self.vcom.is_some() || self.bridge.is_some() {
-            egui::CollapsingHeader::new(t("本机和局域网"))
-                .id_salt("serial_local_sharing")
-                .show(ui, |ui| self.bridge_ui(ui));
+            egui::CollapsingHeader::new(t("本机和局域网")).id_salt("serial_local_sharing").show(ui, |ui| self.bridge_ui(ui));
         }
     }
 
@@ -3602,7 +3603,8 @@ impl App {
                         }
                         ui.label(RichText::new(shown_state).size(11.5).color(TEXT()));
                     });
-                }).response;
+                })
+                .response;
             indicator.on_hover_text(self.last_error.as_deref().filter(|_| !connected).unwrap_or(&text));
             if connected && !narrow {
                 ui.label(RichText::new(&text).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT2())).on_hover_text(&text);
@@ -4620,7 +4622,9 @@ impl App {
             return false;
         }
         let Some(enter_modifiers) = crate::keymap::command_input(ctx) else { return false };
-        let Some(shortcut) = crate::keymap::CommandShortcut::poll(&self.s.command_shortcuts, ctx) else { return false };
+        let Some(shortcut) = crate::keymap::CommandShortcut::poll(&self.s.command_shortcuts, ctx) else {
+            return false;
+        };
         self.km.clear_pending();
         if self.shells.focused(ctx) {
             if !self.shells.focused_command_ready() {
@@ -5049,9 +5053,13 @@ impl App {
             Req::Activate => return,
             Req::Open(p) => {
                 let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-                if matches!(ext.as_str(),"qcap"|"mf4"|"qrec"){
+                if matches!(ext.as_str(), "qcap" | "mf4" | "qrec") {
                     self.s.preview_simple_serial = false;
-                    self.set_page(Page::Debug); self.with_session(self.selected_serial,|app|{app.open_lab();app.plot.lab.open_path(p);});
+                    self.set_page(Page::Debug);
+                    self.with_session(self.selected_serial, |app| {
+                        app.open_lab();
+                        app.plot.lab.open_path(p);
+                    });
                 } else if ext == "log" {
                     self.set_page(Page::Debug);
                     self.with_session(self.selected_serial, |app| app.load_log_path(&p, false));
@@ -5849,7 +5857,14 @@ impl eframe::App for App {
                 }
                 ShellEvt::Task(name, cmd) => self.flash_checkpoint(&name, &cmd),
                 ShellEvt::Command(command) => {
-                    let crate::shell::ShellCommand { id, line, row, data, monitor, build_workspace } = command;
+                    let crate::shell::ShellCommand {
+                        id,
+                        line,
+                        row,
+                        data,
+                        monitor,
+                        build_workspace,
+                    } = command;
                     if let Some(workspace) = build_workspace {
                         if let Err(error) = self.code.save_for_mcu_build(&workspace) {
                             self.toast(error, ERR());
@@ -6293,14 +6308,17 @@ fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: 
     let show_sub = rect.height() >= g.size().y + 38.0;
     let keys = [(Act::Connect, t("连接")), (Act::LogFind, t("搜索")), (Act::LogClear, t("清屏")), (Act::LogSave, t("保存"))];
     let font = FontId::new(11.0, FontFamily::Monospace);
-    let keys: Vec<_> = keys.into_iter().filter_map(|(action, label)| {
-        let key = km.label(action);
-        if key.is_empty() {
-            return None;
-        }
-        let width = ui.fonts(|f| f.layout_no_wrap(format!("{key}  {label}"), font.clone(), TEXT()).size().x) + 20.0;
-        Some((key, label, width))
-    }).collect();
+    let keys: Vec<_> = keys
+        .into_iter()
+        .filter_map(|(action, label)| {
+            let key = km.label(action);
+            if key.is_empty() {
+                return None;
+            }
+            let width = ui.fonts(|f| f.layout_no_wrap(format!("{key}  {label}"), font.clone(), TEXT()).size().x) + 20.0;
+            Some((key, label, width))
+        })
+        .collect();
     let total = keys.iter().map(|(_, _, width)| width).sum::<f32>() + 8.0 * keys.len().saturating_sub(1) as f32;
     let content_height = if show_logo { 60.0 } else { 0.0 } + 22.0 + if show_sub { 6.0 + g.size().y } else { 0.0 };
     let show_keys = mapping_hint.is_none() && !keys.is_empty() && total <= rect.width() - 24.0 && content_height + 68.0 <= rect.height();
@@ -6308,7 +6326,12 @@ fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: 
     let top = c.y - (content_height + if show_keys { 44.0 } else { 0.0 }) * 0.5;
     let title_y = top + if show_logo { 60.0 } else { 0.0 };
     if show_logo {
-        p.image(logo.id(), Rect::from_center_size(pos2(c.x, top + 23.0), vec2(46.0, 46.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), logo_tint());
+        p.image(
+            logo.id(),
+            Rect::from_center_size(pos2(c.x, top + 23.0), vec2(46.0, 46.0)),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            logo_tint(),
+        );
     }
     p.text(pos2(c.x, title_y), Align2::CENTER_TOP, title, FontId::new(17.0, bold()), TEXT());
     if show_sub {
@@ -7104,14 +7127,11 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                let panel = egui::SidePanel::left("bounded-sidebar-test")
-                    .default_width(210.0)
-                    .width_range(170.0..=340.0)
-                    .show(ctx, |ui| {
-                        bounded_sidebar(ui, |ui| {
-                            ui.allocate_exact_size(vec2(ui.available_width() + 12.0, 22.0), Sense::hover());
-                        });
+                let panel = egui::SidePanel::left("bounded-sidebar-test").default_width(210.0).width_range(170.0..=340.0).show(ctx, |ui| {
+                    bounded_sidebar(ui, |ui| {
+                        ui.allocate_exact_size(vec2(ui.available_width() + 12.0, 22.0), Sense::hover());
                     });
+                });
                 assert_eq!(panel.response.rect.width(), 210.0);
             });
         }
@@ -7128,12 +7148,17 @@ mod tests {
         assert!(saved.get("desktop_keys").is_none());
     }
 
-
     #[test]
     fn two_busy_serial_logs_keep_independent_scroll_anchors() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let settings = Settings { port: "COM8".into(), telemetry: false, auto_update: false, max_lines: 400, ..Default::default() };
+        let settings = Settings {
+            port: "COM8".into(),
+            telemetry: false,
+            auto_update: false,
+            max_lines: 400,
+            ..Default::default()
+        };
         let mut app = App::with_settings(&cc, settings, vec![], vec![]);
         let reading = app.session_slot;
         app.serial_opened = true;
@@ -7148,16 +7173,28 @@ mod tests {
         let mut anchor = None;
         for round in 0..6 {
             if round > 0 {
-                let line: &[u8] = if round % 2 == 0 { b"temperature=24.05 pressure=101.328\n" } else { b"temperature=24.051 pressure=101.328    calibrated\n" };
+                let line: &[u8] = if round % 2 == 0 {
+                    b"temperature=24.05 pressure=101.328\n"
+                } else {
+                    b"temperature=24.051 pressure=101.328    calibrated\n"
+                };
                 for slot in [reading, following] {
                     app.with_session(slot, |app| app.buf.push_rx(&line.repeat(20), Encoding::Utf8));
                 }
             }
             let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(646.0, 372.0));
-            let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
-                egui::SidePanel::left("read-serial").exact_width(310.0).show(ctx, |ui| app.with_session(reading, |app| app.log_view(ui)));
-                egui::CentralPanel::default().show(ctx, |ui| app.with_session(following, |app| app.log_view(ui)));
-            });
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left("read-serial")
+                        .exact_width(310.0)
+                        .show(ctx, |ui| app.with_session(reading, |app| app.log_view(ui)));
+                    egui::CentralPanel::default().show(ctx, |ui| app.with_session(following, |app| app.log_view(ui)));
+                },
+            );
             app.with_session(reading, |app| {
                 let (id, fraction) = app.log_top.unwrap();
                 let first = *anchor.get_or_insert(id);

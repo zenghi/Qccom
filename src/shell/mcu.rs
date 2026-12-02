@@ -158,9 +158,7 @@ impl Session {
         if self.wch_official_tool().is_none() && self.options.wch_isp_tool.as_os_str().is_empty() {
             return WchProgrammer::Link;
         }
-        if self.wch_official_tool() == Some("WCHISPStudio")
-            && self.wch_isp_config_path().and_then(|config| wch::IspConfig::read(&config)).and_then(|config| config.serial) == Some(false)
-        {
+        if self.wch_official_tool() == Some("WCHISPStudio") && self.wch_isp_config_path().and_then(|config| wch::IspConfig::read(&config)).and_then(|config| config.serial) == Some(false) {
             return WchProgrammer::VendorUsbIsp;
         }
         WchProgrammer::VendorSerialIsp
@@ -243,7 +241,10 @@ impl Session {
             if self.has_esp() {
                 script.push_str(commands::POWERSHELL_ESP);
             } else if self.profile == Profile::Wch && !self.make && !self.cmake {
-                cmd.env("QCCOM_MCU_NO_MAKEFILE", t("未找到工程的 Makefile。请安装 MounRiver Studio Community，或从 MRS 导出 Makefile/CMake 工程。"));
+                cmd.env(
+                    "QCCOM_MCU_NO_MAKEFILE",
+                    t("未找到工程的 Makefile。请安装 MounRiver Studio Community，或从 MRS 导出 Makefile/CMake 工程。"),
+                );
                 script.push_str(commands::POWERSHELL_MAKE);
             } else if let Some(make) = self.tools.get("make") {
                 cmd.env("QCCOM_REAL_MAKE", make);

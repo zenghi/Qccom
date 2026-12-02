@@ -94,8 +94,30 @@ impl std::fmt::Display for Combo {
 fn is_fkey(k: Key) -> bool {
     matches!(
         k,
-        Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12
-            | Key::F13 | Key::F14 | Key::F15 | Key::F16 | Key::F17 | Key::F18 | Key::F19 | Key::F20 | Key::F21 | Key::F22 | Key::F23 | Key::F24
+        Key::F1
+            | Key::F2
+            | Key::F3
+            | Key::F4
+            | Key::F5
+            | Key::F6
+            | Key::F7
+            | Key::F8
+            | Key::F9
+            | Key::F10
+            | Key::F11
+            | Key::F12
+            | Key::F13
+            | Key::F14
+            | Key::F15
+            | Key::F16
+            | Key::F17
+            | Key::F18
+            | Key::F19
+            | Key::F20
+            | Key::F21
+            | Key::F22
+            | Key::F23
+            | Key::F24
     )
 }
 
@@ -226,7 +248,16 @@ impl CommandShortcut {
                 if let egui::Event::Text(text) = event {
                     return !(std::mem::take(&mut eat_text) && text.chars().count() == 1);
                 }
-                let egui::Event::Key { key, modifiers, pressed: true, repeat, .. } = event else { return true };
+                let egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    repeat,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
                 let combo = Combo::from_event(*key, *modifiers);
                 let Some(cmd) = commands.iter().find(|cmd| cmd.binding() == Some(combo) && cmd.valid_text()) else {
                     eat_text = false;
@@ -816,16 +847,28 @@ mod tests {
     fn command_shortcut_requires_a_focused_application_and_ignores_repeat() {
         let background = egui::Context::default();
         let foreground = egui::Context::default();
-        let commands = [CommandShortcut { keys: "Ctrl+Alt+J".into(), text: "printf preview".into(), enter: true }];
+        let commands = [CommandShortcut {
+            keys: "Ctrl+Alt+J".into(),
+            text: "printf preview".into(),
+            enter: true,
+        }];
         let event = |repeat| egui::Event::Key {
             key: Key::J,
             physical_key: None,
             pressed: true,
             repeat,
-            modifiers: Modifiers { ctrl: true, alt: true, ..Modifiers::NONE },
+            modifiers: Modifiers {
+                ctrl: true,
+                alt: true,
+                ..Modifiers::NONE
+            },
         };
         for (ctx, focused, should_run) in [(&background, false, false), (&foreground, true, true), (&foreground, true, false)] {
-            let input = egui::RawInput { focused, events: vec![event(false)], ..Default::default() };
+            let input = egui::RawInput {
+                focused,
+                events: vec![event(false)],
+                ..Default::default()
+            };
             let _ = ctx.run(input, |ctx| {
                 let selected = CommandShortcut::poll(&commands, ctx);
                 assert_eq!(selected.is_some(), should_run);
@@ -840,8 +883,16 @@ mod tests {
     #[test]
     fn command_shortcuts_reject_duplicate_combinations() {
         let mut commands = vec![
-            CommandShortcut { keys: "Ctrl + Alt + J".into(), text: "first".into(), ..Default::default() },
-            CommandShortcut { keys: "alt+ctrl+j".into(), text: "second".into(), ..Default::default() },
+            CommandShortcut {
+                keys: "Ctrl + Alt + J".into(),
+                text: "first".into(),
+                ..Default::default()
+            },
+            CommandShortcut {
+                keys: "alt+ctrl+j".into(),
+                text: "second".into(),
+                ..Default::default()
+            },
         ];
         assert!(CommandShortcut::validate_all(&mut commands).is_err());
         commands.pop();

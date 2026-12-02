@@ -1427,7 +1427,12 @@ impl GitView {
                 for f in files {
                     let conflict = group == 0;
                     let staged = group == 1;
-                    let code = match group { 0 => '!', 1 => f.x, 2 => f.y, _ => '?' };
+                    let code = match group {
+                        0 => '!',
+                        1 => f.x,
+                        2 => f.y,
+                        _ => '?',
+                    };
                     let active = self.file_sel.as_deref() == Some(f.path.as_str());
                     let r = if conflict {
                         file_row(ui, code, &f.path, None, None, active)
@@ -1435,17 +1440,19 @@ impl GitView {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             let w = ui.available_width();
-                            let r = ui.allocate_ui_with_layout(vec2((w - 44.0).max(0.0), 24.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                file_row(ui, code, &f.path, None, None, active)
-                            }).inner;
+                            let r = ui
+                                .allocate_ui_with_layout(vec2((w - 44.0).max(0.0), 24.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    file_row(ui, code, &f.path, None, None, active)
+                                })
+                                .inner;
                             let enabled = self.busy.is_none() && !self.ops.checking;
-                            let button = egui::Button::new(RichText::new(if staged { "−" } else { "+" }).size(16.0))
-                                .frame(false).min_size(vec2(24.0, 22.0));
+                            let button = egui::Button::new(RichText::new(if staged { "−" } else { "+" }).size(16.0)).frame(false).min_size(vec2(24.0, 22.0));
                             if ui.add_enabled(enabled, button).on_hover_text(t(if staged { "取消暂存" } else { "暂存" })).clicked() {
                                 self.stage_file(f, staged);
                             }
                             r
-                        }).inner
+                        })
+                        .inner
                     };
                     let r = r.on_hover_text(&f.path);
                     if r.clicked() {

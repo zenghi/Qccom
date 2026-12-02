@@ -22,9 +22,9 @@ mod fileops;
 mod gen;
 mod insight;
 mod locals;
-mod watch;
-mod regs;
 mod preprocess;
+mod regs;
+mod watch;
 use crate::git;
 use crate::highlight::{self, is_ident, Lang};
 use crate::i18n::{t, tf};
@@ -757,9 +757,11 @@ impl CodeView {
 
     fn open_completion_words(&self, i: usize) -> Vec<Arc<[String]>> {
         let lang = self.tabs[i].lang;
-        self.tabs.iter().filter(|d| {
-            !d.defined_words.is_empty() && (d.lang == lang || matches!((d.lang,lang), (Lang::Asm,Lang::C) | (Lang::C,Lang::Asm)))
-        }).map(|d| d.defined_words.clone()).collect()
+        self.tabs
+            .iter()
+            .filter(|d| !d.defined_words.is_empty() && (d.lang == lang || matches!((d.lang, lang), (Lang::Asm, Lang::C) | (Lang::C, Lang::Asm))))
+            .map(|d| d.defined_words.clone())
+            .collect()
     }
 
     pub fn root(&self) -> Option<&Path> {
@@ -767,7 +769,10 @@ impl CodeView {
     }
 
     pub(crate) fn save_for_mcu_build(&mut self, workspace: &Path) -> Result<(), String> {
-        let pending: Vec<_> = self.tabs.iter().enumerate()
+        let pending: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
             .filter(|(_, doc)| doc.textual() && doc.dirty() && doc.path.starts_with(workspace))
             .map(|(index, _)| index)
             .collect();
@@ -777,9 +782,7 @@ impl CodeView {
             let doc = &mut self.tabs[index];
             let unchanged = std::fs::read(&doc.path).ok().is_some_and(|bytes| {
                 doc.bom == bytes.starts_with(b"\xef\xbb\xbf")
-                    && cindex::decode(&bytes).is_some_and(|(text, gbk)| {
-                        doc.gbk == gbk && doc.crlf == text.contains("\r\n") && doc.saved == text.replace("\r\n", "\n")
-                    })
+                    && cindex::decode(&bytes).is_some_and(|(text, gbk)| doc.gbk == gbk && doc.crlf == text.contains("\r\n") && doc.saved == text.replace("\r\n", "\n"))
             });
             if doc.ext_changed || !unchanged {
                 doc.ext_changed = true;
@@ -958,8 +961,19 @@ impl CodeView {
     // A file opened from Explorer should use its firmware project for symbol lookup too.
     fn enclosing_project(file: &Path) -> Option<&Path> {
         let dirs: Vec<_> = file.parent()?.ancestors().take(8).take_while(|p| p.parent().is_some()).collect();
-        let markers = ["Cargo.toml", "compile_commands.json", "build/compile_commands.json", "platformio.ini", "CMakePresets.json", "sdkconfig", ".project", ".git"];
-        dirs.iter().copied().find(|dir| markers.iter().any(|m| dir.join(m).exists()))
+        let markers = [
+            "Cargo.toml",
+            "compile_commands.json",
+            "build/compile_commands.json",
+            "platformio.ini",
+            "CMakePresets.json",
+            "sdkconfig",
+            ".project",
+            ".git",
+        ];
+        dirs.iter()
+            .copied()
+            .find(|dir| markers.iter().any(|m| dir.join(m).exists()))
             .or_else(|| dirs.into_iter().find(|dir| ["Makefile", "CMakeLists.txt"].iter().any(|m| dir.join(m).is_file())))
     }
 
@@ -980,7 +994,9 @@ impl CodeView {
             return;
         }
         if self.root.is_none() && self.tabs.is_empty() && p.is_file() {
-            if let Some(root) = Self::enclosing_project(p) { self.open_root(root.to_path_buf()); }
+            if let Some(root) = Self::enclosing_project(p) {
+                self.open_root(root.to_path_buf());
+            }
         }
         // 记录跳转前的位置，给"后退"用
         if let Some(d) = self.tabs.get(self.active) {
@@ -1879,8 +1895,11 @@ impl CodeView {
         let now = ctx.input(|i| i.time);
         for d in &mut self.tabs {
             if let Some(t) = d.syms_stale {
-                if now - t >= 0.4 { d.reparse(); }
-                else { ctx.request_repaint_after(std::time::Duration::from_secs_f64((t + 0.4 - now).max(0.0))); }
+                if now - t >= 0.4 {
+                    d.reparse();
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((t + 0.4 - now).max(0.0)));
+                }
             }
         }
         if self.disk_watch.is_none() {
@@ -3683,7 +3702,11 @@ impl CodeView {
             find_cur: None,
             sem: sem.as_deref().filter(|_| d.lang == Lang::C || d.lang == Lang::Asm),
             live_words: &live_words,
-            words: if d.lang == Lang::Json { &d.json_keys } else { self.index.as_ref().map_or(&[], |idx| idx.completion_words(d.lang)) },
+            words: if d.lang == Lang::Json {
+                &d.json_keys
+            } else {
+                self.index.as_ref().map_or(&[], |idx| idx.completion_words(d.lang))
+            },
             git: &d.git_lines,
             big: d.buf.text.len() > 1_500_000,
             ghost: None,
@@ -4144,7 +4167,11 @@ impl CodeView {
             find_cur,
             sem: sem.as_deref().filter(|_| d.lang == Lang::C || d.lang == Lang::Asm),
             live_words: &live_words,
-            words: if d.lang == Lang::Json { &d.json_keys } else { self.index.as_ref().map_or(&[], |idx| idx.completion_words(d.lang)) },
+            words: if d.lang == Lang::Json {
+                &d.json_keys
+            } else {
+                self.index.as_ref().map_or(&[], |idx| idx.completion_words(d.lang))
+            },
             git: &d.git_lines,
             big: d.buf.text.len() > 1_500_000,
             ghost: ghost.as_deref().map(|g| (d.cursor.0, g)),

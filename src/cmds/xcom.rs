@@ -170,6 +170,9 @@ mod tests {
         assert!(t.header);
         t.hex = true;
         assert_eq!(t.preview(&[]).commands[0].bytes(Encoding::Utf8, LineEnding::CrLf).unwrap(), [0xaa, 0x55]);
+        let wide: Vec<u8> = std::iter::once(0xfeffu16).chain("指令,描述\r\nAT,测试".encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        let table = TableImport::parse("export.csv", &wide).unwrap();
+        assert_eq!(table.preview(&[]).commands[0].name, "测试");
         assert!(TableImport::parse("bad.csv", b"1,\"open").is_err());
     }
 }

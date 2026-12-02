@@ -75,11 +75,18 @@ impl Preview {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, String> {
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    Ok(match std::str::from_utf8(bytes) {
-        Ok(text) => std::borrow::Cow::Borrowed(text),
-        Err(_) => encoding_rs::GBK
+    use encoding_rs::{Encoding as FileEncoding, GBK, UTF_8};
+    let unsupported = || t("无法识别命令表编码").to_owned();
+    let text = if let Some((encoding, bom_len)) = FileEncoding::for_bom(bytes) {
+        encoding.decode_without_bom_handling_and_without_replacement(&bytes[bom_len..]).ok_or_else(unsupported)?
+    } else {
+        UTF_8
             .decode_without_bom_handling_and_without_replacement(bytes)
-            .ok_or_else(|| t("无法识别命令表编码").to_owned())?,
-    })
+            .or_else(|| GBK.decode_without_bom_handling_and_without_replacement(bytes))
+            .ok_or_else(unsupported)?
+    };
+    if text.contains('\0') {
+        return Err(unsupported());
+    }
+    Ok(text)
 }

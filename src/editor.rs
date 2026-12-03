@@ -2411,7 +2411,7 @@ impl Editor {
         }
 
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 0.0, BG0());
+        p.rect_filled(rect, 0.0, pal::CANVAS());
         crate::bgimg::paint(&p, rect, crate::bgimg::Slot::Editor);
         let tp = ui.painter_at(text_rect);
         let ph = self.primary_sel();
@@ -2906,7 +2906,7 @@ impl Editor {
 
         // ---- 行号、折叠箭头、书签、Git 标记
         let gp = ui.painter_at(Rect::from_min_max(pos2(gutter.left(), gutter.top() + sticky_h), gutter.max));
-        gp.rect_filled(gutter, 0.0, BG0());
+        gp.rect_filled(gutter, 0.0, pal::CANVAS());
         let hover_gutter = pointer.is_some_and(|p| gutter.contains(p)) || ui.rect_contains_pointer(gutter);
         let sel_lines: Vec<(usize, usize)> = self.sels.iter().map(|s| (buf.line_of(s.min()), buf.line_of(s.max()))).collect();
         for di in first..last {
@@ -3086,7 +3086,7 @@ impl Editor {
         if v.minimap {
             let mm = Rect::from_min_max(pos2(rect.right() - mini_w, rect.top()), rect.max);
             let mp = ui.painter_at(mm);
-            mp.rect_filled(mm, 0.0, BG0());
+            mp.rect_filled(mm, 0.0, pal::CANVAS());
             mp.vline(mm.left(), mm.y_range(), st(1.0, LINE()));
             let n = disp.len().max(1);
             let scale = (mm.height() / n as f32).min(2.5);
@@ -3103,13 +3103,7 @@ impl Editor {
                         .tokens
                         .get(self.cache.tokens.partition_point(|x| x.1 <= buf.start(l) + (line.len() - t.len())))
                         .map_or(Tok::Text, |x| x.2);
-                    let c = match tok {
-                        Tok::Comment => pal::COMMENT(),
-                        Tok::Pre => pal::PRE(),
-                        Tok::Kw | Tok::Ty => pal::KW(),
-                        _ => TEXT3(),
-                    }
-                    .gamma_multiply(0.6);
+                    let c = highlight::color(tok).gamma_multiply(0.6);
                     let x0 = mm.left() + 6.0 + (ind as f32 * 0.8).min(28.0);
                     let x1 = (x0 + t.chars().count() as f32 * 0.8).min(mm.right() - 4.0);
                     let y = mm.top() + 4.0 + di as f32 * scale;

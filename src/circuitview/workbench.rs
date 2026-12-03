@@ -10,11 +10,7 @@ use crate::theme::*;
 const NARROW: f32 = 940.0;
 
 pub(super) fn canvas_color() -> Color32 {
-    if is_light() {
-        Color32::from_rgb(246, 248, 252)
-    } else {
-        Color32::from_rgb(14, 21, 30)
-    }
+    BG0()
 }
 
 pub(super) fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {

@@ -21,7 +21,7 @@ mod ops;
 mod svn;
 mod watch;
 
-const ROW_H: f32 = 28.0;
+const ROW_H: f32 = 46.0;
 const LANE_W: f32 = 14.0;
 const MAX_LANES: usize = 14;
 const PAGE: usize = 1500;
@@ -165,6 +165,7 @@ pub struct GitView {
     occupied_worktree: Option<(String, String)>,
     busy: Option<String>,
     scroll_to_sel: bool,
+    show_narrow_commit: bool,
     activated: bool,
     ops: ops::Ops,
     /// 代码页里还没保存的文件（提交前检查用），每帧由 App 更新
@@ -222,6 +223,7 @@ impl GitView {
             occupied_worktree: None,
             busy: None,
             scroll_to_sel: false,
+            show_narrow_commit: false,
             activated: false,
             ops: Default::default(),
             unsaved: vec![],
@@ -270,6 +272,7 @@ impl GitView {
     fn set_repo(&mut self, root: Option<PathBuf>, svn: bool) {
         self.repo_gen += 1;
         self.s.root = root.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        self.show_narrow_commit = false;
         self.root = root;
         self.svn = svn.then(svn::WorkingCopy::default);
         self.err = None;
@@ -687,24 +690,24 @@ impl GitView {
             return;
         }
         let w = ui.available_width();
-        let sidebar = !compact || w > 1100.0;
+        let sidebar = w >= if compact { 1100.0 } else { 960.0 };
         if sidebar {
             egui::SidePanel::left("git-side")
                 .frame(egui::Frame::new().fill(BG1()))
                 .default_width(self.s.side_width)
-                .width_range(220.0..=460.0)
+                .width_range(220.0..=(w * 0.26).clamp(220.0, 460.0))
                 .resizable(true)
                 .show_inside(ui, |ui| {
                     self.s.side_width = ui.available_width();
                     self.side_panel(ui);
                 });
         }
-        let narrow = compact && w <= 760.0;
+        let narrow = w <= 760.0;
         if self.sel != Sel::None && !narrow {
             egui::SidePanel::right("git-detail")
                 .frame(egui::Frame::new().fill(BG1()))
                 .default_width(self.s.detail_width)
-                .width_range(300.0..=760.0)
+                .width_range(300.0..=(ui.available_width() - 310.0).clamp(300.0, 760.0))
                 .resizable(true)
                 .show_inside(ui, |ui| {
                     self.s.detail_width = ui.available_width();
@@ -718,10 +721,33 @@ impl GitView {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0())).show_inside(ui, |ui| {
             if !sidebar {
-                self.compact_branch_picker(ui);
+                ui.horizontal(|ui| {
+                    self.compact_branch_picker(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button(t("更多 Git 操作"), |ui| {
+                            ui.set_width(270.0);
+                            ui.set_max_height(440.0);
+                            self.side_panel(ui);
+                        })
+                        .response
+                        .on_hover_text(t("全部分支"));
+                    });
+                });
             }
             if self.diff.is_some() {
                 self.diff_view(ui);
+            } else if narrow && self.sel == Sel::Sizes {
+                if icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
+                    self.show_history();
+                }
+                self.sizes_panel(ui);
+            } else if narrow && self.show_narrow_commit && matches!(self.sel, Sel::Commit(_)) {
+                if icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
+                    self.show_narrow_commit = false;
+                }
+                if let Sel::Commit(hash) = self.sel.clone() {
+                    self.commit_panel(ui, &hash);
+                }
             } else if narrow && self.sel == Sel::Work {
                 self.work_panel(ui, true);
             } else {
@@ -797,8 +823,11 @@ impl GitView {
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            ui.label(RichText::new(name.to_uppercase()).font(FontId::new(11.5, bold())).color(TEXT2()))
-                .on_hover_text(root.to_string_lossy());
+            ui.add_sized(
+                vec2((ui.available_width() - 143.0).max(36.0), 24.0),
+                egui::Label::new(RichText::new(name).font(FontId::new(14.0, bold())).color(TEXT())).truncate(),
+            )
+            .on_hover_text(root.to_string_lossy());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
                 if icon_button(ui, Icon::Folder, &t("打开其他仓库"), false).clicked() {
@@ -825,13 +854,14 @@ impl GitView {
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             let w = ui.available_width() - 10.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(w, 52.0), Sense::hover());
-            let p = ui.painter();
+            let (rect, response) = ui.allocate_exact_size(vec2(w, 58.0), Sense::hover());
+            let painter = ui.painter().with_clip_rect(rect);
+            let p = &painter;
             p.rect(rect, R_CARD, BG2(), st(1.0, LINE()), egui::StrokeKind::Inside);
-            p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(2.0, 32.0)), 1.0, VIOLET());
-            draw_icon(p, Rect::from_center_size(pos2(rect.left() + 20.0, rect.top() + 18.0), vec2(14.0, 14.0)), Icon::Branch, VIOLET());
+            p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(2.0, 38.0)), 1.0, ACCENT());
+            draw_icon(p, Rect::from_center_size(pos2(rect.left() + 20.0, rect.top() + 20.0), vec2(14.0, 14.0)), Icon::Branch, ACCENT());
             p.text(
-                pos2(rect.left() + 34.0, rect.top() + 18.0),
+                pos2(rect.left() + 34.0, rect.top() + 20.0),
                 Align2::LEFT_CENTER,
                 if head.is_empty() { "HEAD" } else { &head },
                 FontId::new(13.5, mono_bold()),
@@ -854,18 +884,10 @@ impl GitView {
             if n > 0 {
                 note = format!("{note}  ·  {}", tf("{} 处更改", &[&n]));
             }
-            p.text(pos2(rect.left() + 34.0, rect.top() + 37.0), Align2::LEFT_CENTER, note, FontId::proportional(11.5), TEXT3());
+            p.text(pos2(rect.left() + 34.0, rect.top() + 42.0), Align2::LEFT_CENTER, &note, FontId::proportional(11.5), TEXT2());
+            response.on_hover_text(format!("{head}\n{note}"));
         });
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.add_sized(
-                vec2(ui.available_width() - 10.0, 24.0),
-                egui::TextEdit::singleline(&mut self.branch_filter).hint_text(t("筛选分支…")).margin(vec2(6.0, 3.0)),
-            );
-        });
-        ui.add_space(6.0);
-
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             // 工作区更改 / 全部提交
@@ -893,6 +915,10 @@ impl GitView {
                 self.show_history();
             }
             self.side_extra(ui);
+            ui.add_space(12.0);
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
+                search_box(ui, &mut self.branch_filter, &t("筛选分支…"), ui.available_width());
+            });
             ui.add_space(6.0);
 
             let f = self.branch_filter.to_lowercase();
@@ -938,6 +964,7 @@ impl GitView {
                 if checkout && !b.head {
                     self.ask_checkout(&b);
                 } else {
+                    self.show_narrow_commit = false;
                     self.scope = Some(b.clone());
                     self.reset_log();
                     self.sel = Sel::None;
@@ -958,6 +985,7 @@ impl GitView {
     }
 
     fn show_history(&mut self) {
+        self.show_narrow_commit = false;
         let scoped = self.scope.take().is_some();
         if scoped || matches!(self.sel, Sel::Work | Sel::Sizes) {
             self.sel = Sel::None;
@@ -979,7 +1007,7 @@ impl GitView {
 
     fn compact_branch_picker(&mut self, ui: &mut Ui) {
         let mut target = None;
-        ui.menu_button(format!("{} · {} ▾", t("切换分支"), self.head_name()), |ui| {
+        ui.menu_button(t("切换分支"), |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.branch_filter).hint_text(t("筛选分支…")));
             let query = self.branch_filter.to_lowercase();
             egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
@@ -995,7 +1023,9 @@ impl GitView {
                     }
                 }
             });
-        });
+        })
+        .response
+        .on_hover_text(self.head_name());
         if let Some(target) = target {
             self.ask_checkout(&target);
         }
@@ -1009,44 +1039,37 @@ impl GitView {
             }
         }
         // 顶栏
-        let bar = ui.available_rect_before_wrap();
-        let bar = Rect::from_min_size(bar.min, vec2(bar.width(), 44.0));
-        ui.painter().rect_filled(bar, 0.0, BG1());
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, st(1.0, LINE()));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(14.0, 8.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        {
-            let ui = &mut child;
-            ui.label(RichText::new(t("提交历史")).font(FontId::new(14.0, bold())).color(TEXT()));
-            ui.add_space(6.0);
-            if let Some(s) = self.scope.clone() {
-                let r = egui::Frame::new()
-                    .fill(VIOLET().gamma_multiply(0.14))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(egui::Margin { left: 8, right: 4, top: 2, bottom: 2 })
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(RichText::new(&s.name).font(FontId::new(11.5, FontFamily::Monospace)).color(VIOLET()));
-                        ui.add(egui::Button::new(RichText::new("×").color(VIOLET())).frame(false)).on_hover_text(t("显示全部分支")).clicked()
+        egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let stacked = ui.available_width() < 540.0;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("提交历史")).font(FontId::new(16.0, bold())).color(TEXT()));
+                let n = self.commits.len();
+                ui.label(RichText::new(tf("{} 个提交", &[&n])).size(11.5).color(TEXT3()));
+                if !stacked {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if search_box(ui, &mut self.query, &t("搜索提交说明…"), 230.0) {
+                            self.query_at = Some(Instant::now());
+                        }
                     });
-                if r.inner {
-                    self.scope = None;
-                    self.reset_log();
-                } else if !s.head && ui.add_enabled(self.busy.is_none(), egui::Button::new(t("切换…"))).clicked() {
-                    self.ask_checkout(&s);
-                }
-            } else {
-                ui.label(RichText::new(t("全部分支")).size(12.0).color(TEXT3()));
-            }
-            let n = self.commits.len();
-            ui.label(RichText::new(if self.loading_log && n == 0 { t("加载中…") } else { tf("{} 个提交", &[&n]) }).size(11.5).color(TEXT3()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if search_box(ui, &mut self.query, &t("搜索提交说明…"), 260.0) {
-                    self.query_at = Some(Instant::now());
                 }
             });
-        }
-        ui.add_space(44.0);
-
+            if let Some(branch) = self.scope.clone() {
+                ui.horizontal(|ui| {
+                    if ui.small_button("×").on_hover_text(t("显示全部分支")).clicked() {
+                        self.scope = None;
+                        self.reset_log();
+                    }
+                    if !branch.head && ui.add_enabled(self.busy.is_none(), egui::Button::new(t("切换…"))).clicked() {
+                        self.ask_checkout(&branch);
+                    }
+                    ui.add(egui::Label::new(RichText::new(&branch.name).monospace().color(VIOLET())).truncate()).on_hover_text(&branch.name);
+                });
+            }
+            if stacked && search_box(ui, &mut self.query, &t("搜索提交说明…"), ui.available_width()) {
+                self.query_at = Some(Instant::now());
+            }
+        });
         if self.commits.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
@@ -1122,35 +1145,42 @@ impl GitView {
                 } else if resp.hovered() {
                     p.rect_filled(rect, 0.0, tint(6));
                 }
-                draw_graph_row(p, rect, g, c.parents.len() > 1, c.hash.starts_with(&head_hash) && !head_hash.is_empty());
-
-                // 右侧三列：作者、时间、哈希
-                let mono = FontId::new(11.5, FontFamily::Monospace);
-                let hx = rect.right() - 12.0;
-                p.text(pos2(hx, rect.center().y), Align2::RIGHT_CENTER, &c.hash[..7.min(c.hash.len())], mono.clone(), TEXT3());
-                let tx = hx - 72.0;
-                p.text(pos2(tx, rect.center().y), Align2::RIGHT_CENTER, relative(now, c.time), FontId::proportional(11.5), TEXT3());
-                let ax = tx - 92.0;
-                let author_r = Rect::from_min_max(pos2(ax - 110.0, rect.top()), pos2(ax, rect.bottom()));
-                let ap = p.with_clip_rect(author_r);
-                avatar(&ap, pos2(author_r.left() + 9.0, rect.center().y), &c.author, 8.0);
-                ap.text(pos2(author_r.left() + 22.0, rect.center().y), Align2::LEFT_CENTER, &c.author, FontId::proportional(12.0), TEXT2());
-
-                // 引用标签 + 提交说明
-                let sub_r = Rect::from_min_max(pos2(rect.left() + gw, rect.top()), pos2(author_r.left() - 12.0, rect.bottom()));
-                let sp = p.with_clip_rect(sub_r);
-                let mut x = sub_r.left();
-                for r in &c.refs {
-                    x += ref_pill(&sp, pos2(x, rect.center().y), r) + 5.0;
+                let graph_width = gw.min(w * 0.28);
+                let graph_rect = Rect::from_min_size(rect.min, vec2(graph_width, ROW_H));
+                draw_graph_row(&p.with_clip_rect(graph_rect), rect, g, c.parents.len() > 1, c.hash.starts_with(&head_hash) && !head_hash.is_empty());
+                let left = graph_rect.right() + 5.0;
+                let right = rect.right() - 12.0;
+                let top = rect.top() + 13.0;
+                let bottom = rect.bottom() - 12.0;
+                let time = relative(now, c.time);
+                let time_rect = p.text(pos2(right, bottom), Align2::RIGHT_CENTER, time, FontId::proportional(11.5), TEXT3());
+                let hash_rect = p.text(
+                    pos2(right, top),
+                    Align2::RIGHT_CENTER,
+                    &c.hash[..7.min(c.hash.len())],
+                    FontId::new(11.5, FontFamily::Monospace),
+                    TEXT3(),
+                );
+                let subject_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(hash_rect.left() - 10.0, rect.bottom()));
+                p.with_clip_rect(subject_rect).text(
+                    pos2(left, top),
+                    Align2::LEFT_CENTER,
+                    &c.subject,
+                    FontId::new(13.5, if selected { bold() } else { FontFamily::Proportional }),
+                    if selected { TEXT() } else { LOG_TEXT() },
+                );
+                let meta_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(time_rect.left() - 10.0, rect.bottom()));
+                let mp = p.with_clip_rect(meta_rect);
+                let mut x = left;
+                for reference in &c.refs {
+                    if x + ref_width(ui, reference) > meta_rect.right() - 44.0 {
+                        break;
+                    }
+                    x += ref_pill(&mp, pos2(x, bottom), reference) + 5.0;
                 }
-                let col = if selected {
-                    TEXT()
-                } else if c.parents.len() > 1 {
-                    TEXT2()
-                } else {
-                    LOG_TEXT()
-                };
-                sp.text(pos2(x + 2.0, rect.center().y), Align2::LEFT_CENTER, &c.subject, FontId::proportional(13.0), col);
+                mp.text(pos2(x, bottom), Align2::LEFT_CENTER, &c.author, FontId::proportional(11.5), TEXT2());
+                p.hline(left..=right, rect.bottom() - 0.5, st(1.0, LINE().gamma_multiply(0.5)));
+                let resp = resp.on_hover_text(format!("{}\n{} · {}\n{}", c.subject, c.author, absolute(c.time), c.refs.join(", ")));
 
                 if resp.clicked() {
                     clicked = Some(i);
@@ -1178,6 +1208,7 @@ impl GitView {
         });
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("git-log-off"), out.state.offset.y));
         if let Some(i) = clicked {
+            self.show_narrow_commit = true;
             let h = self.commits[i].hash.clone();
             self.select_commit(&h);
         }
@@ -1227,7 +1258,7 @@ impl GitView {
                     bottom: 10,
                 })
                 .show(ui, |ui| {
-                    ui.label(RichText::new(&c.subject).font(FontId::new(15.0, bold())).color(TEXT()));
+                    ui.label(RichText::new(&c.subject).font(FontId::new(18.0, bold())).color(TEXT()));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
@@ -1258,8 +1289,8 @@ impl GitView {
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             for r in &c.refs {
-                                let (rect, _) = ui.allocate_exact_size(vec2(ref_width(ui, r), 20.0), Sense::hover());
-                                ref_pill(ui.painter(), pos2(rect.left(), rect.center().y), r);
+                                let (rect, _) = ui.allocate_exact_size(vec2(ref_width(ui, r).min(ui.max_rect().width()), 20.0), Sense::hover());
+                                ref_pill(&ui.painter().with_clip_rect(rect), pos2(rect.left(), rect.center().y), r);
                             }
                         });
                     }
@@ -1587,38 +1618,32 @@ impl GitView {
 
     fn diff_view_inner(&mut self, ui: &mut Ui, hunk_act: &mut Option<(usize, bool)>) {
         let Some(d) = self.diff.as_ref() else { return };
-        let bar = ui.available_rect_before_wrap();
-        let bar = Rect::from_min_size(bar.min, vec2(bar.width(), 44.0));
-        ui.painter().rect_filled(bar, 0.0, BG1());
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, st(1.0, LINE()));
         let mut back = false;
         let mut to_code: Option<usize> = None;
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 8.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        {
-            let ui = &mut child;
-            if icon_button(ui, Icon::Back, &t("返回提交列表  Esc"), false).clicked() {
-                back = true;
-            }
-            ui.add_space(4.0);
-            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            file_badge(ui.painter(), r.center(), &d.path);
-            let (dir, name) = match d.path.rsplit_once('/') {
-                Some((a, b)) => (format!("{a}/"), b.to_string()),
-                None => (String::new(), d.path.clone()),
-            };
-            ui.label(RichText::new(name).strong().color(TEXT()));
-            ui.label(RichText::new(dir).size(11.5).color(TEXT3()));
-            ui.add_space(6.0);
-            ui.label(RichText::new(format!("+{}", d.adds)).font(FontId::new(12.0, FontFamily::Monospace)).color(OK()));
-            ui.label(RichText::new(format!("−{}", d.dels)).font(FontId::new(12.0, FontFamily::Monospace)).color(ERR()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Code, &t("在代码查看中打开"), false).clicked() {
-                    to_code = Some(d.lines.iter().find_map(|l| (l.kind != DiffKind::Ctx).then_some(l.new).flatten()).unwrap_or(1) as usize);
+        egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if icon_button(ui, Icon::Back, &t("返回提交列表  Esc"), false).clicked() {
+                    back = true;
                 }
-                ui.label(RichText::new(crate::app::truncate(&d.title, 60)).size(11.5).color(TEXT3()));
+                let name = d.path.rsplit('/').next().unwrap_or(&d.path);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, Icon::Code, &t("在代码查看中打开"), false).clicked() {
+                        to_code = Some(d.lines.iter().find_map(|l| (l.kind != DiffKind::Ctx).then_some(l.new).flatten()).unwrap_or(1) as usize);
+                    }
+                    ui.label(RichText::new(format!("−{}", d.dels)).monospace().color(ERR()));
+                    ui.label(RichText::new(format!("+{}", d.adds)).monospace().color(OK()));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        file_badge(ui.painter(), r.center(), &d.path);
+                        ui.add(egui::Label::new(RichText::new(name).font(FontId::new(15.0, bold())).color(TEXT())).truncate())
+                            .on_hover_text(&d.path);
+                    });
+                });
             });
-        }
-        ui.add_space(44.0);
+            ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", d.path, d.title)).size(11.5).color(TEXT2())).truncate())
+                .on_hover_text(&d.title);
+        });
         if d.loading && d.lines.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| ui.spinner());
@@ -1631,8 +1656,8 @@ impl GitView {
         } else {
             let font = FontId::new(12.5, FontFamily::Monospace);
             let cw = ui.fonts(|f| f.layout_no_wrap("0".repeat(100), font.clone(), TEXT()).size().x / 100.0);
-            let lh = 19.0;
-            let gutter = 92.0;
+            let lh = 21.0;
+            let gutter = if ui.available_width() < 430.0 { 66.0 } else { 88.0 };
             let width = (gutter + 24.0 + d.max_chars as f32 * cw + 40.0).max(ui.available_width());
             let lang = d.lang;
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1653,27 +1678,22 @@ impl GitView {
                         p.rect_filled(rect, 0.0, bg);
                         let gr = Rect::from_min_size(rect.min, vec2(gutter, lh));
                         p.rect_filled(gr, 0.0, if matches!(l.kind, DiffKind::Add | DiffKind::Del) { bg } else { BG1() });
+                        p.vline(gr.right(), gr.y_range(), st(1.0, LINE()));
                         if matches!(l.kind, DiffKind::Add | DiffKind::Del) {
                             p.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, lh)), 0.0, mcol);
                         }
                         let nf = FontId::new(11.0, FontFamily::Monospace);
                         if let Some(o) = l.old {
-                            p.text(pos2(rect.left() + 40.0, rect.center().y), Align2::RIGHT_CENTER, o.to_string(), nf.clone(), TEXT3());
+                            p.text(pos2(rect.left() + gutter * 0.5 - 5.0, rect.center().y), Align2::RIGHT_CENTER, o.to_string(), nf.clone(), TEXT3());
                         }
                         if let Some(n) = l.new {
-                            p.text(pos2(rect.left() + 82.0, rect.center().y), Align2::RIGHT_CENTER, n.to_string(), nf, TEXT3());
+                            p.text(pos2(rect.left() + gutter - 5.0, rect.center().y), Align2::RIGHT_CENTER, n.to_string(), nf, TEXT3());
                         }
                         p.text(pos2(rect.left() + gutter + 8.0, rect.center().y), Align2::LEFT_CENTER, mark, font.clone(), mcol);
                         let tx = pos2(rect.left() + gutter + 24.0, rect.top() + 2.0);
                         match l.kind {
                             DiffKind::Hunk | DiffKind::Meta => {
-                                p.text(
-                                    pos2(tx.x, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    &l.text,
-                                    font.clone(),
-                                    if l.kind == DiffKind::Hunk { VIOLET().gamma_multiply(0.9) } else { TEXT3() },
-                                );
+                                let mut text_right = rect.right();
                                 // 工作区 diff：每块右边一个「暂存此块 / 取消暂存此块」
                                 if l.kind == DiffKind::Hunk && d.work.is_some() {
                                     let k = d.lines[..i].iter().filter(|x| x.kind == DiffKind::Hunk).count();
@@ -1682,6 +1702,7 @@ impl GitView {
                                     let vis = ui.clip_rect().right().min(rect.right());
                                     let g = p.layout_no_wrap(label.to_string(), FontId::proportional(11.5), ACCENT());
                                     let br = Rect::from_min_max(pos2(vis - g.size().x - 26.0, rect.top() + 1.0), pos2(vis - 8.0, rect.bottom() - 1.0));
+                                    text_right = br.left() - 6.0;
                                     let r = ui.interact(br, ui.id().with(("hunk", i)), Sense::click());
                                     let p = ui.painter();
                                     p.rect_filled(br, 9.0, if r.hovered() { ACCENT().gamma_multiply(0.22) } else { ACCENT().gamma_multiply(0.10) });
@@ -1693,6 +1714,13 @@ impl GitView {
                                         *hunk_act = Some((k, staged));
                                     }
                                 }
+                                p.with_clip_rect(Rect::from_min_max(rect.min, pos2(text_right, rect.bottom()))).text(
+                                    pos2(tx.x, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &l.text,
+                                    font.clone(),
+                                    if l.kind == DiffKind::Hunk { VIOLET().gamma_multiply(0.9) } else { TEXT3() },
+                                );
                             }
                             _ => {
                                 let text = l.text.replace('\t', "    ");
@@ -1963,14 +1991,15 @@ fn nav_row(ui: &mut Ui, icon: Icon, label: &str, badge: Option<String>, active: 
 }
 
 fn section_header(ui: &mut Ui, title: &str, n: usize, open: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::click());
     let p = ui.painter();
+    p.rect_filled(r, 0.0, BG2());
     chevron(p, pos2(r.left() + 14.0, r.center().y), open, TEXT3());
     p.text(
         pos2(r.left() + 26.0, r.center().y),
         Align2::LEFT_CENTER,
-        title.to_uppercase(),
-        FontId::new(11.0, bold()),
+        title,
+        FontId::new(12.0, bold()),
         if resp.hovered() { TEXT() } else { TEXT2() },
     );
     p.text(
@@ -2073,8 +2102,19 @@ fn file_row(ui: &mut Ui, status: char, path: &str, adds: Option<u32>, dels: Opti
         'R' | 'P' | '!' => status,
         _ => 'M',
     };
-    let r = tree_row(ui, 0, name, (!dir.is_empty()).then_some(dir), false, None, active, None);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), if dir.is_empty() { 29.0 } else { 39.0 }), Sense::click());
     let p = ui.painter();
+    if active || r.hovered() {
+        p.rect_filled(rect, R_WIDGET, if active { ACCENT().gamma_multiply(0.12) } else { tint(7) });
+    }
+    file_badge(p, pos2(rect.left() + 18.0, rect.center().y), name);
+    let text_rect = Rect::from_min_max(rect.min + vec2(34.0, 0.0), rect.max - vec2(if adds.is_some() { 66.0 } else { 32.0 }, 0.0));
+    let tp = p.with_clip_rect(text_rect);
+    let name_y = if dir.is_empty() { rect.center().y } else { rect.top() + 12.0 };
+    tp.text(pos2(text_rect.left(), name_y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT());
+    if !dir.is_empty() {
+        tp.text(pos2(text_rect.left(), rect.bottom() - 10.0), Align2::LEFT_CENTER, dir, FontId::proportional(11.0), TEXT3());
+    }
     let col = match mark {
         'A' => OK(),
         'D' | '!' => ERR(),
@@ -2092,14 +2132,13 @@ fn file_row(ui: &mut Ui, status: char, path: &str, adds: Option<u32>, dels: Opti
     right -= 18.0;
     if let (Some(a), Some(d)) = (adds, dels) {
         // 迷你增删条
-        let tot = (a + d).max(1) as f32;
+        let tot = (a as f32 + d as f32).max(1.0);
         let w = 30.0;
         let bar = Rect::from_min_size(pos2(right - w, r.rect.center().y - 2.0), vec2(w, 4.0));
         p.rect_filled(bar, 2.0, BG3());
         let aw = w * a as f32 / tot;
         p.rect_filled(Rect::from_min_size(bar.min, vec2(aw, 4.0)), 2.0, OK().gamma_multiply(0.8));
         p.rect_filled(Rect::from_min_max(pos2(bar.left() + aw, bar.top()), bar.max), 2.0, ERR().gamma_multiply(0.8));
-        let _ = right;
     }
     r
 }

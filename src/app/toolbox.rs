@@ -650,13 +650,14 @@ impl App {
                 folder_row(ui, &mut self.s.tb.tftp_root);
                 form_row(ui, t("端口"), |ui| {
                     ui.allocate_ui(vec2(90.0, 26.0), |ui| num_field(ui, "tftp_port", &mut self.s.tb.tftp_port));
-                    ui.add_space(12.0);
+                });
+                form_row(ui, t("上传"), |ui| {
                     let mut w = self.s.tb.tftp_write;
                     toggle_chip(ui, &mut w, t("允许上传"), t("允许客户端用 tftp put 把文件写进这个文件夹"));
                     self.s.tb.tftp_write = w;
                 });
             });
-            ui.add_space(6.0);
+            ui.separator();
             if server_button(ui, running) {
                 if running {
                     if let Some(s) = self.tb.tftp.take() {
@@ -683,7 +684,15 @@ impl App {
             } else {
                 format!("setenv serverip {ip}; setenv tftpdstp {port}; tftpboot ${{loadaddr}} zImage")
             };
-            hint_line(ui, t("U-Boot 里这样下载："), &cmd);
+            settings_card(ui, |ui| {
+                let endpoint = format!("{ip}:{port}");
+                hint_line(ui, t("地址："), &endpoint);
+                ui.label(RichText::new(t("U-Boot 里这样下载：")).small().color(TEXT2()));
+                let command = egui::Label::new(RichText::new(&cmd).font(MONO(12.5)).color(ACCENT())).wrap().sense(Sense::click());
+                if ui.add(command).on_hover_text(t("点击复制")).clicked() {
+                    ui.ctx().copy_text(cmd);
+                }
+            });
         }
         ui.add_space(14.0);
         let log = self.tb.tftp.as_ref().map(|s| s.log.lock().unwrap().clone()).unwrap_or_default();
@@ -1487,7 +1496,7 @@ fn nav_row(ui: &mut egui::Ui, text: &str, on: bool, state: u8) -> egui::Response
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click_and_drag());
     let p = ui.painter();
     if on {
-        p.rect_filled(rect, R_WIDGET, BG3());
+        p.rect_filled(rect, R_WIDGET, selection_fill());
         p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(2.5, 16.0)), 1.5, ACCENT());
     } else if resp.hovered() {
         p.rect_filled(rect, R_WIDGET, BG2());
@@ -1677,6 +1686,39 @@ fn xfer_table(ui: &mut egui::Ui, log: &[crate::toolbox::Xfer], http: bool) {
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if ui.available_width() < 720.0 {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                    for x in log {
+                        let arrow = if x.upload { "↑" } else { "↓" };
+                        ui.add(egui::Label::new(RichText::new(format!("{arrow} {}", x.file)).strong().color(TEXT())).truncate())
+                            .on_hover_text(&x.file);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("{} · {} · {}", x.at, x.peer, human_bytes(x.bytes))).small().color(TEXT2()));
+                            match &x.done {
+                                Some(Err(e)) => {
+                                    ui.colored_label(ERR(), e);
+                                }
+                                Some(Ok(())) if http => {
+                                    ui.colored_label(if x.status < 400 { OK() } else { WARN() }, x.status.to_string());
+                                }
+                                Some(Ok(())) => {
+                                    ui.colored_label(OK(), t("完成"));
+                                }
+                                None => {
+                                    ui.colored_label(ACCENT(), t("传输中"));
+                                }
+                            }
+                        });
+                        if x.done.is_none() {
+                            if let Some(total) = x.total.filter(|n| *n > 0) {
+                                ui.add(egui::ProgressBar::new(x.bytes as f32 / total as f32).desired_height(5.0).fill(ACCENT()));
+                            }
+                        }
+                        ui.separator();
+                    }
+                });
+                return;
+            }
             let fw = (ui.available_width() - 80.0 - 120.0 - 200.0 - 70.0 - 4.0 * ui.spacing().item_spacing.x).max(160.0);
             header_row(
                 ui,

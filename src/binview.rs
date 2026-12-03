@@ -245,12 +245,19 @@ impl Table {
         // 表头
         let (hr, _) = ui.allocate_exact_size(vec2(full_w, 24.0), Sense::hover());
         let p = ui.painter();
+        p.rect_filled(hr, R_WIDGET, BG2());
         p.hline(hr.x_range(), hr.bottom() - 0.5, st(1.0, LINE()));
         let mut x = hr.left() + 8.0;
         for (i, c) in self.cols.iter().enumerate() {
             let cr = Rect::from_min_size(pos2(x, hr.top()), vec2(widths[i], hr.height()));
             let resp = ui.interact(cr, ui.id().with(("th", i)), Sense::click());
-            let col = if resp.hovered() || self.sort == i { TEXT() } else { TEXT3() };
+            let col = if self.sort == i {
+                ACCENT()
+            } else if resp.hovered() {
+                TEXT()
+            } else {
+                TEXT2()
+            };
             let arrow = if self.sort == i {
                 if self.desc {
                     " ↓"
@@ -287,7 +294,9 @@ impl Table {
                 let (r, resp) = ui.allocate_exact_size(vec2(full_w, row_h), Sense::click());
                 let p = ui.painter_at(r);
                 if resp.hovered() {
-                    p.rect_filled(r, 0.0, tint(8));
+                    p.rect_filled(r, R_WIDGET, BG3());
+                } else if k % 2 == 1 {
+                    p.rect_filled(r, 0.0, tint(5));
                 }
                 let mut x = r.left() + 8.0;
                 for (i, c) in self.cols.iter().enumerate() {

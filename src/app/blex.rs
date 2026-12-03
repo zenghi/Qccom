@@ -224,7 +224,10 @@ fn ble_card(ui: &mut egui::Ui, d: &ble::Dev, selected: bool) -> egui::Response {
     let dim = |c: Color32| if stale { c.gamma_multiply(0.5) } else { c };
     let x = rect.left() + 12.0;
     let name = if d.name.is_empty() { t("（未命名）") } else { d.name.as_str() };
-    p.text(
+    let signal_column = Rect::from_min_max(pos2(rect.right() - 65.0, rect.top() + 4.0), rect.right_bottom() - vec2(4.0, 4.0));
+    p.rect_filled(signal_column, R_WIDGET, BG2());
+    let text_painter = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(signal_column.left() - 4.0, rect.bottom())));
+    text_painter.text(
         pos2(x, rect.top() + 14.0),
         Align2::LEFT_CENTER,
         truncate(name, 22),
@@ -245,7 +248,7 @@ fn ble_card(ui: &mut egui::Ui, d: &ble::Dev, selected: bool) -> egui::Response {
     }
     // 右边留给「-60 dBm」，按宽度截断
     let max = ((rect.width() - 24.0 - 52.0) / 6.4).max(8.0) as usize;
-    p.text(
+    text_painter.text(
         pos2(x, rect.top() + 31.0),
         Align2::LEFT_CENTER,
         truncate(&sub, max),

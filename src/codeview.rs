@@ -45,6 +45,7 @@ enum RRow {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct CodeSettings {
+    pub colors: highlight::pal::CodeColors,
     pub root: String,
     pub recent: Vec<String>,
     pub font_size: f32,
@@ -113,6 +114,7 @@ impl Default for CodeSettings {
             root: String::new(),
             recent: vec![],
             font_size: 13.5,
+            colors: Default::default(),
             tabs: vec![],
             side_width: 260.0,
             minimap: true,

@@ -255,7 +255,7 @@ impl App {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), chart_h), Sense::click());
         let area = rect.shrink2(vec2(10., 10.));
         let paint = ui.painter_at(rect);
-        paint.rect_filled(rect, 4., BG0());
+        paint.rect(rect, R_CARD, BG0(), st(1., LINE()), egui::StrokeKind::Inside);
         let from = (end - lab.span).max(0.);
         let to = end.max(from + 0.000001);
         for k in 0..=5 {
@@ -289,6 +289,9 @@ impl App {
             for (lane, (_, ch)) in shown.iter().enumerate() {
                 let h = area.height() / shown.len() as f32;
                 let band = Rect::from_min_size(pos2(area.left(), area.top() + h * lane as f32), vec2(area.width(), h));
+                if lane > 0 {
+                    paint.hline(band.x_range(), band.top(), st(1., LINE()));
+                }
                 let pts = ch.envelope(from, to, band.width() as usize);
                 let other = if lab.view == View::Compare {
                     lab.reference
@@ -310,7 +313,7 @@ impl App {
                 let hi = pts.iter().chain(&other).map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
                 if lo.is_finite() {
                     let pad = ((hi - lo) * 0.08).max(1e-6);
-                    draw(&paint, band, &other, from, to, lo - pad, hi + pad, Color32::from_rgb(174, 145, 244));
+                    draw(&paint, band, &other, from, to, lo - pad, hi + pad, VIOLET());
                     draw(&paint, band, &pts, from, to, lo - pad, hi + pad, ACCENT());
                     paint.text(
                         band.left_top(),

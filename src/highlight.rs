@@ -679,35 +679,81 @@ const MAKE_KW: &[&str] = &[
 /// 高亮配色：深色接近 VS Code Dark+，浅色接近 Light+，都和本程序的主题色协调
 pub mod pal {
     use eframe::egui::Color32;
-    macro_rules! syn {
-        ($($name:ident: $d:expr, $l:expr;)*) => {
+    use serde::{Deserialize, Serialize};
+    use std::{cell::Cell, collections::BTreeMap};
+
+    macro_rules! palette {
+        ($($name:ident: $label:literal, $dark:expr, $light:expr;)*) => {
+            #[allow(non_camel_case_types)]
+            #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+            pub enum Role { $($name),* }
+
+            impl Role {
+                pub const ALL: &'static [Self] = &[$(Self::$name),*];
+                pub fn label(self) -> &'static str {
+                    match self { $(Self::$name => crate::i18n::t($label)),* }
+                }
+                pub fn default_rgb(self, light: bool) -> [u8; 3] {
+                    match self { $(Self::$name => if light { $light } else { $dark }),* }
+                }
+            }
+
+            type Resolved = [[u8; 3]; Role::ALL.len()];
+            thread_local! {
+                static ACTIVE: Cell<[Resolved; 2]> = const { Cell::new([[$($dark),*], [$($light),*]]) };
+            }
             $(
                 #[allow(non_snake_case)]
                 pub fn $name() -> Color32 {
-                    let (d, l): ((u8, u8, u8), (u8, u8, u8)) = ($d, $l);
-                    let c = if crate::theme::is_light() { l } else { d };
-                    Color32::from_rgb(c.0, c.1, c.2)
+                    let [r, g, b] = ACTIVE.with(|p| p.get()[crate::theme::is_light() as usize][Role::$name as usize]);
+                    Color32::from_rgb(r, g, b)
                 }
             )*
-        };
+        }
     }
-    syn! {
-        TEXT: (0xd4, 0xd8, 0xe0), (0x1f, 0x23, 0x28);
-        KW: (0xc5, 0x86, 0xc0), (0xaf, 0x00, 0xdb);
-        TY: (0x4e, 0xc9, 0xb0), (0x26, 0x7f, 0x99);
-        FUNC: (0xdc, 0xdc, 0xaa), (0x79, 0x5e, 0x26);
-        STR: (0xce, 0x91, 0x78), (0xa3, 0x15, 0x15);
-        NUM: (0xb5, 0xce, 0xa8), (0x09, 0x86, 0x58);
-        COMMENT: (0x6a, 0x99, 0x55), (0x00, 0x80, 0x00);
-        PRE: (0xc5, 0x86, 0xc0), (0xaf, 0x00, 0xdb);
-        MACRO: (0x4f, 0xc1, 0xff), (0x00, 0x70, 0xc1);
-        CONST: (0x56, 0x9c, 0xd6), (0x00, 0x00, 0xff);
-        PUNCT: (0x9d, 0xa5, 0xb4), (0x5a, 0x63, 0x70);
-        HEAD: (0x2d, 0xe2, 0xe6), (0x08, 0x7f, 0x8c);
-        VAR: (0x9c, 0xdc, 0xfe), (0x00, 0x10, 0x80);
-        GUIDE: (0x40, 0x46, 0x52), (0xd3, 0xd7, 0xde);
-        GUIDE_ON: (0x70, 0x78, 0x86), (0x93, 0x9a, 0xa6);
-        BRACKET: (0x88, 0x90, 0x9c), (0xb4, 0xb9, 0xc2);
+
+    const fn rgb(color: Color32) -> [u8; 3] {
+        [color.r(), color.g(), color.b()]
+    }
+
+    palette! {
+        CANVAS: "编辑器背景", rgb(crate::theme::DARK.bg0), rgb(crate::theme::LIGHT.bg0);
+        TEXT: "普通文本", [0xd4, 0xd8, 0xe0], [0x1f, 0x23, 0x28];
+        KW: "关键字", [0xc5, 0x86, 0xc0], [0xaf, 0x00, 0xdb];
+        TY: "类型", [0x4e, 0xc9, 0xb0], [0x26, 0x7f, 0x99];
+        FUNC: "函数", [0xdc, 0xdc, 0xaa], [0x79, 0x5e, 0x26];
+        STR: "字符串", [0xce, 0x91, 0x78], [0xa3, 0x15, 0x15];
+        NUM: "数值", [0xb5, 0xce, 0xa8], [0x09, 0x86, 0x58];
+        COMMENT: "注释", [0x6a, 0x99, 0x55], [0x00, 0x80, 0x00];
+        PRE: "预处理指令", [0xc5, 0x86, 0xc0], [0xaf, 0x00, 0xdb];
+        MACRO: "宏", [0x4f, 0xc1, 0xff], [0x00, 0x70, 0xc1];
+        CONST: "常量", [0x56, 0x9c, 0xd6], [0x00, 0x00, 0xff];
+        PUNCT: "标点符号", [0x9d, 0xa5, 0xb4], [0x5a, 0x63, 0x70];
+        HEAD: "标题", [0x2d, 0xe2, 0xe6], [0x08, 0x7f, 0x8c];
+        VAR: "变量与属性", [0x9c, 0xdc, 0xfe], [0x00, 0x10, 0x80];
+        GUIDE: "缩进参考线", [0x40, 0x46, 0x52], [0xd3, 0xd7, 0xde];
+        GUIDE_ON: "当前缩进参考线", [0x70, 0x78, 0x86], [0x93, 0x9a, 0xa6];
+        BRACKET: "匹配括号", [0x88, 0x90, 0x9c], [0xb4, 0xb9, 0xc2];
+    }
+
+    #[derive(Clone, Default, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct CodeColors {
+        pub dark: BTreeMap<Role, [u8; 3]>,
+        pub light: BTreeMap<Role, [u8; 3]>,
+    }
+
+    impl CodeColors {
+        pub fn apply(&self) {
+            let resolved = std::array::from_fn(|mode| {
+                let overrides = if mode == 1 { &self.light } else { &self.dark };
+                std::array::from_fn(|i| {
+                    let role = Role::ALL[i];
+                    overrides.get(&role).copied().unwrap_or_else(|| role.default_rgb(mode == 1))
+                })
+            });
+            ACTIVE.with(|p| p.set(resolved));
+        }
     }
 }
 
@@ -1110,6 +1156,26 @@ pub fn layout(text: &str, lang: Lang, font: FontId) -> LayoutJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_code_colors_update_cached_tokens_and_layout() {
+        let settings: crate::codeview::CodeSettings = serde_json::from_str("{}").unwrap();
+        let mut colors = settings.colors;
+        let source = "return 8;";
+        let cached = tokenize(source, Lang::C);
+        let keyword = pal::Role::KW;
+        assert!(colors.dark.is_empty() && colors.light.is_empty());
+        let original = color(cached[0].2);
+        colors.dark.insert(keyword, [31, 75, 99]);
+        colors.light.insert(keyword, [31, 75, 99]);
+        let saved = serde_json::to_string(&colors).unwrap();
+        serde_json::from_str::<pal::CodeColors>(&saved).unwrap().apply();
+        let expected = Color32::from_rgb(31, 75, 99);
+        assert_eq!(color(cached[0].2), expected);
+        assert_eq!(layout(source, Lang::C, FontId::monospace(14.0)).sections[0].format.color, expected);
+        pal::CodeColors::default().apply();
+        assert_eq!(color(cached[0].2), original);
+    }
 
     fn preset_spans(preset: LogPreset, text: &str) -> Vec<(&str, Color32)> {
         let mut spans = Vec::new();

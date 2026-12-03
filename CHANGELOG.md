@@ -2,6 +2,10 @@
 
 ## 2.0.0 (unreleased)
 
+- Customize syntax colors separately for light and dark themes, including keywords, strings, comments, indentation guides and matching brackets.
+- Browse Git history with separate lines for commit summaries and author details. Open commit details in a dedicated view on narrow windows.
+- Refresh light and dark panel colors, selection states and navigation. Improve the visibility of scope grids, probe readings and difference markers.
+- Inspect passive FTP port limits while configuring a share, see the connected host in the SFTP browser and copy the running TFTP server address.
 - Streamline the connection controls, status bar and empty log view. Preview the actual outgoing bytes, line endings and destination before sending a command.
 - Switch Git branches from compact views. Protect unsaved editor buffers and ignored working files, and identify branches already checked out in another worktree.
 - Preview LLCOM quick-send lists before importing commands into a group. Preserve command order and report duplicates, skipped entries and script references.

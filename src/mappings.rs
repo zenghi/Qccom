@@ -775,16 +775,27 @@ impl Panel {
                 }
                 self.mapping_fields(ui, &mut editor.map, ports, host);
                 if host && editor.map.service == Service::Ftp {
-                    ui.collapsing(t("映射选项"), |ui| {
-                        ui.small(t("FTP 服务的被动端口范围"));
-                        ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut editor.map.passive.0).range(1024..=65535));
-                            ui.label("–");
-                            ui.add(egui::DragValue::new(&mut editor.map.passive.1).range(1024..=65535));
-                        });
+                    ui.separator();
+                    ui.label(RichText::new(t("FTP 服务的被动端口范围")).strong().color(TEXT()));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::DragValue::new(&mut editor.map.passive.0).range(1024..=65535));
+                        ui.label("–");
+                        ui.add(egui::DragValue::new(&mut editor.map.passive.1).range(1024..=65535));
                     });
                 }
-                let valid = editor.map.validate().is_ok();
+                let validation = editor.map.validate();
+                if editor.map.service == Service::Ftp {
+                    match &validation {
+                        Err(error) => {
+                            ui.colored_label(ERR(), mapping_error(error));
+                        }
+                        Ok(()) if host => {
+                            ui.label(RichText::new(t("FTP 被动端口范围须在 1024–65535 之间，最多 64 个端口")).small().color(TEXT3()));
+                        }
+                        _ => {}
+                    }
+                }
+                let valid = validation.is_ok();
                 let action = if host { t("分享到网络") } else { t("关联网络分享") };
                 let button = egui::Button::new(RichText::new(action).strong().color(ON_ACCENT()))
                     .fill(ACCENT())
@@ -806,9 +817,9 @@ impl Panel {
         if map.service != Service::Com {
             if host {
                 ui.small(t("目标服务地址"));
-                ui.text_edit_singleline(&mut map.host);
+                ui.add(egui::TextEdit::singleline(&mut map.host).desired_width(f32::INFINITY));
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.small(if host { t("目标端口") } else { t("本机监听端口") });
                 ui.add(egui::DragValue::new(&mut map.port).range(1..=65535));
             });

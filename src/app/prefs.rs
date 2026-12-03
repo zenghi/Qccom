@@ -898,6 +898,69 @@ impl App {
     }
 
     fn prefs_editor(&mut self, ui: &mut egui::Ui, q: &str) {
+        settings_row(ui, q, t("代码配色"), t("自定义当前主题的语法高亮颜色"), true, |ui| {
+            use crate::highlight::{self, pal::Role};
+            let light = is_light();
+            ui.vertical(|ui| {
+                let overrides = if light { &mut self.code.s.colors.light } else { &mut self.code.s.colors.dark };
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.label(if light { t("浅色") } else { t("深色") });
+                    if ui.add_enabled(!overrides.is_empty(), egui::Button::new(t("恢复默认"))).clicked() {
+                        overrides.clear();
+                        changed = true;
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let id = ui.make_persistent_id(("code-color", light));
+                    let mut role = ui.data_mut(|d| d.get_temp::<Role>(id)).unwrap_or(Role::KW);
+                    egui::ComboBox::from_id_salt(id).selected_text(role.label()).show_ui(ui, |ui| {
+                        for &option in Role::ALL {
+                            ui.selectable_value(&mut role, option, option.label());
+                        }
+                    });
+                    ui.data_mut(|d| d.insert_temp(id, role));
+                    let default = role.default_rgb(light);
+                    let mut rgb = overrides.get(&role).copied().unwrap_or(default);
+                    let picked = ui.color_edit_button_srgb(&mut rgb).changed();
+                    let field = id.with(role as usize);
+                    let current = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                    let mut hex = if !picked && !changed && ui.memory(|m| m.has_focus(field)) {
+                        ui.data_mut(|d| d.get_temp::<String>(field)).unwrap_or(current)
+                    } else {
+                        current
+                    };
+                    let edited = ui.add(egui::TextEdit::singleline(&mut hex).id(field).desired_width(80.0).char_limit(7)).changed();
+                    let parsed = hex.strip_prefix('#').unwrap_or(&hex);
+                    let valid = parsed.len() == 6 && parsed.bytes().all(|b| b.is_ascii_hexdigit());
+                    if edited && valid {
+                        let bytes = u32::from_str_radix(parsed, 16).unwrap().to_be_bytes();
+                        rgb = [bytes[1], bytes[2], bytes[3]];
+                    }
+                    if picked || (edited && valid) {
+                        if rgb == default {
+                            overrides.remove(&role);
+                        } else {
+                            overrides.insert(role, rgb);
+                        }
+                        changed = true;
+                    }
+                    ui.data_mut(|d| d.insert_temp(field, hex));
+                });
+                if changed {
+                    self.code.s.colors.apply();
+                    self.repaint_log_windows(ui.ctx());
+                    ui.ctx().request_repaint();
+                }
+                egui::Frame::new().fill(highlight::pal::CANVAS()).inner_margin(6).show(ui, |ui| {
+                    ui.label(highlight::layout(
+                        "#define LIMIT 8\nint read(int pin) { // ADC\n    return sample(pin, \"adc\", LIMIT);\n}",
+                        highlight::Lang::C,
+                        egui::FontId::monospace(self.code.s.font_size),
+                    ));
+                });
+            });
+        });
         row(ui, q, t("代码字号"), t("代码浏览器的字体大小（Ctrl+= / Ctrl+- 也可以调）"), |ui| {
             ui.add(egui::Slider::new(&mut self.code.s.font_size, 9.0..=28.0).step_by(0.5));
         });

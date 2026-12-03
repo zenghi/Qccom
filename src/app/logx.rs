@@ -1103,7 +1103,8 @@ impl App {
             ui.add_space(6.0);
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, 4.0, BG2());
+            p.rect(rect, R_WIDGET, BG0(), st(1.0, LINE()), egui::StrokeKind::Inside);
+            p.hline(rect.x_range().shrink(2.0), rect.bottom() - 3.0, st(1.0, LINE_HI()));
             let max = self.stats.err_hist.iter().copied().max().unwrap_or(0).max(1) as f32;
             let w = rect.width() / 60.0;
             for (i, &n) in self.stats.err_hist.iter().enumerate() {

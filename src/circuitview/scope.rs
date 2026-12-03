@@ -90,16 +90,20 @@ fn level_at(tr: &Trace, ov: Option<&Overlay>, t: f64) -> bool {
     tr.at(t).unwrap_or(0.0) >= 1.5
 }
 
+// The instrument display stays dark so probe colors remain consistent with the physical probes.
+const DISPLAY_BG: Color32 = Color32::from_rgb(15, 23, 32);
+const DISPLAY_GRID: Color32 = Color32::from_rgb(46, 60, 75);
+const DISPLAY_LABEL: Color32 = Color32::from_rgb(190, 207, 220);
+
 fn grid(p: &egui::Painter, rect: Rect) {
-    p.rect_filled(rect, 4.0, Color32::from_rgb(0x0c, 0x10, 0x14));
-    let grid = Color32::from_white_alpha(18);
+    p.rect_filled(rect, 4.0, DISPLAY_BG);
     for k in 0..=10 {
         let x = rect.left() + rect.width() * k as f32 / 10.0;
-        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, grid));
+        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, DISPLAY_GRID));
     }
     for k in 0..=6 {
         let y = rect.top() + rect.height() * k as f32 / 6.0;
-        p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, grid));
+        p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, DISPLAY_GRID));
     }
 }
 
@@ -107,7 +111,7 @@ pub fn idle_scope(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(ui.available_size().max(vec2(1.0, 1.0)), Sense::hover());
     let p = ui.painter_at(rect);
     grid(&p, rect);
-    p.text(rect.center(), Align2::CENTER_CENTER, t("通电后这里显示波形。"), FontId::proportional(12.0), Color32::LIGHT_GRAY);
+    p.text(rect.center(), Align2::CENTER_CENTER, t("通电后这里显示波形。"), FontId::proportional(12.0), DISPLAY_LABEL);
 }
 
 pub fn scope_ui(ui: &mut egui::Ui, st: &mut ScopeUi, c: &Circuit, s: &Sim) {
@@ -164,7 +168,7 @@ pub fn scope_ui(ui: &mut egui::Ui, st: &mut ScopeUi, c: &Circuit, s: &Sim) {
             if let Some((p, ..)) = period(tr, now) {
                 let _ = write!(m, "  {}", fmt_si(1.0 / p, "Hz"));
             }
-            ui.label(RichText::new(m).font(FontId::monospace(11.5)).color(*col));
+            ui.label(RichText::new(m).font(FontId::monospace(11.5)).color(ink(*col)));
         }
     });
     // 时间窗口
@@ -221,15 +225,15 @@ pub fn scope_ui(ui: &mut egui::Ui, st: &mut ScopeUi, c: &Circuit, s: &Sim) {
             ui.monospace(fmt_si(time, "s"));
             for (tr, name, col) in &chans {
                 if let Some(value) = tr.at(time).filter(|_| time <= s.t) {
-                    ui.colored_label(*col, format!("{name}  {}", reading(value, st.current)));
+                    ui.colored_label(ink(*col), format!("{name}  {}", reading(value, st.current)));
                 }
             }
         });
     }
     let lab = FontId::monospace(10.5);
-    p.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, reading(hi, st.current), lab.clone(), TEXT3());
-    p.text(rect.left_bottom() + vec2(6.0, -4.0), Align2::LEFT_BOTTOM, reading(lo, st.current), lab.clone(), TEXT3());
-    p.text(rect.right_bottom() + vec2(-6.0, -4.0), Align2::RIGHT_BOTTOM, format!("{}/div", fmt_tdiv(tdiv)), lab, TEXT3());
+    p.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, reading(hi, st.current), lab.clone(), DISPLAY_LABEL);
+    p.text(rect.left_bottom() + vec2(6.0, -4.0), Align2::LEFT_BOTTOM, reading(lo, st.current), lab.clone(), DISPLAY_LABEL);
+    p.text(rect.right_bottom() + vec2(-6.0, -4.0), Align2::RIGHT_BOTTOM, format!("{}/div", fmt_tdiv(tdiv)), lab, DISPLAY_LABEL);
 }
 
 /// 逻辑分析仪：返回要导出的 VCD 文件（点了导出时）
@@ -287,20 +291,20 @@ pub fn logic_ui(ui: &mut egui::Ui, st: &mut ScopeUi, c: &Circuit, s: &Sim) -> Op
     let row_h = 24.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (row_h * chans.len() as f32 + 8.0).max(40.0)), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 4.0, Color32::from_rgb(0x0c, 0x10, 0x14));
+    p.rect_filled(rect, 4.0, DISPLAY_BG);
     let (t0, _) = (now - span, now);
     let label_w = 44.0;
     let plot = Rect::from_min_max(pos2(rect.left() + label_w, rect.top() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - 4.0));
     for k in 0..=10 {
         let x = plot.left() + plot.width() * k as f32 / 10.0;
-        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, Color32::from_white_alpha(14)));
+        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, DISPLAY_GRID));
     }
     let col = Color32::from_rgb(0x4d, 0xe0, 0x8a);
     let w = plot.width().max(1.0) as usize;
     for (k, (tr, name)) in chans.iter().enumerate() {
         let y0 = plot.top() + k as f32 * row_h;
         let (yh, yl) = (y0 + 5.0, y0 + row_h - 5.0);
-        p.text(pos2(rect.left() + 6.0, y0 + row_h / 2.0), Align2::LEFT_CENTER, name, FontId::monospace(11.0), TEXT2());
+        p.text(pos2(rect.left() + 6.0, y0 + row_h / 2.0), Align2::LEFT_CENTER, name, FontId::monospace(11.0), DISPLAY_LABEL);
         let ov = s.overlay.get(&tr.net);
         let y = |v: bool| if v { yh } else { yl };
         let mut line: Vec<egui::Pos2> = vec![];

@@ -113,6 +113,7 @@ fn settings_row(ui: &mut egui::Ui, q: &str, title: &str, desc: &str, stacked: bo
         return;
     }
     let w = ui.available_width();
+    let stacked = stacked || w < 480.0;
     egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 10)).show(ui, |ui| {
         ui.set_width(w);
         let text = |ui: &mut egui::Ui| {
@@ -314,7 +315,7 @@ impl App {
                 top: 16,
                 bottom: 12,
             }))
-            .exact_width(220.0)
+            .exact_width((ctx.available_rect().width() * 0.23).clamp(132.0, 220.0))
             .resizable(false)
             .show(ctx, |ui| {
                 ui.label(RichText::new(t("设置")).font(FontId::new(18.0, bold())).color(TEXT()));
@@ -366,9 +367,10 @@ impl App {
                 return;
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let w = (ui.available_width() - 80.0).clamp(420.0, 760.0);
+                let inset = if ui.available_width() < 560.0 { 12.0 } else { 40.0 };
+                let w = (ui.available_width() - inset * 2.0 - ui.spacing().item_spacing.x).clamp(1.0, 760.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(40.0);
+                    ui.add_space(inset);
                     ui.vertical(|ui| {
                         ui.set_width(w);
                         ui.add_space(24.0);
@@ -953,11 +955,12 @@ impl App {
                     ui.ctx().request_repaint();
                 }
                 egui::Frame::new().fill(highlight::pal::CANVAS()).inner_margin(6).show(ui, |ui| {
-                    ui.label(highlight::layout(
+                    let preview = highlight::layout(
                         "#define LIMIT 8\nint read(int pin) { // ADC\n    return sample(pin, \"adc\", LIMIT);\n}",
                         highlight::Lang::C,
                         egui::FontId::monospace(self.code.s.font_size),
-                    ));
+                    );
+                    ui.add(egui::Label::new(preview).wrap());
                 });
             });
         });

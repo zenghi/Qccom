@@ -340,6 +340,8 @@ mod nav;
 mod palette;
 mod plot;
 mod prefs;
+mod preview_ui;
+mod send_preview;
 mod serialx;
 mod sess;
 mod sshfiles;
@@ -351,7 +353,6 @@ mod toolbox4;
 mod toolbox5;
 mod work;
 mod workui;
-mod preview_ui;
 
 /// 日志里按字选择的范围：(行号, 字符位置)，字符位置按这一行显示出来的文字计（含时间戳等前缀）
 #[derive(Clone, Copy, PartialEq)]
@@ -438,7 +439,7 @@ pub struct App {
     ble: Option<crate::ble::Hub>,
     ble_filter: String,
     /// 整组依次发送的队列：(组, 剩余数据, 下一条的时间)
-    seq: Option<(usize, VecDeque<Vec<u8>>, Instant)>,
+    seq: Option<(usize, VecDeque<sess::QueuedSend>, Instant)>,
     last_rx_at: Option<Instant>,
     last_tx_at: Option<Instant>,
     at_bottom: bool,
@@ -596,6 +597,7 @@ impl App {
         s.transport = Transport::Serial;
         s.api_mode = false;
         let (upd_tx, upd_rx) = mpsc::channel();
+        s.code.colors.apply();
         let code = CodeView::new(std::mem::take(&mut s.code));
         let last_project = code.s.root.clone();
         let gitv = GitView::new(std::mem::take(&mut s.git), cc.egui_ctx.clone());
@@ -896,6 +898,7 @@ impl App {
     }
 
     fn disconnect_with(&mut self, cmd: Cmd) {
+        self.receive_disconnected();
         self.plot.lab.reset_decoder();
         self.reconnect = None;
         if let Some(c) = self.conn.take() {
@@ -911,8 +914,21 @@ impl App {
     }
 
     /// 收到数据（串口、TCP、回放都走这里）
-    fn on_rx(&mut self, d: Vec<u8>) {
+    fn on_rx(&mut self, mut d: Vec<u8>) {
         self.note_rx(d.len());
+        let consumed = self.receive_data(&d);
+        if consumed == d.len() {
+            return;
+        }
+        if consumed > 0 {
+            d.drain(..consumed);
+        }
+        if let Some(data) = self.finish_ack_filter(d) {
+            self.terminal_rx(data);
+        }
+    }
+
+    fn terminal_rx(&mut self, d: Vec<u8>) {
         let logs = self.instrument_rx(&d);
         let r = self.tv.feed(logs.as_deref().unwrap_or(&d));
         if !r.is_empty() {
@@ -1021,6 +1037,9 @@ impl App {
     }
 
     fn can_send(&self) -> bool {
+        if self.receiving() {
+            return false;
+        }
         if self.conn.is_some() {
             return true;
         }
@@ -1031,39 +1050,51 @@ impl App {
         false
     }
 
-    fn send_data(&mut self, data: Vec<u8>, echo: bool) {
+    fn send_data(&mut self, data: Vec<u8>, echo: bool) -> bool {
+        if self.receiving() {
+            return false;
+        }
+        self.write_connection(data, echo)
+    }
+
+    fn write_connection(&mut self, data: Vec<u8>, echo: bool) -> bool {
         if data.is_empty() {
-            return;
+            return true;
         }
         if let Some(conn) = &self.conn {
-            if self.s.transport == Transport::Serial && self.vcom.is_some() {
-                if conn.cmd.send(Cmd::SendObserved(data)).is_err() {
-                    self.toast(t("未连接"), WARN());
-                }
+            let sent = if self.s.transport == Transport::Serial && self.vcom.is_some() {
+                conn.cmd.send(Cmd::SendObserved(data)).is_ok()
             } else if echo && matches!(self.s.transport, Transport::TcpClient | Transport::TcpServer) {
-                if self.connected.is_none() || conn.cmd.send(Cmd::SendObserved(data)).is_err() {
-                    self.toast(t("未连接"), WARN());
-                }
+                self.connected.is_some() && conn.cmd.send(Cmd::SendObserved(data)).is_ok()
             } else if echo {
                 if conn.cmd.send(Cmd::Send(data.clone())).is_ok() {
                     self.record_tx(data);
+                    return true;
                 }
+                false
             } else {
                 let len = data.len();
                 if conn.cmd.send(Cmd::Send(data)).is_ok() {
                     self.note_tx(len);
+                    return true;
                 }
+                false
+            };
+            if !sent {
+                self.toast(t("未连接"), WARN());
             }
-            return;
+            return sent;
         }
         #[cfg(windows)]
         if self.s.transport == Transport::Serial && self.mappings.serial_view_port(&self.s.port).is_some() {
             if let Err(error) = self.mappings.send_serial(&self.s.port, data) {
                 self.toast(error, WARN());
+                return false;
             }
-            return;
+            return true;
         }
         self.toast(t("未连接"), WARN());
+        false
     }
 
     fn note_tx(&mut self, len: usize) {
@@ -1077,58 +1108,22 @@ impl App {
     }
 
     fn send_input(&mut self, from_timer: bool) {
-        let text = self.send_text.clone();
-        let multi = self.s.multiline && text.contains('\n');
-        // 多行逐行发送：每行一包，按间隔排队
-        if multi && self.s.line_by_line {
-            let mut q = VecDeque::new();
-            for line in text.lines().filter(|l| !l.trim().is_empty()) {
-                match self.encode_input(line) {
-                    Ok(d) => q.push_back(d),
-                    Err(e) => {
-                        self.repeat = false;
-                        self.toast(e, ERR());
-                        return;
-                    }
-                }
-            }
-            if !from_timer {
-                self.remember(text);
-            }
-            self.hist_pos = None;
-            if !self.can_send() {
-                self.toast(t("未连接"), WARN());
-                return;
-            }
-            self.seq = Some((usize::MAX, q, Instant::now()));
-            return;
-        }
-        let data = if multi && !self.s.hex_send {
-            // 整段一起发：行与行之间用所选的换行符
-            let le = self.line_ending();
-            let sep = if le == LineEnding::None {
-                "\n".to_string()
-            } else {
-                String::from_utf8_lossy(le.bytes()).into_owned()
-            };
-            let joined = text.lines().collect::<Vec<_>>().join(&sep);
-            self.encode_input(&joined)
-        } else {
-            self.encode_input(&text)
-        };
-        let data = match data {
-            Ok(d) => d,
-            Err(e) => {
+        let packets = match self.prepare_input(&self.send_text) {
+            Ok(packets) => packets,
+            Err(error) => {
                 self.repeat = false;
-                self.toast(e, ERR());
+                self.toast(error, ERR());
                 return;
             }
         };
-        if !from_timer && !text.is_empty() {
-            self.remember(text);
+        if !from_timer && !self.send_text.is_empty() {
+            self.remember(self.send_text.clone());
         }
         self.hist_pos = None;
-        self.send_bytes(data);
+        match packets {
+            send_preview::Packets::Single(data) => self.send_bytes(data),
+            send_preview::Packets::Lines(lines) => self.queue_input_lines(lines),
+        }
     }
 
     /// 命令栏的一段文字 → 要发的字节（HEX 模式自动加校验，文本模式加换行符）
@@ -1163,12 +1158,11 @@ impl App {
     }
 
     fn send_quick(&mut self, c: &QuickCmd) {
-        match c.bytes(self.s.encoding, self.line_ending()) {
-            Ok(d) => match c.target {
-                Some(k) if k as usize != self.cur_slot() => self.send_to_slot(k as usize, d),
-                _ => self.send_bytes(d),
-            },
-            Err(e) => self.toast(e, ERR()),
+        match self.prepare_quick(c) {
+            Ok(packet) => {
+                self.dispatch_queued(packet);
+            }
+            Err(error) => self.toast(error, ERR()),
         }
     }
 
@@ -1176,7 +1170,7 @@ impl App {
         let Some(g) = self.s.groups.get(gi) else { return };
         let mut q = VecDeque::new();
         for c in &g.cmds {
-            match c.bytes(self.s.encoding, self.line_ending()) {
+            match self.prepare_quick(c) {
                 Ok(d) => q.push_back(d),
                 Err(e) => {
                     self.toast(tf("「{}」{}", &[&c.name, &e]), ERR());
@@ -1218,10 +1212,12 @@ impl App {
                     self.rx_bytes += d.len() as u64;
                     self.last_rx_at = Some(Instant::now());
                     self.rate_acc += d.len() as u64;
-                    let filtered=self.instrument_rx(&d);
-                    let bytes=filtered.as_deref().unwrap_or(&d);
-                    if bytes.is_empty() && self.buf.recording_path().is_none(){continue;}
-                    let bytes=if self.buf.recording_path().is_some(){d.as_slice()}else{bytes};
+                    let filtered = self.instrument_rx(&d);
+                    let bytes = filtered.as_deref().unwrap_or(&d);
+                    if bytes.is_empty() && self.buf.recording_path().is_none() {
+                        continue;
+                    }
+                    let bytes = if self.buf.recording_path().is_some() { d.as_slice() } else { bytes };
                     // 每包一行，前面带上来源（MQTT 主题 / UDP 对方地址）
                     let mut line = self.s.encoding.encode(&format!("\x1b[36m[{tag}]\x1b[0m "));
                     let end = bytes.iter().rposition(|&b| b != b'\r' && b != b'\n').map_or(0, |i| i + 1);
@@ -1237,11 +1233,11 @@ impl App {
                     }
                 }
                 Evt::Opened(..) => {}
-                Evt::Data(d) if accept_serial_data => self.on_rx(d),
+                Evt::Data(gen, d) if gen == self.conn_gen && accept_serial_data => self.on_rx(d),
                 Evt::Data(..) => {}
                 Evt::Sent(gen, d) if gen == self.conn_gen && accept_serial_data => self.record_tx(d),
                 Evt::Sent(..) => {}
-                Evt::DataB(d) if accept_serial_data => self.on_sniff_data(d),
+                Evt::DataB(gen, d) if self.is_sniff_gen(gen) && accept_serial_data => self.on_sniff_data(d),
                 Evt::DataB(..) => {}
                 Evt::Signals(gen, sig) => {
                     if gen == self.conn_gen {
@@ -1263,6 +1259,7 @@ impl App {
                     let was_open = self.connected.is_some();
                     let net = self.s.transport != Transport::Serial;
                     let name = self.connected.take().unwrap_or_else(|| if net { self.s.net.label(self.s.transport) } else { self.s.port.clone() });
+                    self.receive_disconnected();
                     self.conn = None;
                     self.connected_at = None;
                     self.repeat = false;
@@ -1327,7 +1324,11 @@ impl App {
                 });
             }
         }
-        let new: Vec<_> = list.iter().filter(|p| !self.ports.iter().any(|o| sess::serial_name_eq(&o.name, &p.name))).map(|p| p.name.clone()).collect();
+        let new: Vec<_> = list
+            .iter()
+            .filter(|p| !self.ports.iter().any(|o| sess::serial_name_eq(&o.name, &p.name)))
+            .map(|p| p.name.clone())
+            .collect();
         let first_scan = !self.ports_seen;
         self.ports_seen = true;
         if !first_scan {
@@ -1415,15 +1416,8 @@ impl App {
         if self.conn.is_some() || self.autobaud.is_some() || self.reconnect.is_some() {
             return;
         }
-        let free = |name: &str| {
-            !self.serial_port_busy(name)
-                && !self.serial_tabs.iter().any(|&slot| slot != self.session_slot && sess::serial_name_eq(self.serial_port_for(slot), name))
-        };
-        if !first_scan
-            && self.s.follow_new_port
-            && empty_log
-            && self.serial_tabs.iter().filter(|&&slot| self.serial_port_present(self.serial_port_for(slot))).take(2).count() == 1
-        {
+        let free = |name: &str| !self.serial_port_busy(name) && !self.serial_tabs.iter().any(|&slot| slot != self.session_slot && sess::serial_name_eq(self.serial_port_for(slot), name));
+        if !first_scan && self.s.follow_new_port && empty_log && self.serial_tabs.iter().filter(|&&slot| self.serial_port_present(self.serial_port_for(slot))).take(2).count() == 1 {
             if let Some(name) = new.iter().find(|name| free(name)) {
                 if self.serial_opened {
                     self.choose_serial_port(name, false);
@@ -1502,25 +1496,21 @@ impl App {
         }
         // 整组依次发送（gi = usize::MAX 是命令栏多行逐行发送）
         if let Some((gi, mut q, next)) = self.seq.take() {
-            if self.can_send() {
-                if Instant::now() >= next {
-                    if let Some(d) = q.pop_front() {
-                        self.send_bytes(d);
-                    }
+            if Instant::now() >= next {
+                let row_interval = q.front().and_then(|packet| packet.interval_ms);
+                if q.pop_front().is_some_and(|packet| self.dispatch_queued(packet)) && !q.is_empty() {
                     let ms = if gi == usize::MAX {
                         self.s.line_gap_ms
                     } else {
-                        self.s.groups.get(gi).map_or(200, |g| g.interval_ms)
+                        row_interval.unwrap_or_else(|| self.s.groups.get(gi).map_or(200, |g| g.interval_ms))
                     };
-                    let iv = Duration::from_millis(ms as u64);
-                    if !q.is_empty() {
-                        self.seq = Some((gi, q, Instant::now() + iv));
-                        self.ctx.request_repaint_after(iv);
-                    }
-                } else {
-                    self.ctx.request_repaint_after(next - Instant::now());
-                    self.seq = Some((gi, q, next));
+                    let interval = Duration::from_millis(ms as u64);
+                    self.seq = Some((gi, q, Instant::now() + interval));
+                    self.ctx.request_repaint_after(interval);
                 }
+            } else {
+                self.ctx.request_repaint_after(next - Instant::now());
+                self.seq = Some((gi, q, next));
             }
         }
         self.instrument_tick();
@@ -2357,9 +2347,7 @@ impl App {
         }
         let _ = open_network_shares;
         if self.conn.is_some() || self.vcom.is_some() || self.bridge.is_some() {
-            egui::CollapsingHeader::new(t("本机和局域网"))
-                .id_salt("serial_local_sharing")
-                .show(ui, |ui| self.bridge_ui(ui));
+            egui::CollapsingHeader::new(t("本机和局域网")).id_salt("serial_local_sharing").show(ui, |ui| self.bridge_ui(ui));
         }
     }
 
@@ -2518,7 +2506,8 @@ impl App {
                 });
                 ui.label(RichText::new(t("命令栏、快捷命令发出的内容都会发布到这个主题")).small().color(TEXT3()));
                 let after = (m.pub_topic.clone(), m.qos, m.retain);
-                if before != after && connected {
+                // 握手期间也把修改排入同一连接，后续发布使用界面上的主题。
+                if before != after {
                     if let Some(c) = &self.conn {
                         let _ = c.cmd.send(Cmd::PubOptions(after.0, after.1, after.2));
                     }
@@ -2703,20 +2692,35 @@ impl App {
 
     fn connect_button(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
         let net = self.s.transport != Transport::Serial;
         #[cfg(windows)]
         let sharing_port = !net && self.conn.is_none() && self.mappings.owns(&self.s.port, &self.s.mapping);
         #[cfg(not(windows))]
         let sharing_port = false;
-        let resp = if sharing_port {
-            resp.on_hover_text(t("请先在「网络分享」中停止共享此串口"))
-        } else {
-            resp
-        };
         let ble_ok = self.s.transport != Transport::Ble || !self.s.net.ble.id.is_empty();
         let enabled = !sharing_port && self.autobaud.is_none() && ble_ok && (net || !self.s.port.is_empty() || self.conn.is_some());
         let connecting = net && self.conn.is_some() && self.connected.is_none();
+        let action = if self.autobaud.is_some() {
+            t("正在识别波特率")
+        } else if connecting {
+            t("取消")
+        } else if self.conn.is_some() {
+            t("断开连接")
+        } else if self.reconnect.is_some() {
+            t("取消重连")
+        } else {
+            t("连接")
+        };
+        let resp = ui.add_enabled(enabled, egui::Button::new(RichText::new(action).color(Color32::TRANSPARENT)).frame(false).min_size(vec2(w, 40.0)));
+        let rect = resp.rect;
+        let shortcut = self.km.label(Act::Connect);
+        let resp = if sharing_port {
+            resp.on_disabled_hover_text(t("请先在「网络分享」中停止共享此串口"))
+        } else if enabled && !shortcut.is_empty() {
+            resp.on_hover_text(format!("{action} ({shortcut})"))
+        } else {
+            resp.on_hover_text(action)
+        };
         let hov = resp.hovered() && enabled;
         let p = ui.painter();
         let tv = ui.input(|i| i.time) as f32;
@@ -2796,14 +2800,19 @@ impl App {
             }
             p.rect_filled(rect, r, fill);
             let tc = if enabled { ON_ACCENT() } else { TEXT3() };
-            p.text(rect.center() - vec2(10.0, 0.0), Align2::CENTER_CENTER, t("连接"), FontId::new(14.0, bold()), tc);
-            p.text(
-                rect.right_center() - vec2(14.0, 0.0),
-                Align2::RIGHT_CENTER,
-                "F5",
-                FontId::new(11.0, FontFamily::Monospace),
-                tc.gamma_multiply(0.6),
-            );
+            let font = FontId::new(11.0, FontFamily::Monospace);
+            let key_width = ui.fonts(|f| f.layout_no_wrap(shortcut.clone(), font.clone(), tc).size().x);
+            let label = t("连接");
+            let label_font = FontId::new(14.0, bold());
+            let label_width = ui.fonts(|f| f.layout_no_wrap(label.into(), label_font.clone(), tc).size().x);
+            let show_key = !shortcut.is_empty() && (w - label_width) * 0.5 >= key_width + 18.0;
+            p.text(rect.center() - vec2(if show_key { 10.0 } else { 0.0 }, 0.0), Align2::CENTER_CENTER, label, label_font, tc);
+            if show_key {
+                p.text(rect.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, shortcut, font, tc.gamma_multiply(0.6));
+            }
+        }
+        if resp.has_focus() {
+            p.rect_stroke(rect.expand(2.0), r, st(1.5, ACCENT()), egui::StrokeKind::Outside);
         }
         if resp.clicked() && enabled {
             self.toggle_connect();
@@ -2920,11 +2929,16 @@ impl App {
 
     fn debug_panel_button(&mut self, ui: &mut egui::Ui, panel: DebugDrawer, narrow: bool) {
         let (icon, tip, docked) = match panel {
-            DebugDrawer::Devices => (Icon::Sidebar, t("侧边栏  Ctrl+B"), !self.s.sidebar),
+            DebugDrawer::Devices => (Icon::Sidebar, t("侧边栏  Ctrl+B"), self.s.sidebar),
             DebugDrawer::Commands => (Icon::Commands, t("快捷命令面板  Ctrl+J"), self.s.cmd_panel),
         };
         let active = if narrow { self.debug_drawer == Some(panel) } else { docked };
-        if icon_button(ui, icon, tip, active).clicked() {
+        let button = if narrow && panel == DebugDrawer::Devices && ui.available_width() >= 360.0 {
+            ui.add(egui::Button::new(t("设备")).selected(active).min_size(vec2(44.0, 26.0))).on_hover_text(tip)
+        } else {
+            icon_button(ui, icon, tip, active)
+        };
+        if button.clicked() {
             self.toggle_debug_panel(panel, narrow);
         }
     }
@@ -3000,7 +3014,7 @@ impl App {
                         egui::TextEdit::singleline(&mut self.search)
                             .id(search_id)
                             .frame(false)
-                            .hint_text(if no_pills { t("搜索") } else { t("搜索日志   Ctrl+F") })
+                            .hint_text(if search_w < 120.0 { t("搜索") } else { t("搜索日志   Ctrl+F") })
                             .desired_width(search_w),
                     );
                     if self.focus_search {
@@ -3335,7 +3349,7 @@ impl App {
             .show(ui, |ui| {
                 let stacked = ui.available_width() < 260.0;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("›").font(FontId::new(18.0, mono_bold())).color(if can_send { VIOLET() } else { TEXT3() }));
+                    self.send_preview_menu(ui);
                     // 窄窗口只留换行符、HEX 和发送
                     let available = ui.available_size_before_wrap().x;
                     let slim = simple || available < 640.0;
@@ -3504,10 +3518,10 @@ impl App {
                         if self.s.multiline && !slim {
                             toggle_chip(ui, &mut self.s.line_by_line, t("逐行"), t("每行单独发一包，间隔可在设置里调整"));
                         }
-                        ui.add_enabled_ui(!self.s.hex_send, |ui| {
+                        ui.add_enabled_ui(!self.s.hex_send && self.s.transport != Transport::Mqtt, |ui| {
                             egui::ComboBox::from_id_salt("le")
                                 .width(if stacked { 54.0 } else { 64.0 })
-                                .selected_text(self.s.line_ending.name())
+                                .selected_text(self.line_ending().name())
                                 .show_ui(ui, |ui| {
                                     for le in [LineEnding::None, LineEnding::Lf, LineEnding::Cr, LineEnding::CrLf] {
                                         ui.selectable_value(&mut self.s.line_ending, le, le.name());
@@ -3677,11 +3691,33 @@ impl App {
             } else {
                 (TEXT3(), t("未连接").to_string())
             };
-            let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 5.0, col.gamma_multiply(0.2));
-            ui.painter().circle_filled(rect.center(), 2.5, col);
-            let shown_text = if narrow { truncate(&text, 25) } else { text.clone() };
-            ui.label(RichText::new(shown_text).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT2())).on_hover_text(text);
+            let connected = self.connected.is_some() && self.autobaud.is_none();
+            let state_label = if connected && !narrow { t("已连接") } else { &text };
+            let shown_state = if narrow { truncate(state_label, 20) } else { state_label.to_owned() };
+            // This indicator always describes the debug transport, even on pages with their own connection.
+            let shown_state = if self.page == Page::Debug { shown_state } else { tf("调试连接 · {}", &[&shown_state]) };
+            let indicator = egui::Frame::new()
+                .fill(BG2())
+                .stroke(st(1.0, LINE()))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(6, 1))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (r, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                        if connected {
+                            ui.painter().circle_filled(r.center(), 3.0, col);
+                        } else {
+                            ui.painter().circle_stroke(r.center(), 2.5, st(1.5, col));
+                        }
+                        ui.label(RichText::new(shown_state).size(11.5).color(TEXT()));
+                    });
+                })
+                .response;
+            indicator.on_hover_text(self.last_error.as_deref().filter(|_| !connected).unwrap_or(&text));
+            if connected && !narrow {
+                ui.label(RichText::new(&text).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT2())).on_hover_text(&text);
+            }
             if self.conn.is_some() || mapped_path.is_some() {
                 // 收发指示灯：有数据时亮 120 ms，像硬件上的 RX/TX 灯
                 ui.add_space(6.0);
@@ -3923,16 +3959,25 @@ impl App {
             };
             #[cfg(not(windows))]
             let mapping_hint: Option<String> = None;
-            empty_state(
-                ui,
-                card_rect,
-                self.ports.is_empty() && self.s.transport == Transport::Serial,
-                self.can_send(),
-                self.s.transport != Transport::Serial,
-                self.compact_header,
-                mapping_hint.as_deref(),
-                &self.logo,
-            );
+            if self.s.transport == Transport::Ble {
+                let (title, hint) = self.ble_empty_hint();
+                empty_state(ui, card_rect, title, &hint, false, &self.logo, &self.km);
+            } else {
+                let (title, hint) = if let Some(hint) = mapping_hint.as_deref() {
+                    (t("网络分享已就绪"), hint)
+                } else if self.can_send() {
+                    (t("已连接，等待数据"), t("设备有输出时会实时显示在这里"))
+                } else if self.s.transport == Transport::Serial && self.ports.is_empty() {
+                    (t("未发现串口"), t("插入 USB 转串口适配器后，在「设备」中选择端口"))
+                } else if self.compact_header {
+                    (t("准备就绪"), t("在上方选好连接，点「连接」"))
+                } else if self.s.transport != Transport::Serial {
+                    (t("准备就绪"), t("左侧填好地址，点「连接」"))
+                } else {
+                    (t("准备就绪"), t("左侧选好端口，点「连接」；不知道波特率就点「⚡ 自动」"))
+                };
+                empty_state(ui, card_rect, title, hint, mapping_hint.is_none(), &self.logo, &self.km);
+            }
         }
 
         let inner = card_rect.shrink2(vec2(1.0, 6.0));
@@ -4694,7 +4739,9 @@ impl App {
             return false;
         }
         let Some(enter_modifiers) = crate::keymap::command_input(ctx) else { return false };
-        let Some(shortcut) = crate::keymap::CommandShortcut::poll(&self.s.command_shortcuts, ctx) else { return false };
+        let Some(shortcut) = crate::keymap::CommandShortcut::poll(&self.s.command_shortcuts, ctx) else {
+            return false;
+        };
         self.km.clear_pending();
         if self.shells.focused(ctx) {
             if !self.shells.focused_command_ready() {
@@ -4992,7 +5039,7 @@ impl App {
                 top: 10,
                 bottom: 8,
             }))
-            .show_separator_line(false)
+            .show_separator_line(true)
             .show_inside(ui, |ui| self.header(ui, narrow, fixed_serial));
         if narrow {
             self.show_debug_drawer(ui, salt);
@@ -5123,9 +5170,13 @@ impl App {
             Req::Activate => return,
             Req::Open(p) => {
                 let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-                if matches!(ext.as_str(),"qcap"|"mf4"|"qrec"){
+                if matches!(ext.as_str(), "qcap" | "mf4" | "qrec") {
                     self.s.preview_simple_serial = false;
-                    self.set_page(Page::Debug); self.with_session(self.selected_serial,|app|{app.open_lab();app.plot.lab.open_path(p);});
+                    self.set_page(Page::Debug);
+                    self.with_session(self.selected_serial, |app| {
+                        app.open_lab();
+                        app.plot.lab.open_path(p);
+                    });
                 } else if ext == "log" {
                     self.set_page(Page::Debug);
                     self.with_session(self.selected_serial, |app| app.load_log_path(&p, false));
@@ -5684,6 +5735,9 @@ fn activity_item(ui: &mut egui::Ui, tip: &str, active: bool, dot: Option<Color32
     } else {
         TEXT3()
     };
+    if resp.has_focus() {
+        p.rect_stroke(Rect::from_center_size(rect.center(), vec2(38.0, 38.0)), R_CARD, st(1.5, ACCENT()), egui::StrokeKind::Inside);
+    }
     draw(p, rect.center(), c);
     if let Some(d) = dot {
         let at = rect.center() + vec2(9.0, -9.0);
@@ -5923,7 +5977,14 @@ impl eframe::App for App {
                 }
                 ShellEvt::Task(name, cmd) => self.flash_checkpoint(&name, &cmd),
                 ShellEvt::Command(command) => {
-                    let crate::shell::ShellCommand { id, line, row, data, monitor, build_workspace } = command;
+                    let crate::shell::ShellCommand {
+                        id,
+                        line,
+                        row,
+                        data,
+                        monitor,
+                        build_workspace,
+                    } = command;
                     if let Some(workspace) = build_workspace {
                         if let Err(error) = self.code.save_for_mcu_build(&workspace) {
                             self.toast(error, ERR());
@@ -6341,8 +6402,8 @@ pub(crate) fn hud_corners(p: &egui::Painter, r: Rect, color: Color32) {
     }
 }
 
-fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: bool, compact: bool, mapping_hint: Option<&str>, logo: &egui::TextureHandle) {
-    let p = ui.painter();
+fn empty_state(ui: &egui::Ui, rect: Rect, title: &str, sub: &str, shortcuts: bool, logo: &egui::TextureHandle, km: &Keymap) {
+    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     // 点阵背景
     let step = 22.0;
     let dot = LINE();
@@ -6355,61 +6416,68 @@ fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: 
         }
         y += step;
     }
-    let c = rect.center() - vec2(0.0, 30.0);
-    p.add(
-        epaint::Shadow {
-            offset: [0, 0],
-            blur: 60,
-            spread: 0,
-            color: ACCENT().gamma_multiply(0.12),
-        }
-        .as_shape(Rect::from_center_size(c, vec2(40.0, 40.0)), 20.0),
-    );
-    p.image(logo.id(), Rect::from_center_size(c, vec2(72.0, 72.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), logo_tint());
-    let (title, sub) = if let Some(sub) = mapping_hint {
-        (t("网络分享已就绪"), sub)
-    } else if connected {
-        (t("已连接，等待数据"), t("设备有输出时会实时显示在这里"))
-    } else if no_ports {
-        (t("未发现串口"), t("插入 USB 转串口设备后会自动出现在左侧"))
-    } else if compact {
-        (t("准备就绪"), t("在上方选好连接，点「连接」"))
-    } else if net {
-        (t("准备就绪"), t("左侧填好地址，点「连接」"))
-    } else {
-        (t("准备就绪"), t("左侧选好端口，点「连接」；不知道波特率就点「⚡ 自动」"))
-    };
-    p.text(c + vec2(0.0, 52.0), Align2::CENTER_CENTER, title, FontId::new(17.0, bold()), TEXT());
-    let wrap = (rect.width() - 40.0).max(120.0);
+    let compact_height = rect.height() < 180.0;
+    let show_logo = !compact_height;
+    let sub_font = FontId::new(13.0, FontFamily::Proportional);
     let g = ui.fonts(|f| {
-        let mut job = egui::text::LayoutJob::simple(sub.to_string(), FontId::new(13.0, FontFamily::Proportional), TEXT2(), wrap);
+        let mut job = egui::text::LayoutJob::simple(sub.to_owned(), sub_font, TEXT2(), (rect.width() - 28.0).max(1.0));
         job.halign = Align::Center;
         f.layout_job(job)
     });
-    p.galley(pos2(c.x, c.y + 68.0), g.clone(), TEXT2());
-    if mapping_hint.is_some() {
-        return;
-    }
-    let extra = (g.size().y - 18.0).max(0.0);
-    let keys = [("F5", t("连接")), ("Ctrl+F", t("搜索")), ("Ctrl+L", t("清屏")), ("Ctrl+S", t("保存"))];
+    let show_sub = rect.height() >= g.size().y + 38.0;
+    let keys = [(Act::Connect, t("连接")), (Act::LogFind, t("搜索")), (Act::LogClear, t("清屏")), (Act::LogSave, t("保存"))];
     let font = FontId::new(11.0, FontFamily::Monospace);
-    let widths: Vec<f32> = keys
-        .iter()
-        .map(|(k, v)| ui.fonts(|f| f.layout_no_wrap(format!("{k}  {v}"), font.clone(), TEXT()).size().x) + 20.0)
+    let keys: Vec<_> = keys
+        .into_iter()
+        .filter_map(|(action, label)| {
+            let key = km.label(action);
+            if key.is_empty() {
+                return None;
+            }
+            let width = ui.fonts(|f| f.layout_no_wrap(format!("{key}  {label}"), font.clone(), TEXT()).size().x) + 20.0;
+            Some((key, label, width))
+        })
         .collect();
-    let total: f32 = widths.iter().sum::<f32>() + 8.0 * (keys.len() - 1) as f32;
-    if total > rect.width() - 24.0 {
+    let total = keys.iter().map(|(_, _, width)| width).sum::<f32>() + 8.0 * keys.len().saturating_sub(1) as f32;
+    let content_height = if show_logo { 82.0 } else { 0.0 } + 22.0 + if show_sub { 6.0 + g.size().y } else { 0.0 };
+    let show_keys = shortcuts && !keys.is_empty() && total <= rect.width() - 24.0 && content_height + 68.0 <= rect.height();
+    let c = rect.center();
+    let top = c.y - (content_height + if show_keys { 44.0 } else { 0.0 }) * 0.5;
+    let title_y = top + if show_logo { 82.0 } else { 0.0 };
+    if show_logo {
+        let center = pos2(c.x, top + 36.0);
+        p.add(
+            epaint::Shadow {
+                offset: [0, 0],
+                blur: 60,
+                spread: 0,
+                color: ACCENT().gamma_multiply(0.12),
+            }
+            .as_shape(Rect::from_center_size(center, vec2(40.0, 40.0)), 20.0),
+        );
+        p.image(
+            logo.id(),
+            Rect::from_center_size(center, vec2(72.0, 72.0)),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            logo_tint(),
+        );
+    }
+    p.text(pos2(c.x, title_y), Align2::CENTER_TOP, title, FontId::new(17.0, bold()), TEXT());
+    if show_sub {
+        p.galley(pos2(c.x, title_y + 28.0), g, TEXT2());
+    }
+    if !show_keys {
         return;
     }
     let mut x = c.x - total / 2.0;
-    let y = c.y + 112.0 + extra;
-    for ((k, v), w) in keys.iter().zip(widths) {
+    let y = top + content_height + 32.0;
+    for (k, v, w) in keys {
         let r = Rect::from_min_size(pos2(x, y - 12.0), vec2(w, 24.0));
         p.rect(r, CornerRadius::same(5), BG2(), st(1.0, LINE()), egui::StrokeKind::Inside);
         let g = ui.fonts(|f| f.layout_no_wrap(k.to_string(), font.clone(), TEXT()));
         let kx = r.left() + 10.0;
-        p.text(pos2(kx, r.center().y), Align2::LEFT_CENTER, *k, font.clone(), TEXT());
-        p.text(pos2(kx + g.size().x + 8.0, r.center().y), Align2::LEFT_CENTER, *v, font.clone(), TEXT3());
+        p.text(pos2(kx, r.center().y), Align2::LEFT_CENTER, k, font.clone(), TEXT());
+        p.text(pos2(kx + g.size().x + 8.0, r.center().y), Align2::LEFT_CENTER, v, font.clone(), TEXT3());
         x += w + 8.0;
     }
 }
@@ -6816,6 +6884,9 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, keys: &str) -> bool {
     if resp.hovered() {
         p.rect_filled(rect, CornerRadius::same(4), BG3());
     }
+    if resp.has_focus() {
+        p.rect_stroke(rect, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
+    }
     p.text(pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), TEXT());
     if !keys.is_empty() {
         p.text(pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, keys, FontId::proportional(12.0), TEXT3());
@@ -6829,6 +6900,9 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool
     let on = if icon == Icon::Record { ERR() } else { ACCENT() };
     if resp.hovered() || active {
         p.rect_filled(rect, CornerRadius::same(6), if active { on.gamma_multiply(0.14) } else { BG3() });
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
     }
     let c = if active {
         on
@@ -6908,6 +6982,7 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts: &[(T, &str
             for (o, name) in opts.iter().rev() {
                 let on = *v == *o;
                 let b = egui::Button::new(RichText::new(*name).size(12.0).color(if on { TEXT() } else { TEXT3() }))
+                    .selected(on)
                     .fill(if on { BG3() } else { Color32::TRANSPARENT })
                     .stroke(st(1.0, if on { LINE_HI() } else { Color32::TRANSPARENT }))
                     .corner_radius(CornerRadius::same(4))
@@ -6991,6 +7066,9 @@ pub(crate) fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts:
         } else if resp.hovered() && enabled {
             p.rect_filled(r, CornerRadius::same(5), tint(6));
         }
+        if resp.has_focus() {
+            p.rect_stroke(r, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
+        }
         let c = if on {
             TEXT()
         } else if resp.hovered() {
@@ -7052,7 +7130,7 @@ fn num_field(ui: &mut egui::Ui, id: &str, v: &mut u16) {
 fn topic_chip(ui: &mut egui::Ui, tv: &str, c: Color32) -> egui::Response {
     let font = FontId::new(12.0, FontFamily::Monospace);
     let g = ui.painter().layout_no_wrap(tv.to_string(), font, TEXT());
-    let size = vec2(g.size().x + 34.0, 24.0);
+    let size = vec2((g.size().x + 34.0).min(ui.max_rect().width().max(34.0)), 24.0);
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     let hov = resp.hovered();
@@ -7064,14 +7142,15 @@ fn topic_chip(ui: &mut egui::Ui, tv: &str, c: Color32) -> egui::Response {
         egui::StrokeKind::Inside,
     );
     p.circle_filled(pos2(r.left() + 11.0, r.center().y), 3.0, c);
-    p.galley(pos2(r.left() + 19.0, r.center().y - g.size().y / 2.0), g, TEXT());
+    let label_rect = Rect::from_min_max(pos2(r.left() + 19.0, r.top()), pos2(r.right() - 15.0, r.bottom()));
+    p.with_clip_rect(label_rect).galley(pos2(label_rect.left(), r.center().y - g.size().y / 2.0), g, TEXT());
     if hov {
         let x = pos2(r.right() - 10.0, r.center().y);
         p.line_segment([x + vec2(-3.0, -3.0), x + vec2(3.0, 3.0)], st(1.3, ERR()));
         p.line_segment([x + vec2(-3.0, 3.0), x + vec2(3.0, -3.0)], st(1.3, ERR()));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp.on_hover_text(t("点击取消订阅"))
+    resp.on_hover_text(format!("{tv}\n{}", t("点击取消订阅")))
 }
 
 /// 本机局域网 IP（不发任何数据包，只是让系统选一下出口网卡）
@@ -7187,14 +7266,11 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                let panel = egui::SidePanel::left("bounded-sidebar-test")
-                    .default_width(210.0)
-                    .width_range(170.0..=340.0)
-                    .show(ctx, |ui| {
-                        bounded_sidebar(ui, |ui| {
-                            ui.allocate_exact_size(vec2(ui.available_width() + 12.0, 22.0), Sense::hover());
-                        });
+                let panel = egui::SidePanel::left("bounded-sidebar-test").default_width(210.0).width_range(170.0..=340.0).show(ctx, |ui| {
+                    bounded_sidebar(ui, |ui| {
+                        ui.allocate_exact_size(vec2(ui.available_width() + 12.0, 22.0), Sense::hover());
                     });
+                });
                 assert_eq!(panel.response.rect.width(), 210.0);
             });
         }
@@ -7211,12 +7287,17 @@ mod tests {
         assert!(saved.get("desktop_keys").is_none());
     }
 
-
     #[test]
     fn two_busy_serial_logs_keep_independent_scroll_anchors() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let settings = Settings { port: "COM8".into(), telemetry: false, auto_update: false, max_lines: 400, ..Default::default() };
+        let settings = Settings {
+            port: "COM8".into(),
+            telemetry: false,
+            auto_update: false,
+            max_lines: 400,
+            ..Default::default()
+        };
         let mut app = App::with_settings(&cc, settings, vec![], vec![]);
         let reading = app.session_slot;
         app.serial_opened = true;
@@ -7231,16 +7312,28 @@ mod tests {
         let mut anchor = None;
         for round in 0..6 {
             if round > 0 {
-                let line: &[u8] = if round % 2 == 0 { b"temperature=24.05 pressure=101.328\n" } else { b"temperature=24.051 pressure=101.328    calibrated\n" };
+                let line: &[u8] = if round % 2 == 0 {
+                    b"temperature=24.05 pressure=101.328\n"
+                } else {
+                    b"temperature=24.051 pressure=101.328    calibrated\n"
+                };
                 for slot in [reading, following] {
                     app.with_session(slot, |app| app.buf.push_rx(&line.repeat(20), Encoding::Utf8));
                 }
             }
             let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(646.0, 372.0));
-            let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
-                egui::SidePanel::left("read-serial").exact_width(310.0).show(ctx, |ui| app.with_session(reading, |app| app.log_view(ui)));
-                egui::CentralPanel::default().show(ctx, |ui| app.with_session(following, |app| app.log_view(ui)));
-            });
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left("read-serial")
+                        .exact_width(310.0)
+                        .show(ctx, |ui| app.with_session(reading, |app| app.log_view(ui)));
+                    egui::CentralPanel::default().show(ctx, |ui| app.with_session(following, |app| app.log_view(ui)));
+                },
+            );
             app.with_session(reading, |app| {
                 let (id, fraction) = app.log_top.unwrap();
                 let first = *anchor.get_or_insert(id);

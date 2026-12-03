@@ -139,7 +139,10 @@ impl Profile {
     }
 
     fn serial_defaults() -> Self {
-        Self { net: None, ..Self::from_settings(&Settings::default()) }
+        Self {
+            net: None,
+            ..Self::from_settings(&Settings::default())
+        }
     }
 }
 
@@ -234,7 +237,7 @@ impl App {
     /// 链路卡片下面的信号线一行（只在串口连接时显示）
     pub(super) fn signals_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (name, on, tip) in [("DTR", self.s.dtr, t("点击切换 DTR")), ("RTS", self.s.rts, t("点击切换 RTS"))] {
                 let r = ui
@@ -261,9 +264,13 @@ impl App {
             // 输入线：亮 = 有效
             for (i, name) in ["CTS", "DSR", "RI", "CD"].iter().enumerate() {
                 let on = self.signals.is_some_and(|s| s[i]);
-                let (r, _) = ui.allocate_exact_size(vec2(6.0, 20.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 2.5, if on { OK() } else { LINE_HI() });
-                ui.label(RichText::new(*name).font(FontId::new(10.0, mono_bold())).color(if on { OK() } else { TEXT3() }));
+                let font = FontId::new(10.0, mono_bold());
+                let color = if on { OK() } else { TEXT3() };
+                let label = ui.painter().layout_no_wrap((*name).into(), font, color);
+                let (r, _) = ui.allocate_exact_size(vec2(label.size().x + 10.0, 20.0), Sense::hover());
+                let p = ui.painter();
+                p.circle_filled(r.left_center() + vec2(3.0, 0.0), 2.5, if on { OK() } else { LINE_HI() });
+                p.galley(pos2(r.left() + 10.0, r.center().y - label.size().y * 0.5), label, color);
             }
         });
         ui.add_space(4.0);
@@ -785,6 +792,9 @@ impl App {
         if self.conn.is_some() || self.reconnect.is_some() {
             self.disconnect();
         }
+        if !pr.groups.is_empty() {
+            self.cmd_ui = CmdPanel::default();
+        }
         pr.apply_settings(&mut self.s, name);
         self.baud_text = self.s.cfg.baud.to_string();
         self.parse_keywords();
@@ -917,7 +927,11 @@ mod profile_tests {
     fn deleting_active_profile_restores_defaults_without_replacing_the_device() {
         let dir = tempfile::tempdir().unwrap();
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
-        let settings = Settings { telemetry: false, auto_update: false, ..Default::default() };
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
         let mut app = App::with_settings(&cc, settings, vec![], vec![]);
         app.s.profile = "Custom".into();
         app.s.port = "COM19".into();

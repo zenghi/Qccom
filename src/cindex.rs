@@ -611,7 +611,9 @@ pub fn parse_generic(text: &str, fi: u32, out: &mut Vec<Sym>) {
         let t = l.trim_start();
         let ids = idents(t);
         for (k, &(pos, w)) in ids.iter().enumerate() {
-            if w == "const" && ids[k+1..].iter().take_while(|(_, w)| matches!(*w, "unsafe" | "fn")).any(|(_, w)| *w == "fn") { continue; }
+            if w == "const" && ids[k + 1..].iter().take_while(|(_, w)| matches!(*w, "unsafe" | "fn")).any(|(_, w)| *w == "fn") {
+                continue;
+            }
             let kind = match w {
                 "fn" | "def" | "function" | "func" => Kind::Func,
                 "class" | "interface" | "trait" | "object" => Kind::Class,
@@ -1114,7 +1116,10 @@ impl Default for Scope {
     }
 }
 
-pub const C_FILES: &[&str] = &["*.c", "*.h", "*.cpp", "*.hpp", "*.cc", "*.hh", "*.cxx", "*.hxx", "*.c++", "*.h++", "*.ipp", "*.inl", "*.tpp", "*.tcc", "*.txx", "*.cppm", "*.ixx", "*.ino", "*.cu", "*.cuh", "*.s", "*.S", "*.asm", "*.inc"];
+pub const C_FILES: &[&str] = &[
+    "*.c", "*.h", "*.cpp", "*.hpp", "*.cc", "*.hh", "*.cxx", "*.hxx", "*.c++", "*.h++", "*.ipp", "*.inl", "*.tpp", "*.tcc", "*.txx", "*.cppm", "*.ixx", "*.ino", "*.cu", "*.cuh", "*.s", "*.S",
+    "*.asm", "*.inc",
+];
 pub const VENDOR_DIRS: &[&str] = &[
     "Drivers/",
     "CMSIS/",

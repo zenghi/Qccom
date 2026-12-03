@@ -2153,14 +2153,25 @@ mod tests {
         community.detail = Some(Post {
             id: 4,
             title: "A post with a new reply".into(),
-            replies: vec![Reply { id: 17, floor: 1, body: "New reply".into(), ..Default::default() }],
+            replies: vec![Reply {
+                id: 17,
+                floor: 1,
+                body: "New reply".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         });
         let jump = egui::Id::new("comm-jump-reply");
         ctx.data_mut(|data| data.insert_temp(jump, 17_i64));
-        let _ = ctx.run(egui::RawInput { time: Some(2.0), ..Default::default() }, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| community.detail_ui(ui, 4, false));
-        });
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some(2.0),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| community.detail_ui(ui, 4, false));
+            },
+        );
         ctx.data(|data| {
             assert_eq!(data.get_temp::<i64>(jump), None);
             assert_eq!(data.get_temp::<f64>(egui::Id::new(("comm-flash", 17_i64))), Some(2.0));

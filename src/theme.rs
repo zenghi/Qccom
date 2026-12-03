@@ -591,6 +591,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn primary_and_secondary_text_are_legible_on_each_surface() {
+        for palette in [&DARK, &LIGHT] {
+            for foreground in [palette.text, palette.text2] {
+                for surface in [palette.bg0, palette.bg1, palette.bg2, palette.bg3] {
+                    assert!(contrast(luminance(foreground), luminance(surface)) >= 4.5);
+                }
+            }
+            assert!(contrast(luminance(palette.on_accent), luminance(palette.accent)) >= 4.5);
+        }
+    }
+
+    #[test]
     fn missing_font_choices_fall_back_to_bundled_defaults() {
         let defaults: FontSettings = serde_json::from_str("{}").unwrap();
         let base = font_definitions(&defaults);

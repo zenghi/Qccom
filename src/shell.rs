@@ -573,7 +573,11 @@ impl Shells {
         if self.instrument_pending.is_some() {
             return Err(t("请等待当前工程的终端就绪").into());
         }
-        if !self.tabs.get(self.active).is_some_and(|s| s.exited.is_none() && !s.remote && s.mcu.as_ref().map_or(s.cwd.as_path(), |m| m.workspace.as_path()) == cwd) {
+        if !self
+            .tabs
+            .get(self.active)
+            .is_some_and(|s| s.exited.is_none() && !s.remote && s.mcu.as_ref().map_or(s.cwd.as_path(), |m| m.workspace.as_path()) == cwd)
+        {
             let id = self.next_id + 1;
             self.launch(ctx, None, cwd, None);
             if !self.tabs.iter().any(|s| s.id == id) {
@@ -679,7 +683,12 @@ impl Shells {
 
     fn submit_mcu_task(&mut self, index: usize, action: Action, mut cmd: String, check_flash: bool, monitor: Option<String>) {
         let mut build_workspace = None;
-        if let Some((session, syntax)) = self.tabs.get(index).and_then(|sh| sh.mcu.as_ref().zip(sh.syntax)).filter(|(session, _)| session.profile == mcu::Profile::Wch) {
+        if let Some((session, syntax)) = self
+            .tabs
+            .get(index)
+            .and_then(|sh| sh.mcu.as_ref().zip(sh.syntax))
+            .filter(|(session, _)| session.profile == mcu::Profile::Wch)
+        {
             if matches!(action, Action::Build | Action::Clean) {
                 cmd = wch_task_result(syntax, action, &cmd);
             }
@@ -760,14 +769,24 @@ impl Shells {
     }
 
     pub fn focused_command_ready(&self) -> bool {
-        self.tabs.get(self.active).is_some_and(|sh| sh.exited.is_none() && sh.pending_write.is_none() && sh.pending_shortcut.is_none())
+        self.tabs
+            .get(self.active)
+            .is_some_and(|sh| sh.exited.is_none() && sh.pending_write.is_none() && sh.pending_shortcut.is_none())
     }
 
     pub fn run_focused_command(&mut self, ctx: &egui::Context, cwd: &Path, command: &str, port: &str) -> bool {
         if !self.tabs.get(self.active).is_some_and(Shell::at_prompt) {
             return false;
         }
-        self.run_task(ctx, cwd, Task { name: command.to_owned(), cmd: command.to_owned() }, port);
+        self.run_task(
+            ctx,
+            cwd,
+            Task {
+                name: command.to_owned(),
+                cmd: command.to_owned(),
+            },
+            port,
+        );
         true
     }
 
@@ -1554,7 +1573,11 @@ mod tests {
             let result = std::process::Command::new("sh").args(["-c", &cmd]).output().unwrap();
             assert_eq!(result.status.code(), Some(code));
             let output = String::from_utf8(result.stdout).unwrap();
-            let expected = if code == 0 { tf("{}成功", &[&Action::Build.label()]) } else { tf("{}失败，退出码 {}", &[&Action::Build.label(), &code]) };
+            let expected = if code == 0 {
+                tf("{}成功", &[&Action::Build.label()])
+            } else {
+                tf("{}失败，退出码 {}", &[&Action::Build.label(), &code])
+            };
             assert!(output.contains(&expected));
         }
     }

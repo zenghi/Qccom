@@ -1707,7 +1707,11 @@ mod tests {
     fn workspace_changes_schedule_one_save_before_exit() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let settings = Settings { telemetry: false, auto_update: false, ..Default::default() };
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
         let mut app = App::with_settings(&cc, settings, vec![], vec![]);
         app.set_page(Page::Code);
         app.open_side(Pane::Git, Some(DockPos::Bottom), true);
@@ -1786,11 +1790,21 @@ mod tests {
 
     #[test]
     fn unplug_clears_only_the_missing_sessions_and_keeps_reconnect_pending() {
-        let settings = Settings { telemetry: false, auto_update: false, ..Default::default() };
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
         let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::with_settings(&ctx, settings, vec![], vec![]);
-        let keep_port = PortEntry { name: "COM2".into(), desc: String::new() };
-        let missing_port = PortEntry { name: "COM3".into(), desc: String::new() };
+        let keep_port = PortEntry {
+            name: "COM2".into(),
+            desc: String::new(),
+        };
+        let missing_port = PortEntry {
+            name: "COM3".into(),
+            desc: String::new(),
+        };
         app.on_ports(vec![keep_port.clone(), missing_port.clone()]);
         app.choose_serial_port("COM2", false);
         let keep = app.session_slot;
@@ -1824,10 +1838,19 @@ mod tests {
     #[test]
     fn replug_restores_a_closed_port_log_without_switching_away_from_an_open_port() {
         for fallback_open in [false, true] {
-            let settings = Settings { telemetry: false, auto_update: false, auto_reconnect: false, follow_new_port: false, ..Default::default() };
+            let settings = Settings {
+                telemetry: false,
+                auto_update: false,
+                auto_reconnect: false,
+                follow_new_port: false,
+                ..Default::default()
+            };
             let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
             let mut app = App::with_settings(&ctx, settings, vec![], vec![]);
-            let port = |name: &str| PortEntry { name: name.into(), desc: String::new() };
+            let port = |name: &str| PortEntry {
+                name: name.into(),
+                desc: String::new(),
+            };
             app.on_ports(vec![port("COM2"), port("COM3")]);
             let fallback = app.selected_serial;
             app.serial_opened = true;
@@ -2174,8 +2197,8 @@ mod src_tests {
         let r = src_ref("assert failed: src/drv/uart.c:120 (len > 0)").unwrap();
         assert_eq!((r.2.as_str(), r.3), ("src/drv/uart.c", 120));
         assert_eq!(src_ref("E (123) main.c:42: boom").map(|r| r.3), Some(42));
-        for f in ["board.json", "radio.ipp", "chip.svd", "build.rs", "main.overlay", "memory.x", "CMakeLists.txt","Makefile"] {
-            assert_eq!(src_ref(&format!("{f}:73")).map(|r| (r.2,r.3)),Some((f.into(),73)));
+        for f in ["board.json", "radio.ipp", "chip.svd", "build.rs", "main.overlay", "memory.x", "CMakeLists.txt", "Makefile"] {
+            assert_eq!(src_ref(&format!("{f}:73")).map(|r| (r.2, r.3)), Some((f.into(), 73)));
         }
         assert!(src_ref("image.bin:123").is_none());
         assert_eq!(src_ref("time 12:30:45"), None);

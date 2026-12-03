@@ -41,6 +41,7 @@ pub enum Tool {
     SizeDiff,
     Stack,
     Vectors,
+    Fault,
     Svd,
     Project,
     Ioc,
@@ -66,7 +67,7 @@ pub(super) fn groups() -> [(&'static str, &'static [Tool]); 7] {
         (t("服务器和网络"), &[Tool::Tftp, Tool::Http, Tool::Syslog, Tool::Broker, Tool::Discover, Tool::Ping, Tool::Subnet]),
         (
             t("固件和芯片"),
-            &[Tool::FwConv, Tool::FwPack, Tool::SizeDiff, Tool::Stack, Tool::Vectors, Tool::Svd, Tool::Project, Tool::Ioc],
+            &[Tool::FwConv, Tool::FwPack, Tool::SizeDiff, Tool::Stack, Tool::Fault, Tool::Vectors, Tool::Svd, Tool::Project, Tool::Ioc],
         ),
         (
             t("计算"),
@@ -648,11 +649,11 @@ impl App {
             ui.add_enabled_ui(!running, |ui| {
                 folder_row(ui, &mut self.s.tb.tftp_root);
                 form_row(ui, t("端口"), |ui| {
-                    ui.allocate_ui(vec2(90.0, 26.0), |ui| num_field(ui, "tftp_port", &mut self.s.tb.tftp_port));
-                    ui.add_space(12.0);
-                    let mut w = self.s.tb.tftp_write;
-                    toggle_chip(ui, &mut w, t("允许上传"), t("允许客户端用 tftp put 把文件写进这个文件夹"));
-                    self.s.tb.tftp_write = w;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.allocate_ui(vec2(90.0, 26.0), |ui| num_field(ui, "tftp_port", &mut self.s.tb.tftp_port));
+                        ui.add_space(12.0);
+                        toggle_chip(ui, &mut self.s.tb.tftp_write, t("允许上传"), t("允许客户端用 tftp put 把文件写进这个文件夹"));
+                    });
                 });
             });
             ui.add_space(6.0);
@@ -682,6 +683,7 @@ impl App {
             } else {
                 format!("setenv serverip {ip}; setenv tftpdstp {port}; tftpboot ${{loadaddr}} zImage")
             };
+            hint_line(ui, t("地址："), &format!("{ip}:{port}"));
             hint_line(ui, t("U-Boot 里这样下载："), &cmd);
         }
         ui.add_space(14.0);
@@ -1576,6 +1578,7 @@ pub(super) fn tool_mark(tool: Tool) -> &'static str {
         Tool::SizeDiff => "SIZE",
         Tool::Stack => "STK",
         Tool::Vectors => "IVT",
+        Tool::Fault => "PC",
         Tool::Svd => "SVD",
         Tool::Project => "PRJ",
         Tool::Ioc => "IOC",
@@ -1629,9 +1632,13 @@ pub(super) fn server_button(ui: &mut egui::Ui, running: bool) -> bool {
 }
 
 pub(super) fn hint_line(ui: &mut egui::Ui, label: &str, code: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(label).color(TEXT2()));
-        let r = ui.add(egui::Label::new(RichText::new(code).font(MONO(12.5)).color(ACCENT()).background_color(BG2())).sense(Sense::click()));
+        let r = ui.add(
+            egui::Label::new(RichText::new(code).font(MONO(12.5)).color(ACCENT()).background_color(BG2()))
+                .wrap()
+                .sense(Sense::click()),
+        );
         if r.on_hover_text(t("点击复制")).clicked() {
             ui.ctx().copy_text(code.to_string());
         }
@@ -1675,6 +1682,39 @@ fn xfer_table(ui: &mut egui::Ui, log: &[crate::toolbox::Xfer], http: bool) {
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if ui.available_width() < 720.0 {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                    for x in log {
+                        let arrow = if x.upload { "↑" } else { "↓" };
+                        ui.add(egui::Label::new(RichText::new(format!("{arrow} {}", x.file)).strong().color(TEXT())).truncate())
+                            .on_hover_text(&x.file);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("{} · {} · {}", x.at, x.peer, human_bytes(x.bytes))).small().color(TEXT2()));
+                            match &x.done {
+                                Some(Err(e)) => {
+                                    ui.colored_label(ERR(), e);
+                                }
+                                Some(Ok(())) if http => {
+                                    ui.colored_label(if x.status < 400 { OK() } else { WARN() }, x.status.to_string());
+                                }
+                                Some(Ok(())) => {
+                                    ui.colored_label(OK(), t("完成"));
+                                }
+                                None => {
+                                    ui.colored_label(ACCENT(), t("传输中"));
+                                }
+                            }
+                        });
+                        if x.done.is_none() {
+                            if let Some(total) = x.total.filter(|n| *n > 0) {
+                                ui.add(egui::ProgressBar::new(x.bytes as f32 / total as f32).desired_height(5.0).fill(ACCENT()));
+                            }
+                        }
+                        ui.separator();
+                    }
+                });
+                return;
+            }
             let fw = (ui.available_width() - 80.0 - 120.0 - 200.0 - 70.0 - 4.0 * ui.spacing().item_spacing.x).max(160.0);
             header_row(
                 ui,

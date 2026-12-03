@@ -1,8 +1,8 @@
 //! 「电路和接线」页：左边元件库，中间画布（面包板实物视图 / 原理图视图），右边属性和知识卡，底部输出。
 //! 电路数据和仿真在 crate::circuit，这里只管界面和交互。
 
-mod canvas;
 mod assistant;
+mod canvas;
 pub mod draw;
 mod flow;
 mod mcuedit;
@@ -635,7 +635,11 @@ impl CircuitView {
             self.open_file();
         }
         if crate::app::menu_item(ui, t("保存"), "Ctrl+S") {
-            if let Some(path) = self.path.clone() { self.save_to(path); } else { self.save_as(); }
+            if let Some(path) = self.path.clone() {
+                self.save_to(path);
+            } else {
+                self.save_as();
+            }
         }
         if crate::app::menu_item(ui, t("另存为…"), "") {
             self.save_as();
@@ -650,10 +654,16 @@ impl CircuitView {
         if crate::app::menu_item(ui, if self.wiring_on { t("返回电路") } else { t("接线记录") }, "") {
             self.toggle_wiring();
         }
-        if self.wiring_on { return; }
+        if self.wiring_on {
+            return;
+        }
         ui.separator();
-        if crate::app::menu_item(ui, t("撤销"), "Ctrl+Z") { self.undo(); }
-        if crate::app::menu_item(ui, t("重做"), "Ctrl+Y") { self.redo(); }
+        if crate::app::menu_item(ui, t("撤销"), "Ctrl+Z") {
+            self.undo();
+        }
+        if crate::app::menu_item(ui, t("重做"), "Ctrl+Y") {
+            self.redo();
+        }
         if crate::app::menu_item(ui, if self.show_flow { t("隐藏电流动画") } else { t("显示电流动画") }, "") {
             self.show_flow = !self.show_flow;
         }
@@ -791,7 +801,9 @@ impl CircuitView {
         }
         if !cmd && i.modifiers == Modifiers::NONE {
             for (key, tool) in [(Key::V, Tool::Select), (Key::W, Tool::Wire), (Key::P, Tool::Probe)] {
-                if i.key_pressed(key) { self.choose_tool(tool); }
+                if i.key_pressed(key) {
+                    self.choose_tool(tool);
+                }
             }
         }
         if i.key_pressed(Key::Home) {

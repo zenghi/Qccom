@@ -1,0 +1,92 @@
+//! LLCOM exports a single quick-send list as a JSON array (*.lclst).
+//! Format: chenxuuu/llcom@ac7cc26, MainWindow.QuickSendExportButton_Click,
+//! Model/ToSendData.cs and Tools/Global.cs (Hex2Byte).
+use super::import::Preview;
+use super::*;
+use std::collections::HashSet;
+
+#[derive(Deserialize)]
+struct Row {
+    text: Option<String>,
+    hex: bool,
+    commit: Option<String>,
+    #[serde(rename = "recvScriptPath")]
+    script: Option<String>,
+}
+
+pub(super) fn parse(filename: &str, bytes: &[u8], existing: &[QuickCmd]) -> Result<Preview, String> {
+    let rows: Vec<Row> = serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)).map_err(|e| e.to_string())?;
+    let mut result = Preview {
+        source: "LLCOM",
+        details: Vec::new(),
+        filename: filename.into(),
+        commands: Vec::new(),
+        duplicates: 0,
+        skipped: 0,
+        scripts: 0,
+    };
+    // Name, mode and exact payload are significant. Only compare existing
+    // commands with the same destination and line-ending behavior.
+    let mut seen: HashSet<(String, bool, String)> = existing
+        .iter()
+        .filter(|c| c.target.is_none() && c.interval_ms.is_none() && (c.hex || (c.encoding.is_none() && c.ending == Some(LineEnding::None))))
+        .map(|c| (c.name.clone(), c.hex, c.payload.clone()))
+        .collect();
+    for (i, row) in rows.into_iter().enumerate() {
+        let mut payload = row.text.unwrap_or_default();
+        if row.hex {
+            // LLCOM strips non-hex characters and discards a trailing nibble.
+            // Normalize to the same complete bytes before handing off to Qccom.
+            let digits: Vec<u8> = payload.bytes().filter(u8::is_ascii_hexdigit).collect();
+            payload.clear();
+            for pair in digits.chunks_exact(2) {
+                if !payload.is_empty() {
+                    payload.push(' ');
+                }
+                payload.push(pair[0].to_ascii_uppercase() as char);
+                payload.push(pair[1].to_ascii_uppercase() as char);
+            }
+        }
+        if payload.is_empty() {
+            result.skipped += 1;
+            continue;
+        }
+        let name = row.commit.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("LLCOM #{}", i + 1));
+        if !seen.insert((name.clone(), row.hex, payload.clone())) {
+            result.duplicates += 1;
+            continue;
+        }
+        if row.script.is_some_and(|s| !s.is_empty()) {
+            result.scripts += 1;
+        }
+        result.commands.push(QuickCmd {
+            name,
+            payload,
+            hex: row.hex,
+            ending: Some(LineEnding::None),
+            ..Default::default()
+        });
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn import_preserves_wire_bytes_order_and_skips_duplicates() {
+        let src = br#"[{"id":1,"text":"hi\r\n","hex":false,"commit":"line","recvScriptPath":"listen"},
+                        {"id":2,"text":"aa-01:0d 0a f","hex":true,"commit":null},
+                        {"text":"hi\r\n","hex":false,"commit":"line"},
+                        {"text":null,"hex":false}]"#;
+        let mut group = CmdGroup::default();
+        let preview = parse("commands.lclst", src, &group.cmds).unwrap();
+        assert_eq!((preview.commands.len(), preview.duplicates, preview.skipped, preview.scripts), (2, 1, 1, 1));
+        assert!(group.cmds.is_empty());
+        preview.append(&mut group);
+        assert_eq!(group.cmds[0].bytes(Encoding::Utf8, LineEnding::CrLf).unwrap(), b"hi\r\n");
+        assert_eq!(group.cmds[1].bytes(Encoding::Utf8, LineEnding::CrLf).unwrap(), [0xaa, 1, 13, 10]);
+        assert_eq!(parse("commands.lclst", src, &group.cmds).unwrap().duplicates, 3);
+        assert!(parse("settings.json", br#"{"quickSendList":[]}"#, &[]).is_err());
+    }
+}

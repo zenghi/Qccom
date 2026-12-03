@@ -71,7 +71,11 @@ impl App {
         egui::TopBottomPanel::bottom("preview-command")
             .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(16, 8)))
             .show(ctx, |ui| {
-                let target = if self.s.port.is_empty() { t("未选择串口").to_owned() } else { tf("发送到 {}", &[&self.s.port]) };
+                let target = if self.s.port.is_empty() {
+                    t("未选择串口").to_owned()
+                } else {
+                    tf("发送到 {}", &[&self.s.port])
+                };
                 ui.label(RichText::new(target).small().color(TEXT2()));
                 ui.add_space(3.0);
                 ui.push_id(self.session_slot, |ui| self.command_bar(ui, true));
@@ -120,14 +124,26 @@ impl App {
                     self.baud_text = self.s.cfg.baud.to_string();
                 }
             });
-            let label = if connected { t("断开连接") } else if waiting { t("取消重连") } else { t("连接") };
+            let label = if connected {
+                t("断开连接")
+            } else if waiting {
+                t("取消重连")
+            } else {
+                t("连接")
+            };
             let button = egui::Button::new(RichText::new(label).strong().color(if !blocked && !self.s.port.is_empty() { ON_ACCENT() } else { TEXT() }))
                 .fill(if !blocked && !self.s.port.is_empty() { ACCENT() } else { BG2() })
                 .min_size(vec2(86.0, 27.0));
             if ui.add_enabled(self.autobaud.is_none() && (!self.s.port.is_empty() || blocked), button).clicked() {
                 self.toggle_connect();
             }
-            let (state, color) = if connected { (t("已连接"), OK()) } else if waiting { (t("等待设备重新插入…"), WARN()) } else { (t("未连接"), TEXT3()) };
+            let (state, color) = if connected {
+                (t("已连接"), OK())
+            } else if waiting {
+                (t("等待设备重新插入…"), WARN())
+            } else {
+                (t("未连接"), TEXT3())
+            };
             ui.label(RichText::new(state).color(color).small());
             ui.menu_button(t("更多"), |ui| {
                 if preview::is_workbench() {

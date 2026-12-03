@@ -68,6 +68,20 @@ impl Default for SerialState {
     }
 }
 
+/// 快捷命令和逐行发送在入队时固定目标，等待期间不跟随当前标签或新连接。
+#[derive(Clone, PartialEq)]
+pub(super) struct CommandTarget {
+    slot: usize,
+    generation: u64,
+    mapped_port: Option<String>,
+}
+
+pub(super) struct QueuedSend {
+    pub(super) interval_ms: Option<u32>,
+    target: CommandTarget,
+    pub(super) bytes: Vec<u8>,
+}
+
 /// 一个会话自己的状态。字段名和 App 里的一一对应
 pub(super) struct Sess {
     transport: Transport,
@@ -117,7 +131,7 @@ pub(super) struct Sess {
     rate_acc: u64,
     rate_t: Instant,
     rate_hist: VecDeque<f32>,
-    seq: Option<(usize, VecDeque<Vec<u8>>, Instant)>,
+    seq: Option<(usize, VecDeque<QueuedSend>, Instant)>,
     last_rx_at: Option<Instant>,
     last_tx_at: Option<Instant>,
     tv: TermView,
@@ -385,11 +399,7 @@ impl App {
     }
 
     pub(super) fn serial_port_present(&self, name: &str) -> bool {
-        !self.ports_seen
-            || name.is_empty()
-            || self.ports.iter().any(|port| serial_name_eq(&port.name, name))
-            || self.local_vcom_owner(name).is_some()
-            || self.is_mapping_monitor(name)
+        !self.ports_seen || name.is_empty() || self.ports.iter().any(|port| serial_name_eq(&port.name, name)) || self.local_vcom_owner(name).is_some() || self.is_mapping_monitor(name)
     }
 
     pub(super) fn prune_missing_serial_ports(&mut self, remember_selection: bool) {
@@ -404,7 +414,10 @@ impl App {
             if remember_selection && (self.serial_replug.is_none() || self.slot_online(0)) {
                 self.serial_replug = Some(self.selected_serial);
             }
-            self.selected_serial = self.serial_tabs.iter().copied()
+            self.selected_serial = self
+                .serial_tabs
+                .iter()
+                .copied()
                 .find(|slot| !missing.contains(slot) && !self.serial_tab_docked(*slot))
                 .unwrap_or_else(|| self.new_serial_log_slot());
         }
@@ -826,21 +839,86 @@ impl App {
         }
     }
 
-    /// 发给某个后台连接（快捷命令指定了目标连接时）
-    pub(super) fn send_to_slot(&mut self, k: usize, data: Vec<u8>) {
-        let target = self.target_slot(k);
-        if target == self.session_slot {
-            return self.send_bytes(data);
+    pub(super) fn command_slot(&self, destination: Option<u8>) -> Option<usize> {
+        match destination.map(usize::from) {
+            None => Some(self.session_slot),
+            Some(k) if k == self.cur_slot() => Some(self.session_slot),
+            Some(k) if k < SLOTS => Some(self.target_slot(k)),
+            Some(_) => None,
         }
-        if !self.sessions.get(target).and_then(Option::as_ref).is_some_and(|s| s.conn.is_some()) {
-            self.toast(tf("「{}」没有连接", &[&crate::cmds::target_name(Some(k as u8))]), WARN());
+    }
+
+    fn command_connection(&self, slot: usize) -> Option<(CommandTarget, Transport)> {
+        let (transport, generation, connection, connected) = if slot == self.session_slot {
+            (self.s.transport, self.conn_gen, self.conn.as_ref(), self.connected.is_some())
+        } else {
+            let session = self.sessions.get(slot)?.as_ref()?;
+            (session.transport, session.conn_gen, session.conn.as_ref(), session.connected.is_some())
+        };
+        let target = CommandTarget { slot, generation, mapped_port: None };
+        if connection.is_some() && (connected || !matches!(transport, Transport::TcpClient | Transport::TcpServer)) {
+            return Some((target, transport));
+        }
+        #[cfg(windows)]
+        if transport == Transport::Serial && connection.is_none() {
+            let port = self.serial_port_for(slot);
+            if self.mappings.serial_online(port) {
+                return Some((
+                    CommandTarget {
+                        mapped_port: Some(port.to_owned()),
+                        ..target
+                    },
+                    transport,
+                ));
+            }
+        }
+        None
+    }
+
+    pub(super) fn command_online(&self, destination: Option<u8>) -> bool {
+        self.command_slot(destination).and_then(|slot| self.command_connection(slot)).is_some()
+    }
+
+    pub(super) fn prepare_quick(&self, cmd: &QuickCmd) -> Result<QueuedSend, String> {
+        let (target, transport) = self
+            .command_slot(cmd.target)
+            .and_then(|slot| self.command_connection(slot))
+            .ok_or_else(|| tf("「{}」没有连接", &[&crate::cmds::target_name(cmd.target)]))?;
+        let ending = if transport == Transport::Mqtt { LineEnding::None } else { self.s.line_ending };
+        Ok(QueuedSend {
+            interval_ms: cmd.interval_ms,
+            target,
+            bytes: cmd.bytes(self.s.encoding, ending)?,
+        })
+    }
+
+    pub(super) fn queue_input_lines(&mut self, lines: VecDeque<Vec<u8>>) {
+        let Some((target, _)) = self.command_connection(self.session_slot) else {
+            self.toast(t("未连接"), WARN());
             return;
+        };
+        let queue = lines
+            .into_iter()
+            .map(|bytes| QueuedSend {
+                target: target.clone(),
+                bytes,
+                interval_ms: None,
+            })
+            .collect();
+        self.seq = Some((usize::MAX, queue, Instant::now()));
+    }
+
+    pub(super) fn dispatch_queued(&mut self, packet: QueuedSend) -> bool {
+        let slot = packet.target.slot;
+        if !self.command_connection(slot).is_some_and(|(target, _)| target == packet.target) {
+            self.toast(t("目标连接已断开或更换"), WARN());
+            return false;
         }
-        let mut s = self.sessions[target].take().unwrap();
-        self.swap_session(&mut s);
-        self.send_bytes(data);
-        self.swap_session(&mut s);
-        self.sessions[target] = Some(s);
+        let origin = self.session_slot;
+        self.quiet_session(slot);
+        let queued = self.send_data(packet.bytes, true);
+        self.quiet_session(origin);
+        queued
     }
 
     /// 合并日志窗口：所有连接的日志按时间排在一起，每行标出来源
@@ -1281,6 +1359,122 @@ mod tests {
     }
 
     #[test]
+    fn grouped_command_override_controls_wire_encoding_and_post_send_delay() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        let (cmd, wire) = mpsc::channel();
+        app.conn = Some(Connection { cmd });
+        app.connected = Some("uart-a".into());
+        app.s.groups = vec![CmdGroup {
+            cmds: vec![
+                QuickCmd {
+                    payload: "中".into(),
+                    encoding: Some(Encoding::Gbk),
+                    ending: Some(LineEnding::CrLf),
+                    interval_ms: Some(1000),
+                    ..Default::default()
+                },
+                QuickCmd {
+                    payload: "00 FF".into(),
+                    hex: true,
+                    ..Default::default()
+                },
+            ],
+            interval_ms: 0,
+            ..Default::default()
+        }];
+        app.send_group(0);
+        let before = Instant::now();
+        app.tick_conn();
+        assert!(matches!(wire.try_recv(), Ok(Cmd::Send(bytes)) if bytes == [0xd6, 0xd0, 13, 10]));
+        let (_, remaining, due) = app.seq.as_mut().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert!(*due >= before + Duration::from_millis(1000));
+        *due = Instant::now();
+        app.tick_conn();
+        assert!(matches!(wire.try_recv(), Ok(Cmd::Send(bytes)) if bytes == [0, 255]));
+        assert!(app.seq.is_none());
+    }
+
+    #[test]
+    fn quick_commands_pin_the_connection_and_use_its_line_ending() {
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            line_ending: LineEnding::CrLf,
+            ..Default::default()
+        };
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        let (serial_cmd, serial) = mpsc::channel();
+        app.conn = Some(Connection { cmd: serial_cmd });
+        app.connected = Some("uart-a".into());
+        app.use_slot(3);
+        let (mqtt_cmd, mqtt) = mpsc::channel();
+        app.conn = Some(Connection { cmd: mqtt_cmd });
+        app.connected = Some("broker".into());
+        let command = |payload: &str, target| QuickCmd {
+            payload: payload.into(),
+            target,
+            ..Default::default()
+        };
+        app.send_quick(&command("AT", Some(0)));
+        assert!(matches!(serial.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"AT\r\n"));
+        assert!(mqtt.try_recv().is_err());
+        app.use_slot(0);
+        let mut explicit = command("X", Some(3));
+        explicit.ending = Some(LineEnding::Lf);
+        app.s.groups = vec![CmdGroup {
+            cmds: vec![command("A", None), command("B", Some(3)), explicit],
+            interval_ms: 0,
+            ..Default::default()
+        }];
+        app.send_group(0);
+        for _ in 0..3 {
+            app.tick_conn();
+        }
+        assert!(matches!(serial.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"A\r\n"));
+        assert!(matches!(mqtt.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"B"));
+        assert!(matches!(mqtt.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"X\n"));
+        assert!(serial.try_recv().is_err() && mqtt.try_recv().is_err());
+
+        // 组队列建立后，同一个 MQTT 槽位换了连接。停止剩余组命令。
+        app.send_group(0);
+        app.tick_conn();
+        assert!(matches!(serial.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"A\r\n"));
+        app.with_session(3, |app| app.conn_gen += 1);
+        app.tick_conn();
+        assert!(app.seq.is_none() && serial.try_recv().is_err() && mqtt.try_recv().is_err());
+
+        app.with_session(3, |app| app.disconnect());
+        assert!(matches!(mqtt.try_recv(), Ok(Cmd::Close)));
+        app.send_quick(&command("offline", Some(3)));
+        app.send_quick(&command("invalid", Some(253)));
+        app.send_group(0);
+        app.tick_conn();
+        assert!(app.seq.is_none() && serial.try_recv().is_err() && mqtt.try_recv().is_err());
+
+        // 后台命令组的“串口”目标在点击时解析，不因随后切换串口标签而改板。
+        app.s.port = "uart-a".into();
+        app.serial_opened = true;
+        app.use_slot(3);
+        app.s.groups[0].cmds = vec![command("original", Some(0))];
+        app.send_group(0);
+        app.choose_serial_port("uart-b", false);
+        let (second_cmd, second_uart) = mpsc::channel();
+        app.conn = Some(Connection { cmd: second_cmd });
+        app.connected = Some("uart-b".into());
+        app.with_session(3, |app| app.tick_conn());
+        assert!(matches!(serial.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"original\r\n"));
+        assert!(second_uart.try_recv().is_err());
+    }
+
+    #[test]
     fn serial_tabs_isolate_background_input_output_and_close() {
         let settings = Settings {
             telemetry: false,
@@ -1297,6 +1491,7 @@ mod tests {
         app.serial_opened = true;
         app.connected = Some(app.s.port.clone());
         let a_input = app.evt_tx.clone();
+        let a_gen = app.conn_gen;
         let a = app.session_slot;
         assert_eq!(app.serial_log_slots(), [a]);
 
@@ -1310,8 +1505,8 @@ mod tests {
         app.serial_opened = true;
         app.connected = Some(app.s.port.clone());
         assert_eq!(app.serial_log_slots(), [a, b]);
-        app.evt_tx.send(Evt::Data(b"from B\n".to_vec())).unwrap();
-        a_input.send(Evt::Data(b"from A\n".to_vec())).unwrap();
+        app.evt_tx.send(Evt::Data(app.conn_gen, b"from B\n".to_vec())).unwrap();
+        a_input.send(Evt::Data(a_gen, b"from A\n".to_vec())).unwrap();
         app.tick_background();
         app.handle_events();
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.0.1 (unreleased)
+
+- Restore branch listing on older Git versions and show loading and error states in the branch browser.
+- Switch to a branch from its tip in commit history. Choose between branches that share a tip, or explicitly check out a commit with detached HEAD.
+
+## 2.0.0
+
+- Customize syntax colors separately for light and dark themes, including keywords, strings, comments, indentation guides and matching brackets.
+- Browse Git history with separate lines for commit summaries and author details. Open commit details in a dedicated view on narrow windows.
+- Restore the 1.9.32 light and dark themes and workspace layout.
+- Inspect passive FTP port limits while configuring a share, see the connected host in the SFTP browser and copy the running TFTP server address.
+- Preview the outgoing bytes, line endings and destination before sending a command.
+- Switch Git branches from compact views. Protect unsaved editor buffers and ignored working files, and identify branches already checked out in another worktree.
+- Preview LLCOM quick-send lists before importing commands into a group. Preserve command order and report duplicates, skipped entries and script references.
+- Receive XMODEM checksum/CRC transfers and YMODEM batches on a connected serial port. XMODEM preserves final-block padding, while YMODEM uses the file size supplied by the sender.
+- Upload and download SFTP directory trees, including empty directories. Preview missing files before copying into an existing tree.
+- Import SSCOM command INI files and map columns from XCOM CSV exports into quick-command groups. Review duplicates and skipped commands before applying the import.
+- Look up Cortex-M PC and LR values from a fault log in a local firmware ELF and open the matching source line when debug information and a symbolizer are available.
+- Process batches of short serial frames without shifting the remaining buffer after every frame.
+
 ## 1.9.34
 
 - Restore the selected serial port's log when the device is plugged back in and the current port is idle.

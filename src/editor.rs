@@ -421,8 +421,10 @@ impl Completion {
         let quoted = (lang == Lang::Json).then(|| json::quoted_range(buf.line(line), caret - ls)).flatten();
         let in_string = quoted.is_some();
         if let Some(r) = &quoted {
-            let before = &buf.text[ls..ls+r.start-1];
-            if before.trim_end().ends_with([':', '[']) { return None; }
+            let before = &buf.text[ls..ls + r.start - 1];
+            if before.trim_end().ends_with([':', '[']) {
+                return None;
+            }
         }
         let (start, end) = match quoted {
             Some(r) => (ls + r.start, ls + r.end),
@@ -452,7 +454,9 @@ impl Completion {
         if lang != Lang::Json || in_string {
             for source in live.iter().map(AsRef::as_ref).chain(std::iter::once(indexed)) {
                 let i = source.partition_point(|w| w.as_str() < prefix);
-                if source[i..].iter().take_while(|w| w.starts_with(prefix)).any(|w| add(w)) { break; }
+                if source[i..].iter().take_while(|w| w.starts_with(prefix)).any(|w| add(w)) {
+                    break;
+                }
             }
         }
         words.truncate(7);
@@ -2407,7 +2411,7 @@ impl Editor {
         }
 
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 0.0, BG0());
+        p.rect_filled(rect, 0.0, pal::CANVAS());
         crate::bgimg::paint(&p, rect, crate::bgimg::Slot::Editor);
         let tp = ui.painter_at(text_rect);
         let ph = self.primary_sel();
@@ -2902,7 +2906,7 @@ impl Editor {
 
         // ---- 行号、折叠箭头、书签、Git 标记
         let gp = ui.painter_at(Rect::from_min_max(pos2(gutter.left(), gutter.top() + sticky_h), gutter.max));
-        gp.rect_filled(gutter, 0.0, BG0());
+        gp.rect_filled(gutter, 0.0, pal::CANVAS());
         let hover_gutter = pointer.is_some_and(|p| gutter.contains(p)) || ui.rect_contains_pointer(gutter);
         let sel_lines: Vec<(usize, usize)> = self.sels.iter().map(|s| (buf.line_of(s.min()), buf.line_of(s.max()))).collect();
         for di in first..last {
@@ -3082,7 +3086,7 @@ impl Editor {
         if v.minimap {
             let mm = Rect::from_min_max(pos2(rect.right() - mini_w, rect.top()), rect.max);
             let mp = ui.painter_at(mm);
-            mp.rect_filled(mm, 0.0, BG0());
+            mp.rect_filled(mm, 0.0, pal::CANVAS());
             mp.vline(mm.left(), mm.y_range(), st(1.0, LINE()));
             let n = disp.len().max(1);
             let scale = (mm.height() / n as f32).min(2.5);
@@ -3099,13 +3103,7 @@ impl Editor {
                         .tokens
                         .get(self.cache.tokens.partition_point(|x| x.1 <= buf.start(l) + (line.len() - t.len())))
                         .map_or(Tok::Text, |x| x.2);
-                    let c = match tok {
-                        Tok::Comment => pal::COMMENT(),
-                        Tok::Pre => pal::PRE(),
-                        Tok::Kw | Tok::Ty => pal::KW(),
-                        _ => TEXT3(),
-                    }
-                    .gamma_multiply(0.6);
+                    let c = highlight::minimap_color(tok).gamma_multiply(0.6);
                     let x0 = mm.left() + 6.0 + (ind as f32 * 0.8).min(28.0);
                     let x1 = (x0 + t.chars().count() as f32 * 0.8).min(mm.right() - 4.0);
                     let y = mm.top() + 4.0 + di as f32 * scale;
@@ -3363,9 +3361,9 @@ mod tests {
         let menu = Completion::new(&b, start + "serial.po".len(), Lang::Json, &words, &[]).unwrap();
         assert_eq!(menu.words, ["serial.port-name"]);
         e.replace_at(&mut b, menu.range, menu.words[0].clone(), None, 0.0);
-        assert_eq!(b.text,r#"{"serial.port-name":true,"serial.port-name":false}"#);
+        assert_eq!(b.text, r#"{"serial.port-name":true,"serial.port-name":false}"#);
         let (_, partial) = ed(r#"{"enabled": fa}"#);
-        let c = Completion::new(&partial, partial.text.len()-1, Lang::Json, &words, &[]).unwrap();
+        let c = Completion::new(&partial, partial.text.len() - 1, Lang::Json, &words, &[]).unwrap();
         assert_eq!(c.words, ["false"]);
     }
 

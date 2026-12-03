@@ -816,7 +816,7 @@ pub(crate) fn opts_chips(ui: &mut Ui, o: &mut Opts) -> bool {
 
 /// 右侧的概览条：每处差异的位置，点一下跳过去
 pub(crate) fn overview(ui: &mut Ui, rect: Rect, n: usize, marks: &[(usize, Color32)], view: Option<(usize, usize)>) -> Option<usize> {
-    let p = ui.painter();
+    let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, BG1());
     let n = n.max(1) as f32;
     for &(i, c) in marks {

@@ -23,10 +23,7 @@ fn detect(workspace: PathBuf, root: PathBuf, options: Options, selected: Option<
     let cube_project = eclipse.contains("com.st.stm32cube.ide.mcu.").then(|| eclipse_project_name(&eclipse)).flatten();
     let sketch = root.file_name().map(|n| root.join(n).with_extension("ino"));
     let sketch = sketch.filter(|path| path.is_file());
-    let wch_make_dir = ["obj", "Debug", "Release"]
-        .into_iter()
-        .find(|dir| wch::has_makefile(&root.join(dir)))
-        .map(PathBuf::from);
+    let wch_make_dir = ["obj", "Debug", "Release"].into_iter().find(|dir| wch::has_makefile(&root.join(dir))).map(PathBuf::from);
     let mut profile = match options.profile {
         _ if selected.is_some() => Profile::Wch,
         Profile::Auto if root.join("platformio.ini").is_file() => Profile::PlatformIo,
@@ -43,9 +40,17 @@ fn detect(workspace: PathBuf, root: PathBuf, options: Options, selected: Option<
     };
     let projects = if let Some(projects) = selected {
         projects
-    } else if matches!(profile, Profile::System | Profile::Wch) && matches!(options.profile, Profile::Auto | Profile::Wch)
-        && !make && !cmake && wch_make_dir.is_none() && !root.join(".cproject").is_file()
-        && !fs::read_dir(&root).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wvproj")))
+    } else if matches!(profile, Profile::System | Profile::Wch)
+        && matches!(options.profile, Profile::Auto | Profile::Wch)
+        && !make
+        && !cmake
+        && wch_make_dir.is_none()
+        && !root.join(".cproject").is_file()
+        && !fs::read_dir(&root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wvproj")))
     {
         let (projects, selected) = nested::projects(&workspace, &options.wch_subproject);
         if let Some(relative) = selected {
@@ -340,7 +345,15 @@ fn wch_paths(host: &Host, sdk: Option<&Path>, paths: &mut Vec<PathBuf>) -> (Opti
         parents.push(system_drive);
     } else {
         parents.push(PathBuf::from("/opt"));
-        roots.extend(["/usr/share/MRS2/MRS-linux-x64", "/usr/share/MRS3/MRS-linux-x64", "/usr/share/MounRiverStudio", "/Applications/MounRiver Studio.app"].map(PathBuf::from));
+        roots.extend(
+            [
+                "/usr/share/MRS2/MRS-linux-x64",
+                "/usr/share/MRS3/MRS-linux-x64",
+                "/usr/share/MounRiverStudio",
+                "/Applications/MounRiver Studio.app",
+            ]
+            .map(PathBuf::from),
+        );
     }
     #[cfg(windows)]
     for drive in installed::fixed_drives() {
@@ -383,8 +396,20 @@ fn wch_paths(host: &Host, sdk: Option<&Path>, paths: &mut Vec<PathBuf>) -> (Opti
 
 const WCH_IDES: &[&str] = &["MounRiver Studio_Communityc", "MounRiver Studio_Community", "MounRiver Studioc", "MounRiver Studio", "MounRiverStudio"];
 const WCH_TOOLS: &[&str] = &[
-    "make", "gmake", "mingw32-make", "riscv-none-embed-gcc", "riscv-none-elf-gcc", "riscv-wch-elf-gcc",
-    "riscv32-wch-elf-gcc", "arm-none-eabi-gcc", "openocd", "wlink", "wchisp", "WCHISPTool_CMD", "WCHISPTool_CMD_x64", "WCHISPTool_CMD_x86",
+    "make",
+    "gmake",
+    "mingw32-make",
+    "riscv-none-embed-gcc",
+    "riscv-none-elf-gcc",
+    "riscv-wch-elf-gcc",
+    "riscv32-wch-elf-gcc",
+    "arm-none-eabi-gcc",
+    "openocd",
+    "wlink",
+    "wchisp",
+    "WCHISPTool_CMD",
+    "WCHISPTool_CMD_x64",
+    "WCHISPTool_CMD_x86",
 ];
 
 fn tool_name(file: &std::ffi::OsStr, names: &[&str]) -> bool {

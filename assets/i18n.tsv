@@ -3827,3 +3827,4 @@ ELF 缺少 DWARF 行号表，仅显示可用函数符号。	ELF has no DWARF lin
 代码配色	Code colors	程式碼配色	コードの配色	코드 색상	Codefarben	Couleurs du code	Colores del código	Цвета кода	Cores do código
 自定义当前主题的语法高亮颜色	Customize syntax highlighting for the current theme	自訂目前佈景主題的語法醒目提示色彩	現在のテーマの構文強調色を変更します	현재 테마의 구문 강조 색상을 설정합니다	Syntaxfarben des aktuellen Designs anpassen	Personnaliser la coloration syntaxique du thème actif	Personalizar los colores de sintaxis del tema actual	Настройка подсветки синтаксиса текущей темы	Personalizar as cores da sintaxe do tema atual
 编辑器背景	Editor background	編輯器背景	エディターの背景	편집기 배경	Editorhintergrund	Arrière-plan de l’éditeur	Fondo del editor	Фон редактора	Fundo do editor
+调试连接 · {}	Debug link · {}	偵錯連線 · {}	デバッグ接続 · {}	디버그 연결 · {}	Debug-Verbindung · {}	Connexion de débogage · {}	Conexión de depuración · {}	Отладочное соединение · {}	Conexão de depuração · {}

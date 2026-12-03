@@ -3623,6 +3623,8 @@ impl App {
             let connected = self.connected.is_some() && self.autobaud.is_none();
             let state_label = if connected && !narrow { t("已连接") } else { &text };
             let shown_state = if narrow { truncate(state_label, 20) } else { state_label.to_owned() };
+            // This indicator always describes the debug transport, even on pages with their own connection.
+            let shown_state = if self.page == Page::Debug { shown_state } else { tf("调试连接 · {}", &[&shown_state]) };
             let indicator = egui::Frame::new()
                 .fill(BG2())
                 .stroke(st(1.0, LINE()))

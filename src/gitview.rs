@@ -21,7 +21,7 @@ mod ops;
 mod svn;
 mod watch;
 
-const ROW_H: f32 = 46.0;
+const ROW_H: f32 = 28.0;
 const LANE_W: f32 = 14.0;
 const MAX_LANES: usize = 14;
 const PAGE: usize = 1500;
@@ -825,7 +825,7 @@ impl GitView {
             let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             ui.add_sized(
                 vec2((ui.available_width() - 143.0).max(36.0), 24.0),
-                egui::Label::new(RichText::new(name).font(FontId::new(14.0, bold())).color(TEXT())).truncate(),
+                egui::Label::new(RichText::new(name.to_uppercase()).font(FontId::new(11.5, bold())).color(TEXT2())).truncate(),
             )
             .on_hover_text(root.to_string_lossy());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -854,14 +854,14 @@ impl GitView {
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             let w = ui.available_width() - 10.0;
-            let (rect, response) = ui.allocate_exact_size(vec2(w, 58.0), Sense::hover());
+            let (rect, response) = ui.allocate_exact_size(vec2(w, 52.0), Sense::hover());
             let painter = ui.painter().with_clip_rect(rect);
             let p = &painter;
             p.rect(rect, R_CARD, BG2(), st(1.0, LINE()), egui::StrokeKind::Inside);
-            p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(2.0, 38.0)), 1.0, ACCENT());
-            draw_icon(p, Rect::from_center_size(pos2(rect.left() + 20.0, rect.top() + 20.0), vec2(14.0, 14.0)), Icon::Branch, ACCENT());
+            p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(2.0, 32.0)), 1.0, VIOLET());
+            draw_icon(p, Rect::from_center_size(pos2(rect.left() + 20.0, rect.top() + 18.0), vec2(14.0, 14.0)), Icon::Branch, VIOLET());
             p.text(
-                pos2(rect.left() + 34.0, rect.top() + 20.0),
+                pos2(rect.left() + 34.0, rect.top() + 18.0),
                 Align2::LEFT_CENTER,
                 if head.is_empty() { "HEAD" } else { &head },
                 FontId::new(13.5, mono_bold()),
@@ -884,10 +884,19 @@ impl GitView {
             if n > 0 {
                 note = format!("{note}  ·  {}", tf("{} 处更改", &[&n]));
             }
-            p.text(pos2(rect.left() + 34.0, rect.top() + 42.0), Align2::LEFT_CENTER, &note, FontId::proportional(11.5), TEXT2());
+            p.text(pos2(rect.left() + 34.0, rect.top() + 37.0), Align2::LEFT_CENTER, &note, FontId::proportional(11.5), TEXT3());
             response.on_hover_text(format!("{head}\n{note}"));
         });
         ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.add_sized(
+                vec2(ui.available_width() - 10.0, 24.0),
+                egui::TextEdit::singleline(&mut self.branch_filter).hint_text(t("筛选分支…")).margin(vec2(6.0, 3.0)),
+            );
+        });
+        ui.add_space(6.0);
+
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             // 工作区更改 / 全部提交
@@ -915,12 +924,6 @@ impl GitView {
                 self.show_history();
             }
             self.side_extra(ui);
-            ui.add_space(12.0);
-            egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
-                search_box(ui, &mut self.branch_filter, &t("筛选分支…"), ui.available_width());
-            });
-            ui.add_space(6.0);
-
             let f = self.branch_filter.to_lowercase();
             let mut act: Option<(Branch, bool)> = None;
             for (kind, title) in [(RefKind::Local, t("本地分支")), (RefKind::Remote, t("远程分支")), (RefKind::Tag, t("标签"))] {
@@ -1043,9 +1046,12 @@ impl GitView {
             ui.set_min_width(ui.available_width());
             let stacked = ui.available_width() < 540.0;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t("提交历史")).font(FontId::new(16.0, bold())).color(TEXT()));
+                ui.label(RichText::new(t("提交历史")).font(FontId::new(14.0, bold())).color(TEXT()));
+                if self.scope.is_none() && ui.available_width() >= 430.0 {
+                    ui.label(RichText::new(t("全部分支")).size(12.0).color(TEXT3()));
+                }
                 let n = self.commits.len();
-                ui.label(RichText::new(tf("{} 个提交", &[&n])).size(11.5).color(TEXT3()));
+                ui.label(RichText::new(if self.loading_log && n == 0 { t("加载中…") } else { tf("{} 个提交", &[&n]) }).size(11.5).color(TEXT3()));
                 if !stacked {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if search_box(ui, &mut self.query, &t("搜索提交说明…"), 230.0) {
@@ -1148,38 +1154,39 @@ impl GitView {
                 let graph_width = gw.min(w * 0.28);
                 let graph_rect = Rect::from_min_size(rect.min, vec2(graph_width, ROW_H));
                 draw_graph_row(&p.with_clip_rect(graph_rect), rect, g, c.parents.len() > 1, c.hash.starts_with(&head_hash) && !head_hash.is_empty());
-                let left = graph_rect.right() + 5.0;
-                let right = rect.right() - 12.0;
-                let top = rect.top() + 13.0;
-                let bottom = rect.bottom() - 12.0;
-                let time = relative(now, c.time);
-                let time_rect = p.text(pos2(right, bottom), Align2::RIGHT_CENTER, time, FontId::proportional(11.5), TEXT3());
-                let hash_rect = p.text(
-                    pos2(right, top),
-                    Align2::RIGHT_CENTER,
-                    &c.hash[..7.min(c.hash.len())],
-                    FontId::new(11.5, FontFamily::Monospace),
-                    TEXT3(),
-                );
-                let subject_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(hash_rect.left() - 10.0, rect.bottom()));
-                p.with_clip_rect(subject_rect).text(
-                    pos2(left, top),
-                    Align2::LEFT_CENTER,
-                    &c.subject,
-                    FontId::new(13.5, if selected { bold() } else { FontFamily::Proportional }),
-                    if selected { TEXT() } else { LOG_TEXT() },
-                );
-                let meta_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(time_rect.left() - 10.0, rect.bottom()));
-                let mp = p.with_clip_rect(meta_rect);
-                let mut x = left;
+                let mut right = rect.right() - 12.0;
+                let y = rect.center().y;
+                if w >= 320.0 {
+                    p.text(pos2(right, y), Align2::RIGHT_CENTER, &c.hash[..7.min(c.hash.len())], FontId::new(11.5, FontFamily::Monospace), TEXT3());
+                    right -= 72.0;
+                }
+                if w >= 440.0 {
+                    p.text(pos2(right, y), Align2::RIGHT_CENTER, relative(now, c.time), FontId::proportional(11.5), TEXT3());
+                    right -= 92.0;
+                }
+                if w >= 580.0 {
+                    let author = Rect::from_min_max(pos2(right - 110.0, rect.top()), pos2(right, rect.bottom()));
+                    let ap = p.with_clip_rect(author);
+                    avatar(&ap, pos2(author.left() + 9.0, y), &c.author, 8.0);
+                    ap.text(pos2(author.left() + 22.0, y), Align2::LEFT_CENTER, &c.author, FontId::proportional(12.0), TEXT2());
+                    right = author.left() - 12.0;
+                }
+                let mut x = graph_rect.right();
+                let sp = p.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom())));
                 for reference in &c.refs {
-                    if x + ref_width(ui, reference) > meta_rect.right() - 44.0 {
+                    if x + ref_width(ui, reference) > right - 64.0 {
                         break;
                     }
-                    x += ref_pill(&mp, pos2(x, bottom), reference) + 5.0;
+                    x += ref_pill(&sp, pos2(x, y), reference) + 5.0;
                 }
-                mp.text(pos2(x, bottom), Align2::LEFT_CENTER, &c.author, FontId::proportional(11.5), TEXT2());
-                p.hline(left..=right, rect.bottom() - 0.5, st(1.0, LINE().gamma_multiply(0.5)));
+                let col = if selected {
+                    TEXT()
+                } else if c.parents.len() > 1 {
+                    TEXT2()
+                } else {
+                    LOG_TEXT()
+                };
+                sp.text(pos2(x + 2.0, y), Align2::LEFT_CENTER, &c.subject, FontId::proportional(13.0), col);
                 let resp = resp.on_hover_text(format!("{}\n{} · {}\n{}", c.subject, c.author, absolute(c.time), c.refs.join(", ")));
 
                 if resp.clicked() {
@@ -1258,7 +1265,7 @@ impl GitView {
                     bottom: 10,
                 })
                 .show(ui, |ui| {
-                    ui.label(RichText::new(&c.subject).font(FontId::new(18.0, bold())).color(TEXT()));
+                    ui.label(RichText::new(&c.subject).font(FontId::new(15.0, bold())).color(TEXT()));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
@@ -1620,8 +1627,9 @@ impl GitView {
         let Some(d) = self.diff.as_ref() else { return };
         let mut back = false;
         let mut to_code: Option<usize> = None;
-        egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        let bar = egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            let wide = ui.available_width() >= 620.0;
             ui.horizontal(|ui| {
                 if icon_button(ui, Icon::Back, &t("返回提交列表  Esc"), false).clicked() {
                     back = true;
@@ -1631,19 +1639,29 @@ impl GitView {
                     if icon_button(ui, Icon::Code, &t("在代码查看中打开"), false).clicked() {
                         to_code = Some(d.lines.iter().find_map(|l| (l.kind != DiffKind::Ctx).then_some(l.new).flatten()).unwrap_or(1) as usize);
                     }
+                    if wide {
+                        ui.add_sized(
+                            vec2((ui.available_width() * 0.25).min(240.0), 24.0),
+                            egui::Label::new(RichText::new(&d.title).size(11.5).color(TEXT3())).truncate(),
+                        )
+                        .on_hover_text(&d.title);
+                    }
                     ui.label(RichText::new(format!("−{}", d.dels)).monospace().color(ERR()));
                     ui.label(RichText::new(format!("+{}", d.adds)).monospace().color(OK()));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                         file_badge(ui.painter(), r.center(), &d.path);
-                        ui.add(egui::Label::new(RichText::new(name).font(FontId::new(15.0, bold())).color(TEXT())).truncate())
+                        ui.add(egui::Label::new(RichText::new(name).font(FontId::new(13.0, bold())).color(TEXT())).truncate())
                             .on_hover_text(&d.path);
                     });
                 });
             });
-            ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", d.path, d.title)).size(11.5).color(TEXT2())).truncate())
-                .on_hover_text(&d.title);
+            if !wide {
+                ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", d.path, d.title)).size(11.5).color(TEXT2())).truncate())
+                    .on_hover_text(&d.title);
+            }
         });
+        ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.bottom() - 0.5, st(1.0, LINE()));
         if d.loading && d.lines.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| ui.spinner());
@@ -1991,15 +2009,14 @@ fn nav_row(ui: &mut Ui, icon: Icon, label: &str, badge: Option<String>, active: 
 }
 
 fn section_header(ui: &mut Ui, title: &str, n: usize, open: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     let p = ui.painter();
-    p.rect_filled(r, 0.0, BG2());
     chevron(p, pos2(r.left() + 14.0, r.center().y), open, TEXT3());
     p.text(
         pos2(r.left() + 26.0, r.center().y),
         Align2::LEFT_CENTER,
-        title,
-        FontId::new(12.0, bold()),
+        title.to_uppercase(),
+        FontId::new(11.0, bold()),
         if resp.hovered() { TEXT() } else { TEXT2() },
     );
     p.text(
@@ -2102,18 +2119,26 @@ fn file_row(ui: &mut Ui, status: char, path: &str, adds: Option<u32>, dels: Opti
         'R' | 'P' | '!' => status,
         _ => 'M',
     };
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), if dir.is_empty() { 29.0 } else { 39.0 }), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let p = ui.painter();
-    if active || r.hovered() {
-        p.rect_filled(rect, R_WIDGET, if active { ACCENT().gamma_multiply(0.12) } else { tint(7) });
+    if active {
+        p.rect_filled(rect, 0.0, ACCENT().gamma_multiply(0.12));
+        p.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, ACCENT());
+    } else if r.hovered() {
+        p.rect_filled(rect, 0.0, tint(7));
     }
-    file_badge(p, pos2(rect.left() + 18.0, rect.center().y), name);
-    let text_rect = Rect::from_min_max(rect.min + vec2(34.0, 0.0), rect.max - vec2(if adds.is_some() { 66.0 } else { 32.0 }, 0.0));
-    let tp = p.with_clip_rect(text_rect);
-    let name_y = if dir.is_empty() { rect.center().y } else { rect.top() + 12.0 };
-    tp.text(pos2(text_rect.left(), name_y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT());
+    let labels = Rect::from_min_max(rect.min, rect.max - vec2(if adds.is_some() { 66.0 } else { 32.0 }, 0.0));
+    let tp = p.with_clip_rect(labels);
+    file_badge(&tp, pos2(rect.left() + 32.0, rect.center().y), name);
+    let name_rect = tp.text(
+        pos2(rect.left() + 45.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(12.5),
+        if active { TEXT() } else { TEXT2() },
+    );
     if !dir.is_empty() {
-        tp.text(pos2(text_rect.left(), rect.bottom() - 10.0), Align2::LEFT_CENTER, dir, FontId::proportional(11.0), TEXT3());
+        tp.text(pos2(name_rect.right() + 7.0, rect.center().y), Align2::LEFT_CENTER, dir, FontId::proportional(11.0), TEXT3());
     }
     let col = match mark {
         'A' => OK(),

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, epaint, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Shape, TextStyle};
 
+use crate::app::{hgrad_line, hud_corners};
 use crate::i18n::t;
 use crate::term::{self, Term};
 use crate::theme::*;
@@ -410,8 +411,15 @@ impl TermView {
         }
 
         let painter = ui.painter_at(card_rect);
-        painter.rect(card_rect, R_CARD, BG0(), st(1.0, if focused { ACCENT() } else { LINE() }), egui::StrokeKind::Inside);
+        painter.rect(
+            card_rect,
+            R_CARD,
+            BG0(),
+            st(1.0, if focused { ACCENT().gamma_multiply(0.35) } else { LINE() }),
+            egui::StrokeKind::Inside,
+        );
         crate::bgimg::paint(&painter, card_rect.shrink(1.0), self.bg);
+        hgrad_line(&painter, card_rect.top() + 0.5, card_rect.x_range(), ACCENT().gamma_multiply(if focused { 0.8 } else { 0.4 }));
 
         // 按可用空间算出行列数
         if resp.hovered() {
@@ -771,6 +779,7 @@ impl TermView {
             }
         }
         self.find_bar(ui, card_rect);
+        hud_corners(&painter, card_rect.shrink(5.0), ACCENT().gamma_multiply(0.35));
         o.focused = focused;
         o
     }

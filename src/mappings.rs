@@ -775,12 +775,13 @@ impl Panel {
                 }
                 self.mapping_fields(ui, &mut editor.map, ports, host);
                 if host && editor.map.service == Service::Ftp {
-                    ui.separator();
-                    ui.label(RichText::new(t("FTP 服务的被动端口范围")).strong().color(TEXT()));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(egui::DragValue::new(&mut editor.map.passive.0).range(1024..=65535));
-                        ui.label("–");
-                        ui.add(egui::DragValue::new(&mut editor.map.passive.1).range(1024..=65535));
+                    egui::CollapsingHeader::new(t("映射选项")).default_open(true).show(ui, |ui| {
+                        ui.small(t("FTP 服务的被动端口范围"));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::DragValue::new(&mut editor.map.passive.0).range(1024..=65535));
+                            ui.label("–");
+                            ui.add(egui::DragValue::new(&mut editor.map.passive.1).range(1024..=65535));
+                        });
                     });
                 }
                 let validation = editor.map.validate();

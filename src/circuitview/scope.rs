@@ -91,19 +91,19 @@ fn level_at(tr: &Trace, ov: Option<&Overlay>, t: f64) -> bool {
 }
 
 // The instrument display stays dark so probe colors remain consistent with the physical probes.
-const DISPLAY_BG: Color32 = Color32::from_rgb(15, 23, 32);
-const DISPLAY_GRID: Color32 = Color32::from_rgb(46, 60, 75);
+const DISPLAY_BG: Color32 = Color32::from_rgb(0x0c, 0x10, 0x14);
 const DISPLAY_LABEL: Color32 = Color32::from_rgb(190, 207, 220);
 
 fn grid(p: &egui::Painter, rect: Rect) {
     p.rect_filled(rect, 4.0, DISPLAY_BG);
+    let grid = Color32::from_white_alpha(18);
     for k in 0..=10 {
         let x = rect.left() + rect.width() * k as f32 / 10.0;
-        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, DISPLAY_GRID));
+        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, grid));
     }
     for k in 0..=6 {
         let y = rect.top() + rect.height() * k as f32 / 6.0;
-        p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, DISPLAY_GRID));
+        p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, grid));
     }
 }
 
@@ -297,7 +297,7 @@ pub fn logic_ui(ui: &mut egui::Ui, st: &mut ScopeUi, c: &Circuit, s: &Sim) -> Op
     let plot = Rect::from_min_max(pos2(rect.left() + label_w, rect.top() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - 4.0));
     for k in 0..=10 {
         let x = plot.left() + plot.width() * k as f32 / 10.0;
-        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, DISPLAY_GRID));
+        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, Color32::from_white_alpha(14)));
     }
     let col = Color32::from_rgb(0x4d, 0xe0, 0x8a);
     let w = plot.width().max(1.0) as usize;

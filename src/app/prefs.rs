@@ -368,7 +368,7 @@ impl App {
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let inset = if ui.available_width() < 560.0 { 12.0 } else { 40.0 };
-                let w = (ui.available_width() - inset * 2.0 - ui.spacing().item_spacing.x).clamp(1.0, 760.0);
+                let w = (ui.available_width() - inset * 2.0).clamp(1.0, 760.0);
                 ui.horizontal(|ui| {
                     ui.add_space(inset);
                     ui.vertical(|ui| {

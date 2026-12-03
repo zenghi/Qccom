@@ -3103,7 +3103,7 @@ impl Editor {
                         .tokens
                         .get(self.cache.tokens.partition_point(|x| x.1 <= buf.start(l) + (line.len() - t.len())))
                         .map_or(Tok::Text, |x| x.2);
-                    let c = highlight::color(tok).gamma_multiply(0.6);
+                    let c = highlight::minimap_color(tok).gamma_multiply(0.6);
                     let x0 = mm.left() + 6.0 + (ind as f32 * 0.8).min(28.0);
                     let x1 = (x0 + t.chars().count() as f32 * 0.8).min(mm.right() - 4.0);
                     let y = mm.top() + 4.0 + di as f32 * scale;

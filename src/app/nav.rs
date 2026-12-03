@@ -458,7 +458,7 @@ impl App {
                             let on = i == sel;
                             let p = ui.painter();
                             if on {
-                                p.rect_filled(r, R_WIDGET, selection_fill());
+                                p.rect_filled(r, CornerRadius::same(6), ACCENT().gamma_multiply(0.16));
                             } else if resp.hovered() {
                                 p.rect_filled(r, CornerRadius::same(6), BG3());
                             }

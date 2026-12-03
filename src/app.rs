@@ -2382,12 +2382,7 @@ impl App {
                 } else {
                     t("等设备连上来；多个客户端时发送内容会广播给所有人")
                 };
-                ui.horizontal_top(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                    let direction = if self.s.transport == Transport::TcpClient { Icon::Forward } else { Icon::Download };
-                    draw_icon(ui.painter(), r.shrink(1.0), direction, ACCENT());
-                    ui.label(RichText::new(hint).small().color(TEXT2()));
-                });
+                ui.label(RichText::new(hint).small().color(TEXT3()));
             }
             Transport::Udp => {
                 ui.add_enabled_ui(!busy, |ui| {
@@ -2425,7 +2420,6 @@ impl App {
                             });
                         });
                         form_row(ui, t("端口"), |ui| num_field(ui, "mq_port", &mut m.port));
-                        ui.separator();
                         form_row(ui, t("客户端 ID"), |ui| text_field(ui, &mut m.client_id, t("留空自动生成")));
                         form_row(ui, t("用户名"), |ui| text_field(ui, &mut m.user, t("可选")));
                         form_row(ui, t("密码"), |ui| {
@@ -2439,7 +2433,6 @@ impl App {
                             num_field(ui, "mq_keep", &mut k);
                             m.keepalive = k.clamp(5, 3600);
                         });
-                        ui.separator();
                         let was = m.tls;
                         switch_row(ui, &mut m.tls, t("TLS 加密（mqtts）"), t("用 TLS 加密连接，端口一般是 8883"));
                         if m.tls != was {
@@ -2707,47 +2700,125 @@ impl App {
         let ble_ok = self.s.transport != Transport::Ble || !self.s.net.ble.id.is_empty();
         let enabled = !sharing_port && self.autobaud.is_none() && ble_ok && (net || !self.s.port.is_empty() || self.conn.is_some());
         let connecting = net && self.conn.is_some() && self.connected.is_none();
-        let (label, tip, fill, ink, edge) = if let Some(baud) = self.autobaud {
-            let label = if baud > 0 { tf("正在识别 {} …", &[&baud]) } else { t("正在识别 …").into() };
-            (label, t("正在识别波特率"), BG2(), ACCENT(), ACCENT())
+        let action = if self.autobaud.is_some() {
+            t("正在识别波特率")
         } else if connecting {
-            (t("取消").into(), t("正在连接 …"), BG2(), TEXT(), ACCENT())
+            t("取消")
         } else if self.conn.is_some() {
-            (t("断开连接").into(), t("已连接"), BG2(), TEXT(), OK())
+            t("断开连接")
         } else if self.reconnect.is_some() {
-            let wait = if net { t("等待自动重连…") } else { t("等待设备重新插入…") };
-            (t("取消重连").into(), wait, BG2(), TEXT(), WARN())
+            t("取消重连")
         } else {
-            (t("连接").into(), t("连接"), ACCENT(), ON_ACCENT(), ACCENT())
+            t("连接")
         };
-        let active = enabled || self.autobaud.is_some();
-        let text = RichText::new(&label).font(FontId::new(14.0, bold())).color(if active { ink } else { TEXT3() });
-        let button = egui::Button::new(text)
-            .fill(if active { fill } else { BG2() })
-            .stroke(st(1.0, if active { edge } else { LINE() }))
-            .corner_radius(R_WIDGET)
-            .min_size(vec2(w, 36.0));
-        let response = ui.add_enabled(enabled, button);
-        let rect = response.rect;
-        if response.has_focus() {
-            ui.painter().rect_stroke(rect.expand(2.0), R_WIDGET, st(1.5, TEXT()), egui::StrokeKind::Outside);
-        }
+        let resp = ui.add_enabled(enabled, egui::Button::new(RichText::new(action).color(Color32::TRANSPARENT)).frame(false).min_size(vec2(w, 40.0)));
+        let rect = resp.rect;
         let shortcut = self.km.label(Act::Connect);
-        let key_font = FontId::new(11.0, FontFamily::Monospace);
-        let key_width = ui.fonts(|f| f.layout_no_wrap(shortcut.clone(), key_font.clone(), ink).size().x);
-        let label_width = ui.fonts(|f| f.layout_no_wrap(label, FontId::new(14.0, bold()), ink).size().x);
-        let flank = (rect.width() - label_width) * 0.5;
-        let detail = if active { ink } else { TEXT3() };
-        if enabled && flank >= key_width + 18.0 {
-            ui.painter().text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, &shortcut, key_font, detail);
-        }
-        let response = if sharing_port {
-            response.on_disabled_hover_text(t("请先在「网络分享」中停止共享此串口"))
+        let resp = if sharing_port {
+            resp.on_disabled_hover_text(t("请先在「网络分享」中停止共享此串口"))
+        } else if enabled && !shortcut.is_empty() {
+            resp.on_hover_text(format!("{action} ({shortcut})"))
         } else {
-            response.on_hover_text(tip)
+            resp.on_hover_text(action)
         };
-        if response.clicked() {
+        let hov = resp.hovered() && enabled;
+        let p = ui.painter();
+        let tv = ui.input(|i| i.time) as f32;
+        let r = CornerRadius::same(7);
+        if let Some(b) = self.autobaud {
+            p.rect(rect, r, BG2(), st(1.0, ACCENT().gamma_multiply(0.5)), egui::StrokeKind::Inside);
+            // 扫描进度条动画
+            let x = rect.left() + (tv * 0.8).fract() * rect.width();
+            let bar = Rect::from_min_max(pos2((x - 40.0).max(rect.left()), rect.bottom() - 2.0), pos2(x.min(rect.right()), rect.bottom()));
+            p.rect_filled(bar, 1.0, ACCENT());
+            let txt = if b > 0 { tf("正在识别 {} …", &[&b]) } else { t("正在识别 …").into() };
+            p.text(rect.center(), Align2::CENTER_CENTER, txt, FontId::new(13.5, bold()), ACCENT());
+            ui.ctx().request_repaint();
+        } else if connecting {
+            p.rect(rect, r, BG2(), st(1.0, ACCENT().gamma_multiply(0.5)), egui::StrokeKind::Inside);
+            let x = rect.left() + (tv * 0.8).fract() * rect.width();
+            let bar = Rect::from_min_max(pos2((x - 40.0).max(rect.left()), rect.bottom() - 2.0), pos2(x.min(rect.right()), rect.bottom()));
+            p.rect_filled(bar, 1.0, ACCENT());
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                if hov { t("取消") } else { t("正在连接 …") },
+                FontId::new(13.5, bold()),
+                if hov { ERR() } else { ACCENT() },
+            );
+            ui.ctx().request_repaint();
+        } else if self.conn.is_some() {
+            // 已连接：绿色呼吸光晕 + 描边按钮
+            let glow = 0.5 + 0.5 * (tv * 2.0).sin();
+            p.add(
+                epaint::Shadow {
+                    offset: [0, 0],
+                    blur: 18,
+                    spread: 0,
+                    color: OK().gamma_multiply(0.10 + 0.08 * glow),
+                }
+                .as_shape(rect, r),
+            );
+            p.rect(
+                rect,
+                r,
+                if hov { ERR().gamma_multiply(0.12) } else { BG2() },
+                st(1.0, if hov { ERR() } else { OK().gamma_multiply(0.6) }),
+                egui::StrokeKind::Inside,
+            );
+            let (txt, col) = if hov {
+                (t("断开连接"), ERR())
+            } else if net {
+                (t("● 已连接"), OK())
+            } else {
+                (t("断开连接"), TEXT())
+            };
+            p.text(rect.center(), Align2::CENTER_CENTER, txt, FontId::new(13.5, bold()), col);
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        } else if self.reconnect.is_some() {
+            p.rect(rect, r, BG2(), st(1.0, WARN().gamma_multiply(0.6)), egui::StrokeKind::Inside);
+            let wait = if net { t("等待自动重连…") } else { t("等待设备重新插入…") };
+            p.text(rect.center(), Align2::CENTER_CENTER, if hov { t("取消重连") } else { wait }, FontId::new(13.5, bold()), WARN());
+        } else {
+            let fill = if !enabled {
+                BG3()
+            } else if hov {
+                accent_hover()
+            } else {
+                ACCENT()
+            };
+            if enabled {
+                p.add(
+                    epaint::Shadow {
+                        offset: [0, 4],
+                        blur: 16,
+                        spread: 0,
+                        color: ACCENT().gamma_multiply(if hov { 0.35 } else { 0.2 }),
+                    }
+                    .as_shape(rect, r),
+                );
+            }
+            p.rect_filled(rect, r, fill);
+            let tc = if enabled { ON_ACCENT() } else { TEXT3() };
+            let font = FontId::new(11.0, FontFamily::Monospace);
+            let key_width = ui.fonts(|f| f.layout_no_wrap(shortcut.clone(), font.clone(), tc).size().x);
+            let label = t("连接");
+            let label_font = FontId::new(14.0, bold());
+            let label_width = ui.fonts(|f| f.layout_no_wrap(label.into(), label_font.clone(), tc).size().x);
+            let show_key = !shortcut.is_empty() && (w - label_width) * 0.5 >= key_width + 18.0;
+            p.text(rect.center() - vec2(if show_key { 10.0 } else { 0.0 }, 0.0), Align2::CENTER_CENTER, label, label_font, tc);
+            if show_key {
+                p.text(rect.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, shortcut, font, tc.gamma_multiply(0.6));
+            }
+        }
+        if resp.has_focus() {
+            p.rect_stroke(rect.expand(2.0), r, st(1.5, ACCENT()), egui::StrokeKind::Outside);
+        }
+        if resp.clicked() && enabled {
             self.toggle_connect();
+        }
+        if hov {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     }
 
@@ -5651,20 +5722,23 @@ fn activity_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool, dot: 
 fn activity_item(ui: &mut egui::Ui, tip: &str, active: bool, dot: Option<Color32>, draw: impl FnOnce(&egui::Painter, egui::Pos2, Color32)) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(48.0, ACTIVITY_ROW_HEIGHT), Sense::click_and_drag());
     let p = ui.painter();
-    let tile = Rect::from_center_size(rect.center(), vec2(36.0, 34.0));
-    let color = if active {
-        p.rect_filled(tile, R_CARD, ACCENT());
-        ON_ACCENT()
+    if active {
+        p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 8.0), vec2(2.0, 26.0)), 1.0, ACCENT());
+        p.rect_filled(Rect::from_center_size(rect.center(), vec2(36.0, 36.0)), CornerRadius::same(8), ACCENT().gamma_multiply(0.10));
     } else if resp.hovered() {
-        p.rect_filled(tile, R_CARD, BG3());
+        p.rect_filled(Rect::from_center_size(rect.center(), vec2(36.0, 36.0)), CornerRadius::same(8), BG2());
+    }
+    let c = if active {
+        ACCENT()
+    } else if resp.hovered() {
         TEXT()
     } else {
-        TEXT2()
+        TEXT3()
     };
     if resp.has_focus() {
-        p.rect_stroke(tile.expand(2.0), R_CARD, st(1.5, ACCENT()), egui::StrokeKind::Inside);
+        p.rect_stroke(Rect::from_center_size(rect.center(), vec2(38.0, 38.0)), R_CARD, st(1.5, ACCENT()), egui::StrokeKind::Inside);
     }
-    draw(p, rect.center(), color);
+    draw(p, rect.center(), c);
     if let Some(d) = dot {
         let at = rect.center() + vec2(9.0, -9.0);
         p.circle(at, 3.5, d, st(2.0, BG0()));
@@ -6194,12 +6268,6 @@ pub(crate) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
     egui::Frame::new()
         .fill(BG2())
         .stroke(st(1.0, LINE()))
-        .shadow(egui::Shadow {
-            offset: [0, 2],
-            blur: 5,
-            spread: 0,
-            color: shade(48),
-        })
         .corner_radius(R_CARD)
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
@@ -6222,9 +6290,6 @@ fn serial_port_row(ui: &mut egui::Ui, port: &PortEntry, alias: Option<&str>, sel
     let edge = if selected { LINE_HI() } else { Color32::TRANSPARENT };
     let painter = ui.painter_at(rect);
     painter.rect(rect, R_WIDGET, fill, st(1.0, edge), egui::StrokeKind::Inside);
-    if selected {
-        painter.vline(rect.left() + 1.5, rect.y_range().shrink(6.0), st(2.5, ACCENT()));
-    }
     let dot = pos2(rect.left() + 12.0, rect.center().y);
     let color = status.map_or(if selected { ACCENT() } else { TEXT3() }, |(_, color)| color);
     painter.circle_filled(dot, 3.0, color);
@@ -6339,6 +6404,18 @@ pub(crate) fn hud_corners(p: &egui::Painter, r: Rect, color: Color32) {
 
 fn empty_state(ui: &egui::Ui, rect: Rect, title: &str, sub: &str, shortcuts: bool, logo: &egui::TextureHandle, km: &Keymap) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    // 点阵背景
+    let step = 22.0;
+    let dot = LINE();
+    let mut y = rect.top() + step;
+    while y < rect.bottom() - 4.0 {
+        let mut x = rect.left() + step;
+        while x < rect.right() - 4.0 {
+            p.circle_filled(pos2(x, y), 0.8, dot);
+            x += step;
+        }
+        y += step;
+    }
     let compact_height = rect.height() < 180.0;
     let show_logo = !compact_height;
     let sub_font = FontId::new(13.0, FontFamily::Proportional);
@@ -6362,15 +6439,25 @@ fn empty_state(ui: &egui::Ui, rect: Rect, title: &str, sub: &str, shortcuts: boo
         })
         .collect();
     let total = keys.iter().map(|(_, _, width)| width).sum::<f32>() + 8.0 * keys.len().saturating_sub(1) as f32;
-    let content_height = if show_logo { 60.0 } else { 0.0 } + 22.0 + if show_sub { 6.0 + g.size().y } else { 0.0 };
+    let content_height = if show_logo { 82.0 } else { 0.0 } + 22.0 + if show_sub { 6.0 + g.size().y } else { 0.0 };
     let show_keys = shortcuts && !keys.is_empty() && total <= rect.width() - 24.0 && content_height + 68.0 <= rect.height();
     let c = rect.center();
     let top = c.y - (content_height + if show_keys { 44.0 } else { 0.0 }) * 0.5;
-    let title_y = top + if show_logo { 60.0 } else { 0.0 };
+    let title_y = top + if show_logo { 82.0 } else { 0.0 };
     if show_logo {
+        let center = pos2(c.x, top + 36.0);
+        p.add(
+            epaint::Shadow {
+                offset: [0, 0],
+                blur: 60,
+                spread: 0,
+                color: ACCENT().gamma_multiply(0.12),
+            }
+            .as_shape(Rect::from_center_size(center, vec2(40.0, 40.0)), 20.0),
+        );
         p.image(
             logo.id(),
-            Rect::from_center_size(pos2(c.x, top + 23.0), vec2(46.0, 46.0)),
+            Rect::from_center_size(center, vec2(72.0, 72.0)),
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             logo_tint(),
         );
@@ -6390,7 +6477,7 @@ fn empty_state(ui: &egui::Ui, rect: Rect, title: &str, sub: &str, shortcuts: boo
         let g = ui.fonts(|f| f.layout_no_wrap(k.to_string(), font.clone(), TEXT()));
         let kx = r.left() + 10.0;
         p.text(pos2(kx, r.center().y), Align2::LEFT_CENTER, k, font.clone(), TEXT());
-        p.text(pos2(kx + g.size().x + 8.0, r.center().y), Align2::LEFT_CENTER, v, font.clone(), TEXT2());
+        p.text(pos2(kx + g.size().x + 8.0, r.center().y), Align2::LEFT_CENTER, v, font.clone(), TEXT3());
         x += w + 8.0;
     }
 }
@@ -6894,10 +6981,10 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts: &[(T, &str
             ui.spacing_mut().item_spacing.x = 2.0;
             for (o, name) in opts.iter().rev() {
                 let on = *v == *o;
-                let b = egui::Button::new(RichText::new(*name).size(12.0).color(if on { ON_ACCENT() } else { TEXT2() }))
+                let b = egui::Button::new(RichText::new(*name).size(12.0).color(if on { TEXT() } else { TEXT3() }))
                     .selected(on)
-                    .fill(if on { ACCENT() } else { Color32::TRANSPARENT })
-                    .stroke(egui::Stroke::NONE)
+                    .fill(if on { BG3() } else { Color32::TRANSPARENT })
+                    .stroke(st(1.0, if on { LINE_HI() } else { Color32::TRANSPARENT }))
                     .corner_radius(CornerRadius::same(4))
                     .min_size(vec2(44.0, 22.0));
                 if ui.add(b).clicked() {
@@ -6961,7 +7048,7 @@ pub(crate) fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts:
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let p = ui.painter();
-    p.rect(rect, R_WIDGET, BG1(), st(1.0, LINE()), egui::StrokeKind::Inside);
+    p.rect(rect, R_WIDGET, BG2(), st(1.0, LINE()), egui::StrokeKind::Inside);
     let seg = (w - 4.0) / opts.len() as f32;
     let enabled = ui.is_enabled();
     for (i, (o, name)) in opts.iter().enumerate() {
@@ -6970,7 +7057,12 @@ pub(crate) fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts:
         let on = *v == *o;
         let p = ui.painter();
         if on {
-            p.rect(r, R_WIDGET, selection_fill(), st(1.0, LINE_HI()), egui::StrokeKind::Inside);
+            p.rect(r, CornerRadius::same(5), BG3(), st(1.0, LINE_HI()), egui::StrokeKind::Inside);
+            p.hline(
+                egui::Rangef::new(r.center().x - 10.0, r.center().x + 10.0),
+                r.bottom() - 1.5,
+                st(2.0, if enabled { ACCENT() } else { TEXT3() }),
+            );
         } else if resp.hovered() && enabled {
             p.rect_filled(r, CornerRadius::same(5), tint(6));
         }
@@ -6985,7 +7077,7 @@ pub(crate) fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts:
             TEXT3()
         };
         p.text(
-            r.center(),
+            r.center() - vec2(0.0, if on { 1.0 } else { 0.0 }),
             Align2::CENTER_CENTER,
             *name,
             FontId::new(if seg < 44.0 { 11.5 } else { 12.5 }, if on { bold() } else { FontFamily::Proportional }),

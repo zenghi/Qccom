@@ -474,13 +474,11 @@ impl CircuitView {
         let Some(pi) = self.c.parts.iter().position(|p| p.id == id) else { return };
         let Some(def) = lib::def(&self.c.parts[pi].kind) else { return };
         let label = self.c.label(id);
-        card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&label).font(FontId::new(15.0, mono_bold())).color(ACCENT()));
-                ui.label(RichText::new(t(def.zh)).size(14.0).strong().color(TEXT()));
-            });
-            ui.label(RichText::new(t(def.cat.zh())).size(11.5).color(TEXT2()));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&label).size(15.0).strong().color(ACCENT()));
+            ui.label(RichText::new(t(def.zh)).size(13.0).color(TEXT()));
         });
+        ui.label(RichText::new(t(def.cat.zh())).size(11.5).color(TEXT3()));
         ui.add_space(8.0);
         let grid = |ui: &mut egui::Ui, name: &str| {
             ui.label(RichText::new(name).size(12.0).color(TEXT2()));

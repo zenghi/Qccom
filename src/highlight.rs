@@ -693,6 +693,9 @@ pub mod pal {
                 pub fn label(self) -> &'static str {
                     match self { $(Self::$name => crate::i18n::t($label)),* }
                 }
+                pub fn color(self) -> Color32 {
+                    match self { $(Self::$name => $name()),* }
+                }
                 pub fn default_rgb(self, light: bool) -> [u8; 3] {
                     match self { $(Self::$name => if light { $light } else { $dark }),* }
                 }
@@ -774,21 +777,39 @@ pub enum Tok {
     Head,
 }
 
-pub fn color(t: Tok) -> Color32 {
+fn role(t: Tok) -> pal::Role {
     match t {
-        Tok::Text => pal::TEXT(),
-        Tok::Kw => pal::KW(),
-        Tok::Ty => pal::TY(),
-        Tok::Func => pal::FUNC(),
-        Tok::Str => pal::STR(),
-        Tok::Property => pal::VAR(),
-        Tok::Num => pal::NUM(),
-        Tok::Comment => pal::COMMENT(),
-        Tok::Pre => pal::PRE(),
-        Tok::Macro => pal::MACRO(),
-        Tok::Const => pal::CONST(),
-        Tok::Punct => pal::PUNCT(),
-        Tok::Head => pal::HEAD(),
+        Tok::Text => pal::Role::TEXT,
+        Tok::Kw => pal::Role::KW,
+        Tok::Ty => pal::Role::TY,
+        Tok::Func => pal::Role::FUNC,
+        Tok::Str => pal::Role::STR,
+        Tok::Property => pal::Role::VAR,
+        Tok::Num => pal::Role::NUM,
+        Tok::Comment => pal::Role::COMMENT,
+        Tok::Pre => pal::Role::PRE,
+        Tok::Macro => pal::Role::MACRO,
+        Tok::Const => pal::Role::CONST,
+        Tok::Punct => pal::Role::PUNCT,
+        Tok::Head => pal::Role::HEAD,
+    }
+}
+
+pub fn color(t: Tok) -> Color32 {
+    role(t).color()
+}
+
+pub fn minimap_color(t: Tok) -> Color32 {
+    let role = role(t);
+    let color = role.color();
+    let [r, g, b] = role.default_rgb(crate::theme::is_light());
+    if color != Color32::from_rgb(r, g, b) {
+        return color;
+    }
+    match t {
+        Tok::Comment | Tok::Pre | Tok::Kw => color,
+        Tok::Ty => pal::KW(),
+        _ => crate::theme::TEXT3(),
     }
 }
 

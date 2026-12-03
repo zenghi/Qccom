@@ -267,11 +267,10 @@ impl App {
                 let font = FontId::new(10.0, mono_bold());
                 let color = if on { OK() } else { TEXT3() };
                 let label = ui.painter().layout_no_wrap((*name).into(), font, color);
-                let (r, _) = ui.allocate_exact_size(vec2(label.size().x + 17.0, 20.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(label.size().x + 10.0, 20.0), Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(r, R_WIDGET, if on { OK().gamma_multiply(0.12) } else { BG2() });
-                p.circle_filled(r.left_center() + vec2(6.0, 0.0), 2.5, if on { OK() } else { LINE_HI() });
-                p.galley(pos2(r.left() + 12.0, r.center().y - label.size().y * 0.5), label, color);
+                p.circle_filled(r.left_center() + vec2(3.0, 0.0), 2.5, if on { OK() } else { LINE_HI() });
+                p.galley(pos2(r.left() + 10.0, r.center().y - label.size().y * 0.5), label, color);
             }
         });
         ui.add_space(4.0);

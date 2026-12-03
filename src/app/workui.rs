@@ -155,8 +155,8 @@ impl App {
                 let w = gw + 34.0 + if multi { 18.0 } else { 0.0 };
                 let (r, resp) = ui.allocate_exact_size(vec2(w, TITLE_H - 6.0), Sense::click_and_drag());
                 let pt = ui.painter();
-                if on {
-                    pt.rect_filled(r, R_WIDGET, if focus { selection_fill() } else { BG2() });
+                if on && multi {
+                    pt.rect_filled(r, CornerRadius::same(5), BG3());
                 } else if resp.hovered() {
                     pt.rect_filled(r, CornerRadius::same(5), tint(6));
                 }

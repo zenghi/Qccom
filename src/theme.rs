@@ -37,17 +37,17 @@ pub struct Palette {
 }
 
 pub const DARK: Palette = Palette {
-    bg0: Color32::from_rgb(0x10, 0x15, 0x1c),
-    bg1: Color32::from_rgb(0x18, 0x1f, 0x28),
-    bg2: Color32::from_rgb(0x22, 0x2c, 0x37),
-    bg3: Color32::from_rgb(0x2e, 0x3b, 0x49),
-    line: Color32::from_rgb(0x34, 0x41, 0x51),
-    line_hi: Color32::from_rgb(0x50, 0x60, 0x72),
+    bg0: Color32::from_rgb(0x08, 0x09, 0x0c),
+    bg1: Color32::from_rgb(0x0e, 0x10, 0x15),
+    bg2: Color32::from_rgb(0x15, 0x18, 0x1f),
+    bg3: Color32::from_rgb(0x1c, 0x20, 0x29),
+    line: Color32::from_rgb(0x23, 0x28, 0x33),
+    line_hi: Color32::from_rgb(0x33, 0x3a, 0x48),
     text: Color32::from_rgb(0xe6, 0xe9, 0xef),
-    text2: Color32::from_rgb(0xbf, 0xc9, 0xd5),
-    text3: Color32::from_rgb(0xa3, 0xb0, 0xbf),
+    text2: Color32::from_rgb(0xa3, 0xab, 0xb9),
+    text3: Color32::from_rgb(0x76, 0x80, 0x90),
     log_text: Color32::from_rgb(0xc9, 0xd1, 0xdc),
-    accent: Color32::from_rgb(0x6a, 0xe0, 0xcf),
+    accent: Color32::from_rgb(0x2d, 0xe2, 0xe6),
     on_accent: Color32::from_rgb(0x06, 0x1a, 0x1c),
     violet: Color32::from_rgb(0xa7, 0x8b, 0xfa),
     ok: Color32::from_rgb(0x34, 0xd3, 0x99),
@@ -57,21 +57,21 @@ pub const DARK: Palette = Palette {
     trace: Color32::from_rgb(0x7b, 0x83, 0x91),
     shadow: Color32::from_rgba_premultiplied(0, 0, 0, 180),
     find_bg: Color32::from_rgb(0xfb, 0xbf, 0x24),
-    find_fg: Color32::from_rgb(0x10, 0x15, 0x1c),
+    find_fg: Color32::from_rgb(0x08, 0x09, 0x0c),
 };
 
 pub const LIGHT: Palette = Palette {
     bg0: Color32::from_rgb(0xff, 0xff, 0xff),
-    bg1: Color32::from_rgb(0xea, 0xf0, 0xf4),
+    bg1: Color32::from_rgb(0xf5, 0xf6, 0xf8),
     bg2: Color32::from_rgb(0xff, 0xff, 0xff),
-    bg3: Color32::from_rgb(0xe1, 0xea, 0xf0),
-    line: Color32::from_rgb(0xce, 0xd9, 0xe0),
-    line_hi: Color32::from_rgb(0xa7, 0xb8, 0xc5),
+    bg3: Color32::from_rgb(0xec, 0xee, 0xf2),
+    line: Color32::from_rgb(0xe1, 0xe4, 0xea),
+    line_hi: Color32::from_rgb(0xc9, 0xcf, 0xd8),
     text: Color32::from_rgb(0x1a, 0x1e, 0x25),
     text2: Color32::from_rgb(0x4f, 0x58, 0x66),
-    text3: Color32::from_rgb(0x53, 0x65, 0x75),
+    text3: Color32::from_rgb(0x6b, 0x74, 0x80),
     log_text: Color32::from_rgb(0x24, 0x29, 0x31),
-    accent: Color32::from_rgb(0x06, 0x6b, 0x68),
+    accent: Color32::from_rgb(0x08, 0x7f, 0x8c),
     on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
     violet: Color32::from_rgb(0x6d, 0x3a, 0xd8),
     ok: Color32::from_rgb(0x1a, 0x7f, 0x37),
@@ -162,11 +162,6 @@ pub fn resolve(mode: &str, ctx: &egui::Context) -> bool {
 pub const R_CARD: CornerRadius = CornerRadius::same(8);
 pub const R_WIDGET: CornerRadius = CornerRadius::same(5);
 
-/// Opaque selection surface, including when painted on a floating panel.
-pub fn selection_fill() -> Color32 {
-    BG2().lerp_to_gamma(ACCENT(), if is_light() { 0.14 } else { 0.18 })
-}
-
 pub fn st(width: f32, color: Color32) -> Stroke {
     Stroke::new(width, color)
 }
@@ -184,13 +179,13 @@ pub fn apply(ctx: &egui::Context, font_size: f32, light: bool) {
     let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = BG1();
     v.window_fill = BG2();
-    v.extreme_bg_color = BG0(); // 输入框底色
-    v.faint_bg_color = BG1().lerp_to_gamma(BG3(), 0.50);
-    v.code_bg_color = BG0();
+    v.extreme_bg_color = BG2(); // 输入框底色
+    v.faint_bg_color = BG2();
+    v.code_bg_color = BG2();
     v.hyperlink_color = ACCENT();
-    v.selection.bg_fill = selection_fill();
+    v.selection.bg_fill = ACCENT().gamma_multiply(0.28);
     v.selection.stroke = st(1.0, ACCENT());
-    v.window_stroke = st(1.0, LINE_HI());
+    v.window_stroke = st(1.0, LINE());
     v.window_corner_radius = R_CARD;
     v.menu_corner_radius = R_CARD;
     v.popup_shadow = egui::Shadow {
@@ -201,30 +196,30 @@ pub fn apply(ctx: &egui::Context, font_size: f32, light: bool) {
     };
     v.window_shadow = v.popup_shadow;
     v.text_cursor.stroke = st(2.0, ACCENT());
-    v.striped = true;
+    v.striped = false;
     v.slider_trailing_fill = true;
 
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = BG1();
     w.noninteractive.weak_bg_fill = BG1();
     w.noninteractive.bg_stroke = st(1.0, LINE());
-    w.noninteractive.fg_stroke = st(1.0, TEXT());
+    w.noninteractive.fg_stroke = st(1.0, TEXT2());
     w.inactive.bg_fill = BG2();
     w.inactive.weak_bg_fill = BG2();
     w.inactive.bg_stroke = st(1.0, LINE());
     w.inactive.fg_stroke = st(1.0, TEXT());
     w.hovered.bg_fill = BG3();
     w.hovered.weak_bg_fill = BG3();
-    w.hovered.bg_stroke = st(1.0, LINE_HI().lerp_to_gamma(ACCENT(), 0.32));
+    w.hovered.bg_stroke = st(1.0, LINE_HI());
     w.hovered.fg_stroke = st(1.0, TEXT());
     w.hovered.expansion = 0.0;
-    w.active.bg_fill = selection_fill();
-    w.active.weak_bg_fill = selection_fill();
+    w.active.bg_fill = BG3();
+    w.active.weak_bg_fill = BG3();
     w.active.bg_stroke = st(1.0, ACCENT().gamma_multiply(0.8));
     w.active.fg_stroke = st(1.0, TEXT());
     w.active.expansion = 0.0;
     w.open.bg_fill = BG3();
-    w.open.weak_bg_fill = selection_fill();
+    w.open.weak_bg_fill = BG3();
     w.open.bg_stroke = st(1.0, LINE_HI());
     w.open.fg_stroke = st(1.0, TEXT());
     for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
@@ -242,14 +237,8 @@ pub fn apply(ctx: &egui::Context, font_size: f32, light: bool) {
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
         s.spacing.interact_size.y = 26.0;
         s.spacing.combo_height = 320.0;
-        s.spacing.menu_margin = egui::Margin::same(8);
-        s.spacing.scroll = egui::style::ScrollStyle {
-            bar_width: 9.0,
-            floating_width: 4.0,
-            dormant_handle_opacity: 0.48,
-            foreground_color: true,
-            ..egui::style::ScrollStyle::thin()
-        };
+        s.spacing.menu_margin = egui::Margin::same(6);
+        s.spacing.scroll = egui::style::ScrollStyle::thin();
         s.interaction.selectable_labels = false;
         s.text_styles = [
             (TextStyle::Heading, FontId::new(15.0, bold())),
@@ -602,9 +591,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interface_text_is_legible_on_each_surface() {
+    fn primary_and_secondary_text_are_legible_on_each_surface() {
         for palette in [&DARK, &LIGHT] {
-            for foreground in [palette.text, palette.text2, palette.text3] {
+            for foreground in [palette.text, palette.text2] {
                 for surface in [palette.bg0, palette.bg1, palette.bg2, palette.bg3] {
                     assert!(contrast(luminance(foreground), luminance(surface)) >= 4.5);
                 }

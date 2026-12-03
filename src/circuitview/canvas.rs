@@ -826,8 +826,8 @@ impl CircuitView {
         } else {
             5
         };
-        let dot = LINE();
-        let major = LINE_HI();
+        let dot = if is_light() { Color32::from_rgb(208, 217, 229) } else { Color32::from_rgb(40, 53, 69) };
+        let major = if is_light() { Color32::from_rgb(176, 192, 211) } else { Color32::from_rgb(61, 81, 103) };
         let mut x = (a.0.floor() as i32).div_euclid(step) * step;
         while (x as f32) <= b.0 {
             let mut y = (a.1.floor() as i32).div_euclid(step) * step;
@@ -955,9 +955,7 @@ impl CircuitView {
             if let Sel::Part(id) = s {
                 if let Some(b) = self.c.part(*id).and_then(part_bounds) {
                     let r = Rect::from_min_max(v.w2s(b.0, b.1), v.w2s(b.2, b.3)).expand(3.0);
-                    // A surface-colored halo keeps the selection visible over component bodies and wires.
-                    p.rect_stroke(r.expand(1.5), R_WIDGET, Stroke::new(2.0, BG0()), egui::StrokeKind::Outside);
-                    p.rect_stroke(r, R_WIDGET, Stroke::new(1.5, ACCENT()), egui::StrokeKind::Outside);
+                    p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.5, ACCENT()), egui::StrokeKind::Outside);
                     // 可拉长的元件：第二脚画个拖动把手
                     if self.sel.len() == 1 {
                         let q = self.c.part(*id).unwrap();

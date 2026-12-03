@@ -649,15 +649,14 @@ impl App {
             ui.add_enabled_ui(!running, |ui| {
                 folder_row(ui, &mut self.s.tb.tftp_root);
                 form_row(ui, t("端口"), |ui| {
-                    ui.allocate_ui(vec2(90.0, 26.0), |ui| num_field(ui, "tftp_port", &mut self.s.tb.tftp_port));
-                });
-                form_row(ui, t("上传"), |ui| {
-                    let mut w = self.s.tb.tftp_write;
-                    toggle_chip(ui, &mut w, t("允许上传"), t("允许客户端用 tftp put 把文件写进这个文件夹"));
-                    self.s.tb.tftp_write = w;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.allocate_ui(vec2(90.0, 26.0), |ui| num_field(ui, "tftp_port", &mut self.s.tb.tftp_port));
+                        ui.add_space(12.0);
+                        toggle_chip(ui, &mut self.s.tb.tftp_write, t("允许上传"), t("允许客户端用 tftp put 把文件写进这个文件夹"));
+                    });
                 });
             });
-            ui.separator();
+            ui.add_space(6.0);
             if server_button(ui, running) {
                 if running {
                     if let Some(s) = self.tb.tftp.take() {
@@ -684,15 +683,8 @@ impl App {
             } else {
                 format!("setenv serverip {ip}; setenv tftpdstp {port}; tftpboot ${{loadaddr}} zImage")
             };
-            settings_card(ui, |ui| {
-                let endpoint = format!("{ip}:{port}");
-                hint_line(ui, t("地址："), &endpoint);
-                ui.label(RichText::new(t("U-Boot 里这样下载：")).small().color(TEXT2()));
-                let command = egui::Label::new(RichText::new(&cmd).font(MONO(12.5)).color(ACCENT())).wrap().sense(Sense::click());
-                if ui.add(command).on_hover_text(t("点击复制")).clicked() {
-                    ui.ctx().copy_text(cmd);
-                }
-            });
+            hint_line(ui, t("地址："), &format!("{ip}:{port}"));
+            hint_line(ui, t("U-Boot 里这样下载："), &cmd);
         }
         ui.add_space(14.0);
         let log = self.tb.tftp.as_ref().map(|s| s.log.lock().unwrap().clone()).unwrap_or_default();
@@ -1496,7 +1488,7 @@ fn nav_row(ui: &mut egui::Ui, text: &str, on: bool, state: u8) -> egui::Response
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click_and_drag());
     let p = ui.painter();
     if on {
-        p.rect_filled(rect, R_WIDGET, selection_fill());
+        p.rect_filled(rect, R_WIDGET, BG3());
         p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(2.5, 16.0)), 1.5, ACCENT());
     } else if resp.hovered() {
         p.rect_filled(rect, R_WIDGET, BG2());
@@ -1640,9 +1632,13 @@ pub(super) fn server_button(ui: &mut egui::Ui, running: bool) -> bool {
 }
 
 pub(super) fn hint_line(ui: &mut egui::Ui, label: &str, code: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(label).color(TEXT2()));
-        let r = ui.add(egui::Label::new(RichText::new(code).font(MONO(12.5)).color(ACCENT()).background_color(BG2())).sense(Sense::click()));
+        let r = ui.add(
+            egui::Label::new(RichText::new(code).font(MONO(12.5)).color(ACCENT()).background_color(BG2()))
+                .wrap()
+                .sense(Sense::click()),
+        );
         if r.on_hover_text(t("点击复制")).clicked() {
             ui.ctx().copy_text(code.to_string());
         }

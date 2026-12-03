@@ -817,7 +817,7 @@ pub(crate) fn opts_chips(ui: &mut Ui, o: &mut Opts) -> bool {
 /// 右侧的概览条：每处差异的位置，点一下跳过去
 pub(crate) fn overview(ui: &mut Ui, rect: Rect, n: usize, marks: &[(usize, Color32)], view: Option<(usize, usize)>) -> Option<usize> {
     let p = ui.painter_at(rect);
-    p.rect(rect, R_WIDGET, BG2(), st(1.0, LINE()), egui::StrokeKind::Inside);
+    p.rect_filled(rect, 0.0, BG1());
     let n = n.max(1) as f32;
     for &(i, c) in marks {
         let y = rect.top() + rect.height() * i as f32 / n;
@@ -826,11 +826,10 @@ pub(crate) fn overview(ui: &mut Ui, rect: Rect, n: usize, marks: &[(usize, Color
     if let Some((a, b)) = view {
         let y0 = rect.top() + rect.height() * a as f32 / n;
         let y1 = rect.top() + rect.height() * b as f32 / n;
-        p.rect(
+        p.rect_stroke(
             Rect::from_min_max(pos2(rect.left(), y0), pos2(rect.right(), y1.max(y0 + 4.0))),
-            2.0,
-            ACCENT().gamma_multiply(0.08),
-            st(1.0, ACCENT()),
+            0.0,
+            st(1.0, TEXT3()),
             egui::StrokeKind::Inside,
         );
     }

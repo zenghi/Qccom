@@ -395,8 +395,6 @@ impl FileBrowser {
             } else {
                 (t("未连接"), TEXT3())
             };
-            let (indicator, _) = ui.allocate_exact_size(vec2(8.0, 12.0), Sense::hover());
-            ui.painter().circle_filled(indicator.center(), 3.0, color);
             ui.label(RichText::new(format!("SFTP · {status}")).small().color(color));
             if self.client.is_none() && self.scp.is_none() && ui.small_button(t("重新连接")).clicked() {
                 self.connect(host, ui.ctx());
@@ -449,9 +447,6 @@ impl FileBrowser {
                 self.notice = None;
                 self.list(self.directory.clone().unwrap_or_else(|| self.path_input.clone()));
             }
-        });
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(can_transfer, egui::Button::new(t("上传文件…"))).clicked() {
                 if let Some(files) = crate::diagnostics::file_dialog().pick_files() {
                     self.start_uploads(files);
@@ -713,13 +708,6 @@ impl FileBrowser {
             .show_rows(ui, 26.0, self.entries.len(), |ui, range| {
                 for index in range {
                     let entry = &self.entries[index];
-                    let band = Rect::from_min_size(ui.next_widget_position(), vec2(ui.available_width(), 26.0));
-                    if self.selected == Some(index) {
-                        ui.painter().rect_filled(band, R_WIDGET, ACCENT().gamma_multiply(0.12));
-                        ui.painter().vline(band.left() + 1.0, band.y_range().shrink(5.0), st(2.0, ACCENT()));
-                    } else if index % 2 == 1 {
-                        ui.painter().rect_filled(band, R_WIDGET, tint(5));
-                    }
                     ui.horizontal(|ui| {
                         let name = display(&entry.name);
                         let directory = entry.kind == FileKind::Directory;
@@ -728,7 +716,7 @@ impl FileBrowser {
                         let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 26.0), Sense::hover());
                         let icon = if directory { Icon::Folder } else { Icon::Files };
                         draw_icon(ui.painter(), Rect::from_center_size(icon_rect.center(), vec2(14.0, 14.0)), icon, color);
-                        let button = egui::Button::new(RichText::new(&name).color(color)).truncate().frame(false).selected(selected);
+                        let button = egui::Button::new(RichText::new(&name).color(color)).truncate().frame(selected).selected(selected);
                         let row = ui.add_sized(vec2((name_width - 16.0 - spacing).max(10.0), 26.0), button).on_hover_text(name);
                         if row.clicked() {
                             self.selected = Some(index);

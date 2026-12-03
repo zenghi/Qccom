@@ -230,6 +230,7 @@ impl GitView {
                 vec!["restore".into(), "--source=HEAD".into(), "--staged".into(), "--worktree".into(), "--".into(), f.path.clone()]
             };
             self.confirm = Some(Confirm {
+                input_armed: false,
                 history_tip: None,
                 title: t("放弃修改"),
                 body: tf("{} 会恢复成上次提交的样子，修改的内容在本地历史里还能找回。", &[&f.path]),
@@ -285,6 +286,7 @@ impl GitView {
                     body.push_str(&t("注意：这个提交已经推送到远程，撤销后再推送需要强制推送，会影响别人。"));
                 }
                 self.confirm = Some(Confirm {
+                    input_armed: false,
                     history_tip: None,
                     title: t("撤销上次提交"),
                     body,

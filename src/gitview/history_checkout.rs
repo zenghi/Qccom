@@ -35,6 +35,7 @@ impl GitView {
             [] => {
                 let short = &hash[..8.min(hash.len())];
                 self.confirm = Some(Confirm {
+                    input_armed: false,
                     history_tip: Some(HistoryTarget::Commit(hash.into())),
                     title: t("检出提交"),
                     body: tf("把工作区切换到提交 {}（分离头指针），适合查看或调试旧版本。之后可以在左侧双击任意分支切回去。", &[&short]),
@@ -75,10 +76,10 @@ impl GitView {
             });
             cancel = ui.button(t("取消")).clicked();
         });
-        if modal.should_close() || cancel || choice.is_some() {
+        if modal.should_close() || cancel {
             self.history_choices.clear();
-        }
-        if let Some(branch) = choice {
+        } else if let Some(branch) = choice {
+            self.history_choices.clear();
             self.select_history_branch(&branch);
         }
     }
@@ -87,6 +88,54 @@ impl GitView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choosing_a_dirty_tip_requires_a_separate_confirmation_gesture() {
+        let key = |key, pressed, repeat| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (choose_key, confirm_key) in [(Key::Enter, Key::Enter), (Key::Space, Key::Escape)] {
+            let ctx = egui::Context::default();
+            crate::theme::load_fonts(&ctx);
+            let mut view = GitView::new(GitSettings::default(), ctx.clone());
+            view.branches = ["topic", "other"]
+                .map(|name| Branch {
+                    name: name.into(),
+                    refname: format!("refs/heads/{name}"),
+                    hash: "abc123".into(),
+                    ..Default::default()
+                })
+                .into();
+            view.status = Some(Arc::new(Status {
+                files: vec![StatusFile { x: ' ', y: 'M', path: "notes".into() }],
+                ..Default::default()
+            }));
+            view.resolve_history_checkout("abc123");
+            let frame = |view: &mut GitView, events| {
+                let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+                    view.history_choice_window(ctx);
+                    view.confirm_modal(ctx);
+                });
+            };
+            frame(&mut view, vec![]);
+            frame(&mut view, vec![key(Key::Tab, true, false), key(Key::Tab, false, false)]);
+            frame(&mut view, vec![key(choose_key, true, false)]);
+            assert!(view.history_choices.is_empty());
+            assert!(view.confirm.is_some() && view.busy.is_none());
+            frame(&mut view, vec![key(choose_key, true, true)]);
+            frame(&mut view, vec![]);
+            assert!(view.confirm.is_some() && view.busy.is_none());
+            frame(&mut view, vec![key(choose_key, false, false)]);
+            assert!(view.confirm.is_some() && view.busy.is_none());
+            frame(&mut view, vec![key(confirm_key, true, false)]);
+            assert!(view.confirm.is_none());
+            assert_eq!(view.busy.is_some(), confirm_key == Key::Enter);
+        }
+    }
 
     #[test]
     fn history_checkout_respects_current_occupied_and_unknown_status() {

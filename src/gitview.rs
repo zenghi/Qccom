@@ -121,6 +121,7 @@ enum HistoryTarget {
 }
 
 struct Confirm {
+    input_armed: bool,
     history_tip: Option<HistoryTarget>,
     title: String,
     body: String,
@@ -708,6 +709,7 @@ impl GitView {
             return;
         }
         self.confirm = Some(Confirm {
+            input_armed: false,
             history_tip,
             title: t("切换分支"),
             body,
@@ -827,17 +829,14 @@ impl GitView {
                 self.checkout_error = None;
             }
         }
+        let had_dialog = self.confirm.is_some() || self.occupied_worktree.is_some() || !self.history_choices.is_empty();
         self.history_choice_window(ctx);
         self.occupied_worktree_modal(ctx);
         self.confirm_modal(ctx);
         self.tag_window(ctx);
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
-            if self.confirm.is_some() {
-                self.confirm = None;
-            } else if self.diff.is_some() {
-                self.diff = None;
-                self.file_sel = None;
-            }
+        if !had_dialog && self.diff.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
+            self.diff = None;
+            self.file_sel = None;
         }
     }
 
@@ -1907,9 +1906,15 @@ impl GitView {
     }
 
     fn confirm_modal(&mut self, ctx: &egui::Context) {
-        let Some(c) = &self.confirm else { return };
+        let Some(c) = &mut self.confirm else { return };
+        // A chooser can open this confirmation during the same input pass.
+        // Accept actions only after the opening gesture (including key repeat) has ended.
+        let armed = c.input_armed;
+        if !armed {
+            c.input_armed = ctx.input(|i| !i.pointer.any_down() && [Key::Enter, Key::Space, Key::Escape].iter().all(|&key| !i.key_down(key)));
+        }
         let mut done: Option<bool> = None;
-        egui::Modal::new(egui::Id::new("git-confirm"))
+        let dialog = egui::Modal::new(egui::Id::new("git-confirm"))
             .frame(egui::Frame::popup(&ctx.style()).inner_margin(egui::Margin::same(20)).corner_radius(R_CARD))
             .show(ctx, |ui| {
                 ui.set_width(420.0);
@@ -1936,6 +1941,13 @@ impl GitView {
                     }
                 });
             });
+        let dismiss = dialog.should_close();
+        if !armed {
+            return;
+        }
+        if dismiss {
+            done = Some(false);
+        }
         match done {
             Some(true) => {
                 let c = self.confirm.take().unwrap();

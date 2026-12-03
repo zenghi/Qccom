@@ -6,7 +6,52 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 
+fn adapter_hint() -> &'static str {
+    if cfg!(windows) {
+        t("请在 Windows 设置里打开蓝牙")
+    } else if cfg!(target_os = "macos") {
+        t("请在系统设置里打开蓝牙，并允许 QCCOM 使用蓝牙")
+    } else {
+        t("需要 BlueZ：确认 bluetooth 服务在运行（systemctl status bluetooth）")
+    }
+}
+
 impl App {
+    pub(super) fn ble_empty_hint(&self) -> (&'static str, String) {
+        let device = &self.s.net.ble;
+        let name = if device.name.is_empty() { &device.id } else { &device.name };
+        if self.connected.is_some() {
+            return (t("已连接，等待数据"), t("设备有输出时会实时显示在这里").into());
+        }
+        let state = self.ble.as_ref().map(|hub| hub.st.lock().unwrap());
+        if self.conn.is_some() {
+            let progress = state.as_ref().and_then(|s| s.busy.clone()).unwrap_or_else(|| t("正在连接…").into());
+            return (t("低功耗蓝牙"), progress);
+        }
+        if state.as_ref().is_some_and(|s| s.err.is_some()) {
+            return (t("蓝牙不可用"), adapter_hint().into());
+        }
+        if self.reconnect.is_some() {
+            return (t("等待自动重连…"), name.clone());
+        }
+        if !device.id.is_empty() {
+            return (t("低功耗蓝牙"), tf("点「连接」连接到 {}", &[name]));
+        }
+        if let Some(s) = state {
+            if !s.devices.is_empty() {
+                let filter = self.ble_filter.trim().to_lowercase();
+                if ble::visible_devices(&s.devices, &filter, device.named_only).next().is_none() {
+                    return (t("没有符合条件的设备"), t("调整设备过滤条件").into());
+                }
+                return (t("附近设备"), t("双击连接").into());
+            }
+            if s.scanning {
+                return (t("附近设备"), t("正在扫描…").into());
+            }
+        }
+        (t("附近设备"), t("点「扫描」查找附近的蓝牙设备").into())
+    }
+
     fn ble_hub(&mut self) -> &ble::Hub {
         let ctx = self.ctx.clone();
         self.ble.get_or_insert_with(|| ble::Hub::start(ctx))
@@ -80,13 +125,7 @@ impl App {
             card(ui, |ui| {
                 ui.label(RichText::new(e).small().color(ERR()));
                 ui.add_space(2.0);
-                let tip = if cfg!(windows) {
-                    t("请在 Windows 设置里打开蓝牙")
-                } else if cfg!(target_os = "macos") {
-                    t("请在系统设置里打开蓝牙，并允许 QCCOM 使用蓝牙")
-                } else {
-                    t("需要 BlueZ：确认 bluetooth 服务在运行（systemctl status bluetooth）")
-                };
+                let tip = adapter_hint();
                 ui.label(RichText::new(tip).small().color(TEXT3()));
             });
             ui.add_space(6.0);

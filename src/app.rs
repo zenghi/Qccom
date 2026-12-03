@@ -3888,17 +3888,25 @@ impl App {
             };
             #[cfg(not(windows))]
             let mapping_hint: Option<String> = None;
-            empty_state(
-                ui,
-                card_rect,
-                self.ports.is_empty() && self.s.transport == Transport::Serial,
-                self.can_send(),
-                self.s.transport != Transport::Serial,
-                self.compact_header,
-                mapping_hint.as_deref(),
-                &self.logo,
-                &self.km,
-            );
+            if self.s.transport == Transport::Ble {
+                let (title, hint) = self.ble_empty_hint();
+                empty_state(ui, card_rect, title, &hint, false, &self.logo, &self.km);
+            } else {
+                let (title, hint) = if let Some(hint) = mapping_hint.as_deref() {
+                    (t("网络分享已就绪"), hint)
+                } else if self.can_send() {
+                    (t("已连接，等待数据"), t("设备有输出时会实时显示在这里"))
+                } else if self.s.transport == Transport::Serial && self.ports.is_empty() {
+                    (t("未发现串口"), t("插入 USB 转串口适配器后，在「设备」中选择端口"))
+                } else if self.compact_header {
+                    (t("准备就绪"), t("在上方选好连接，点「连接」"))
+                } else if self.s.transport != Transport::Serial {
+                    (t("准备就绪"), t("左侧填好地址，点「连接」"))
+                } else {
+                    (t("准备就绪"), t("左侧选好端口，点「连接」；不知道波特率就点「⚡ 自动」"))
+                };
+                empty_state(ui, card_rect, title, hint, mapping_hint.is_none(), &self.logo, &self.km);
+            }
         }
 
         let inner = card_rect.shrink2(vec2(1.0, 6.0));
@@ -6329,21 +6337,8 @@ pub(crate) fn hud_corners(p: &egui::Painter, r: Rect, color: Color32) {
     }
 }
 
-fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: bool, compact: bool, mapping_hint: Option<&str>, logo: &egui::TextureHandle, km: &Keymap) {
+fn empty_state(ui: &egui::Ui, rect: Rect, title: &str, sub: &str, shortcuts: bool, logo: &egui::TextureHandle, km: &Keymap) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    let (title, sub) = if let Some(sub) = mapping_hint {
-        (t("网络分享已就绪"), sub)
-    } else if connected {
-        (t("已连接，等待数据"), t("设备有输出时会实时显示在这里"))
-    } else if no_ports {
-        (t("未发现串口"), t("插入 USB 转串口适配器后，在「设备」中选择端口"))
-    } else if compact {
-        (t("准备就绪"), t("在上方选好连接，点「连接」"))
-    } else if net {
-        (t("准备就绪"), t("左侧填好地址，点「连接」"))
-    } else {
-        (t("准备就绪"), t("左侧选好端口，点「连接」；不知道波特率就点「⚡ 自动」"))
-    };
     let compact_height = rect.height() < 180.0;
     let show_logo = !compact_height;
     let sub_font = FontId::new(13.0, FontFamily::Proportional);
@@ -6368,7 +6363,7 @@ fn empty_state(ui: &egui::Ui, rect: Rect, no_ports: bool, connected: bool, net: 
         .collect();
     let total = keys.iter().map(|(_, _, width)| width).sum::<f32>() + 8.0 * keys.len().saturating_sub(1) as f32;
     let content_height = if show_logo { 60.0 } else { 0.0 } + 22.0 + if show_sub { 6.0 + g.size().y } else { 0.0 };
-    let show_keys = mapping_hint.is_none() && !keys.is_empty() && total <= rect.width() - 24.0 && content_height + 68.0 <= rect.height();
+    let show_keys = shortcuts && !keys.is_empty() && total <= rect.width() - 24.0 && content_height + 68.0 <= rect.height();
     let c = rect.center();
     let top = c.y - (content_height + if show_keys { 44.0 } else { 0.0 }) * 0.5;
     let title_y = top + if show_logo { 60.0 } else { 0.0 };

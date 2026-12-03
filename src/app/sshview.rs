@@ -372,13 +372,15 @@ impl App {
             draw_icon(p, Rect::from_center_size(r.center() - vec2(0.0, 44.0), vec2(34.0, 34.0)), Icon::Terminal, TEXT3());
             p.text(r.center(), Align2::CENTER_CENTER, t("还没有打开的会话"), FontId::new(15.0, bold()), TEXT2());
             if hosts_docked {
-                p.text(
-                    r.center() + vec2(0.0, 26.0),
-                    Align2::CENTER_CENTER,
-                    t("点左边保存的主机，或在上面输入 user@host 回车"),
+                let mut job = egui::text::LayoutJob::simple(
+                    t("点左边保存的主机，或在上面输入 user@host 回车").into(),
                     FontId::proportional(12.5),
                     TEXT3(),
+                    (r.width() - 24.0).max(1.0),
                 );
+                job.halign = Align::Center;
+                let hint = ui.fonts(|fonts| fonts.layout_job(job));
+                p.galley(pos2(r.center().x, r.center().y + 18.0), hint, TEXT3());
             } else if ui
                 .put(Rect::from_center_size(r.center() + vec2(0.0, 32.0), vec2(140.0, 26.0)), egui::Button::new(t("保存的主机")))
                 .clicked()

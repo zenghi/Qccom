@@ -17,11 +17,13 @@ use crate::i18n::{t as tr, tf};
 use crate::keymap::Act;
 use crate::theme::*;
 
+mod history_checkout;
 mod ops;
 mod svn;
 mod watch;
 
 const ROW_H: f32 = 28.0;
+const BRANCH_ROW_H: f32 = 26.0;
 const LANE_W: f32 = 14.0;
 const MAX_LANES: usize = 14;
 const PAGE: usize = 1500;
@@ -81,6 +83,7 @@ enum Msg {
     Status(u64, Result<Status, String>),
     SvnStatus(Result<svn::Status, String>),
     SvnCompare(Result<GitEvt, String>),
+    HistoryRefs(String, Result<Vec<Branch>, String>, Option<Status>),
     Checkout(String, Result<String, String>),
     Op(String, Result<String, String>),
     Ops(ops::OpMsg),
@@ -112,7 +115,13 @@ struct DiffView {
     staged_hunks: usize,
 }
 
+enum HistoryTarget {
+    Branch(Branch),
+    Commit(String),
+}
+
 struct Confirm {
+    history_tip: Option<HistoryTarget>,
     title: String,
     body: String,
     ok: String,
@@ -136,6 +145,8 @@ pub struct GitView {
     status_gen: u64,
     branches: Vec<Branch>,
     branches_gen: u64,
+    branches_loading: bool,
+    branches_error: Option<String>,
     status: Option<Arc<Status>>,
     work_filter: String,
     work_groups_open: [bool; 4],
@@ -161,6 +172,8 @@ pub struct GitView {
     open_tags: bool,
     branch_filter: String,
     confirm: Option<Confirm>,
+    history_click: Option<(String, Instant)>,
+    history_choices: Vec<Branch>,
     checkout_error: Option<String>,
     occupied_worktree: Option<(String, String)>,
     busy: Option<String>,
@@ -194,6 +207,8 @@ impl GitView {
             status_gen: 0,
             branches: vec![],
             branches_gen: 0,
+            branches_loading: false,
+            branches_error: None,
             status: None,
             work_filter: String::new(),
             work_groups_open: [true; 4],
@@ -219,6 +234,8 @@ impl GitView {
             open_tags: false,
             branch_filter: String::new(),
             confirm: None,
+            history_click: None,
+            history_choices: Vec::new(),
             checkout_error: None,
             occupied_worktree: None,
             busy: None,
@@ -277,6 +294,10 @@ impl GitView {
         self.svn = svn.then(svn::WorkingCopy::default);
         self.err = None;
         self.branches.clear();
+        self.branches_error = None;
+        self.branch_filter.clear();
+        self.open_local = true;
+        self.open_remote = true;
         self.status = None;
         self.work_filter.clear();
         self.work_groups_open = [true; 4];
@@ -293,6 +314,8 @@ impl GitView {
         self.rows.clear();
         self.limit = PAGE;
         self.confirm = None;
+        self.history_click = None;
+        self.history_choices.clear();
         self.checkout_error = None;
         self.occupied_worktree = None;
         self.busy = None;
@@ -392,6 +415,7 @@ impl GitView {
     }
 
     fn load_branches(&mut self) {
+        self.branches_loading = true;
         self.branches_gen += 1;
         let g = self.branches_gen;
         self.spawn(move |r| Msg::Branches(g, git::branches(&r)));
@@ -472,6 +496,10 @@ impl GitView {
     }
 
     fn run_op(&mut self, label: String, args: Vec<String>) {
+        self.run_checked_op(label, args, None);
+    }
+
+    fn run_checked_op(&mut self, label: String, args: Vec<String>, history_tip: Option<HistoryTarget>) {
         if self.busy.is_some() || self.ops.checking {
             return;
         }
@@ -480,8 +508,13 @@ impl GitView {
         let unsaved = self.unsaved.clone();
         self.spawn(move |r| {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            if a.first() == Some(&"switch") {
-                Msg::Checkout(label, git::switch(&r, &a, &unsaved))
+            if a.first() == Some(&"checkout") {
+                let result = match history_tip {
+                    Some(HistoryTarget::Branch(tip)) => history_checkout::verify_tip(&r, &tip, &args).and_then(|()| git::switch_at_tip(&r, &a, &unsaved, &tip.hash)),
+                    Some(HistoryTarget::Commit(oid)) => git::switch_at_tip(&r, &a, &unsaved, &oid),
+                    None => git::switch(&r, &a, &unsaved),
+                };
+                Msg::Checkout(label, result)
             } else {
                 Msg::Op(label, git::git(&r, &a))
             }
@@ -505,9 +538,14 @@ impl GitView {
                             self.load_log();
                         }
                     }
+                    self.branches_loading = false;
+                    self.branches_error = None;
                     self.branches = branches;
                 }
-                Msg::Branches(g, Err(e)) if g == self.branches_gen => self.err = Some(e),
+                Msg::Branches(g, Err(e)) if g == self.branches_gen => {
+                    self.branches_loading = false;
+                    self.branches_error = Some(e);
+                }
                 Msg::Branches(..) => {}
                 Msg::Status(g, result) if g == self.status_gen => match result {
                     Ok(status) => self.update_status(status),
@@ -571,6 +609,20 @@ impl GitView {
                     }
                 }
                 Msg::Diff(..) => {}
+                Msg::HistoryRefs(hash, result, status) => {
+                    self.status_gen += 1;
+                    self.status = status.map(Arc::new);
+                    self.busy = None;
+                    match result {
+                        Ok(branches) => {
+                            self.branches_loading = false;
+                            self.branches_error = None;
+                            self.branches = branches;
+                            self.resolve_history_checkout(&hash);
+                        }
+                        Err(e) => self.checkout_error = Some(e),
+                    }
+                }
                 Msg::Checkout(label, r) => {
                     self.busy = None;
                     match r {
@@ -625,7 +677,11 @@ impl GitView {
     }
 
     fn ask_checkout(&mut self, b: &Branch) {
-        let (args, target) = git::switch_args(b, &self.branches);
+        let plan = git::switch_args(b, &self.branches);
+        self.ask_checkout_with_args(b, plan, None);
+    }
+
+    fn ask_checkout_with_args(&mut self, b: &Branch, (args, target): (Vec<String>, String), history_tip: Option<Branch>) {
         if b.kind != RefKind::Tag {
             if let Some(used) = self.branches.iter().find(|x| x.kind == RefKind::Local && x.name == target && !x.head && !x.worktree.is_empty()) {
                 self.occupied_worktree = Some((target, used.worktree.clone()));
@@ -646,7 +702,13 @@ impl GitView {
             body.push_str("\n\n");
             body.push_str(&tf("工作区有 {} 个未提交的更改。git 会尽量把它们带过去；如果有冲突会拒绝切换，不会丢失修改。", &[&n]));
         }
+        let history_tip = history_tip.map(HistoryTarget::Branch);
+        if history_tip.is_some() && self.status.as_ref().is_some_and(|s| s.files.is_empty()) && !self.unsaved.iter().any(|p| self.root.as_ref().is_some_and(|r| p.starts_with(r))) {
+            self.run_checked_op(tf("切换到 {}", &[&target]), args, history_tip);
+            return;
+        }
         self.confirm = Some(Confirm {
+            history_tip,
             title: t("切换分支"),
             body,
             ok: t("切换"),
@@ -751,7 +813,7 @@ impl GitView {
             } else if narrow && self.sel == Sel::Work {
                 self.work_panel(ui, true);
             } else {
-                self.commit_list(ui, !sidebar);
+                self.commit_list(ui, !sidebar, narrow);
             }
         });
         if let Some(message) = &self.checkout_error {
@@ -765,6 +827,7 @@ impl GitView {
                 self.checkout_error = None;
             }
         }
+        self.history_choice_window(ctx);
         self.occupied_worktree_modal(ctx);
         self.confirm_modal(ctx);
         self.tag_window(ctx);
@@ -923,63 +986,107 @@ impl GitView {
             if r.clicked() {
                 self.show_history();
             }
+            self.branch_sections(ui, false);
             self.side_extra(ui);
-            let f = self.branch_filter.to_lowercase();
-            let mut act: Option<(Branch, bool)> = None;
-            for (kind, title) in [(RefKind::Local, t("本地分支")), (RefKind::Remote, t("远程分支")), (RefKind::Tag, t("标签"))] {
-                let list: Vec<&Branch> = self.branches.iter().filter(|b| b.kind == kind && (f.is_empty() || b.name.to_lowercase().contains(&f))).collect();
-                let open = match kind {
-                    RefKind::Local => &mut self.open_local,
-                    RefKind::Remote => &mut self.open_remote,
-                    RefKind::Tag => &mut self.open_tags,
-                };
-                if section_header(ui, &title, list.len(), *open || !f.is_empty()).clicked() {
-                    *open = !*open;
-                }
-                if !*open && f.is_empty() {
-                    continue;
-                }
-                for b in list.iter().take(500) {
-                    let r = branch_row(ui, b, self.scope.as_ref().is_some_and(|s| s.refname == b.refname));
-                    if r.double_clicked() {
-                        act = Some(((*b).clone(), true));
-                    } else if r.clicked() {
-                        act = Some(((*b).clone(), false));
-                    }
-                    r.context_menu(|ui| {
-                        if !b.head && ui.button(t("切换到此分支…")).clicked() {
-                            act = Some(((*b).clone(), true));
-                            ui.close_menu();
-                        }
-                        if ui.button(t("只看此分支的提交")).clicked() {
-                            act = Some(((*b).clone(), false));
-                            ui.close_menu();
-                        }
-                        if ui.button(t("复制名称")).clicked() {
-                            ui.ctx().copy_text(b.name.clone());
-                            ui.close_menu();
-                        }
-                    });
-                }
-                ui.add_space(4.0);
-            }
-            if let Some((b, checkout)) = act {
-                if checkout && !b.head {
-                    self.ask_checkout(&b);
-                } else {
-                    self.show_narrow_commit = false;
-                    self.scope = Some(b.clone());
-                    self.reset_log();
-                    self.sel = Sel::None;
-                    self.info = None;
-                    self.diff = None;
-                    self.file_sel = None;
-                }
-            }
         });
     }
 
+    fn branch_sections(&mut self, ui: &mut Ui, picker: bool) {
+        if let Some(error) = &self.branches_error {
+            ui.colored_label(WARN(), error);
+            if ui.small_button(t("刷新")).clicked() {
+                self.load_branches();
+            }
+            if self.branches.is_empty() {
+                return;
+            }
+        } else if self.branches_loading && self.branches.is_empty() {
+            ui.weak(t("加载中…"));
+            return;
+        }
+        let f = self.branch_filter.to_lowercase();
+        let mut act: Option<(Branch, bool)> = None;
+        for (kind, title) in [(RefKind::Local, t("本地分支")), (RefKind::Remote, t("远程分支")), (RefKind::Tag, t("标签"))] {
+            let list: Vec<&Branch> = self.branches.iter().filter(|b| b.kind == kind && (f.is_empty() || b.name.to_lowercase().contains(&f))).collect();
+            let open = match kind {
+                RefKind::Local => &mut self.open_local,
+                RefKind::Remote => &mut self.open_remote,
+                RefKind::Tag => &mut self.open_tags,
+            };
+            if section_header(ui, &title, list.len(), *open || !f.is_empty()).clicked() {
+                *open = !*open;
+            }
+            if !*open && f.is_empty() {
+                continue;
+            }
+            if list.is_empty() && self.branches_error.is_none() {
+                if !f.is_empty() {
+                    ui.weak(t("没有匹配项"));
+                } else if kind == RefKind::Remote {
+                    ui.weak(t("没有已获取的远程分支"));
+                    if ui.add_enabled(self.busy.is_none(), egui::Button::new(t("获取远程分支"))).on_hover_text("git fetch --all").clicked() {
+                        self.run_op(t("获取远程分支"), vec!["fetch".into(), "--all".into()]);
+                    }
+                } else {
+                    ui.weak(t("还没有结果"));
+                }
+                continue;
+            }
+            // Keep the full scroll range, but only construct widgets for visible refs.
+            let stride = BRANCH_ROW_H + ui.spacing().item_spacing.y;
+            let top = ui.next_widget_position().y;
+            let clip = ui.clip_rect();
+            let first = (((clip.top() - top) / stride).floor() as usize).min(list.len());
+            let end = (((clip.bottom() - top) / stride).ceil() as usize).clamp(first, list.len());
+            ui.add_space(first as f32 * stride);
+            ui.skip_ahead_auto_ids(first);
+            for b in &list[first..end] {
+                let r = branch_row(ui, b, self.scope.as_ref().is_some_and(|s| s.refname == b.refname), picker);
+                if self.busy.is_none() && (r.double_clicked() || (picker && r.clicked() && !b.head)) {
+                    act = Some(((*b).clone(), true));
+                } else if r.clicked() && (!picker || b.head) {
+                    act = Some(((*b).clone(), false));
+                }
+                r.context_menu(|ui| {
+                    if !b.head && ui.add_enabled(self.busy.is_none(), egui::Button::new(t("切换到此分支…"))).clicked() {
+                        act = Some(((*b).clone(), true));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("只看此分支的提交")).clicked() {
+                        act = Some(((*b).clone(), false));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("复制名称")).clicked() {
+                        ui.ctx().copy_text(b.name.clone());
+                        ui.close_menu();
+                    }
+                });
+            }
+            let remaining = list.len() - end;
+            ui.add_space(remaining as f32 * stride);
+            ui.skip_ahead_auto_ids(remaining);
+            ui.add_space(4.0);
+        }
+        if let Some((b, checkout)) = act {
+            if picker {
+                ui.close_menu();
+            }
+            if checkout && !b.head {
+                self.ask_checkout(&b);
+            } else {
+                self.show_narrow_commit = false;
+                self.scope = Some(b.clone());
+                self.reset_log();
+                self.sel = Sel::None;
+                self.info = None;
+                self.diff = None;
+                self.file_sel = None;
+            }
+        }
+    }
+
     fn show_work(&mut self) {
+        self.history_click = None;
         if self.sel != Sel::Work {
             self.sel = Sel::Work;
             self.diff = None;
@@ -988,6 +1095,7 @@ impl GitView {
     }
 
     fn show_history(&mut self) {
+        self.history_click = None;
         self.show_narrow_commit = false;
         let scoped = self.scope.take().is_some();
         if scoped || matches!(self.sel, Sel::Work | Sel::Sizes) {
@@ -1009,32 +1117,18 @@ impl GitView {
     // ------------------------------------------------------------ 中间：提交图谱
 
     fn compact_branch_picker(&mut self, ui: &mut Ui) {
-        let mut target = None;
         ui.menu_button(t("切换分支"), |ui| {
+            ui.set_width(260.0);
             ui.add(egui::TextEdit::singleline(&mut self.branch_filter).hint_text(t("筛选分支…")));
-            let query = self.branch_filter.to_lowercase();
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                for branch in self.branches.iter().filter(|b| b.name.to_lowercase().contains(&query)) {
-                    let label = match branch.kind {
-                        RefKind::Local => t("本地分支"),
-                        RefKind::Remote => t("远程分支"),
-                        RefKind::Tag => t("标签"),
-                    };
-                    if ui.add_enabled(!branch.head && self.busy.is_none(), egui::Button::new(format!("{label} · {}", branch.name))).clicked() {
-                        target = Some(branch.clone());
-                        ui.close_menu();
-                    }
-                }
+            egui::ScrollArea::vertical().id_salt("git-branch-picker").max_height(280.0).show(ui, |ui| {
+                self.branch_sections(ui, true);
             });
         })
         .response
         .on_hover_text(self.head_name());
-        if let Some(target) = target {
-            self.ask_checkout(&target);
-        }
     }
 
-    fn commit_list(&mut self, ui: &mut Ui, work_button: bool) {
+    fn commit_list(&mut self, ui: &mut Ui, work_button: bool, narrow: bool) {
         if work_button && self.sel != Sel::Work {
             let n = self.dirty_count();
             if nav_row(ui, Icon::Edit, &t("工作区更改"), (n > 0).then(|| n.to_string()), false, WARN()).clicked() {
@@ -1153,7 +1247,7 @@ impl GitView {
                 }
                 let graph_width = gw.min(w * 0.28);
                 let graph_rect = Rect::from_min_size(rect.min, vec2(graph_width, ROW_H));
-                draw_graph_row(&p.with_clip_rect(graph_rect), rect, g, c.parents.len() > 1, c.hash.starts_with(&head_hash) && !head_hash.is_empty());
+                draw_graph_row(&p.with_clip_rect(graph_rect), rect, g, c.parents.len() > 1, c.hash == head_hash);
                 let mut right = rect.right() - 12.0;
                 let y = rect.center().y;
                 if w >= 320.0 {
@@ -1189,7 +1283,9 @@ impl GitView {
                 sp.text(pos2(x + 2.0, y), Align2::LEFT_CENTER, &c.subject, FontId::proportional(13.0), col);
                 let resp = resp.on_hover_text(format!("{}\n{} · {}\n{}", c.subject, c.author, absolute(c.time), c.refs.join(", ")));
 
-                if resp.clicked() {
+                if resp.double_clicked() && self.history_click.as_ref().is_some_and(|(hash, at)| hash == &c.hash && Instant::now() <= *at) {
+                    menu = Some((i, 2));
+                } else if resp.clicked() {
                     clicked = Some(i);
                 }
                 resp.context_menu(|ui| {
@@ -1201,7 +1297,7 @@ impl GitView {
                         menu = Some((i, 1));
                         ui.close_menu();
                     }
-                    if ui.button(t("检出此提交（分离头指针）…")).clicked() {
+                    if ui.button(t("检出此提交…")).clicked() {
                         menu = Some((i, 2));
                         ui.close_menu();
                     }
@@ -1215,9 +1311,22 @@ impl GitView {
         });
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("git-log-off"), out.state.offset.y));
         if let Some(i) = clicked {
-            self.show_narrow_commit = true;
-            let h = self.commits[i].hash.clone();
-            self.select_commit(&h);
+            let hash = self.commits[i].hash.clone();
+            let delay = Duration::from_secs_f64(ui.ctx().options(|o| o.input_options.max_double_click_delay));
+            self.history_click = Some((hash.clone(), Instant::now() + delay));
+            if narrow {
+                ui.ctx().request_repaint_after(delay);
+            }
+            self.select_commit(&hash);
+        }
+        if menu.is_some() {
+            self.history_click = None;
+        } else if self.history_click.as_ref().is_some_and(|(_, at)| Instant::now() >= *at) {
+            let (hash, _) = self.history_click.take().unwrap();
+            if narrow && self.sel == Sel::Commit(hash) {
+                self.show_narrow_commit = true;
+                ui.ctx().request_repaint();
+            }
         }
         if let Some((i, what)) = menu {
             let c = &self.commits[i];
@@ -1231,14 +1340,7 @@ impl GitView {
                     self.toast(t("已复制"), OK());
                 }
                 _ => {
-                    let short = c.hash[..8.min(c.hash.len())].to_string();
-                    self.confirm = Some(Confirm {
-                        title: t("检出提交"),
-                        body: tf("把工作区切换到提交 {}（分离头指针），适合查看或调试旧版本。之后可以在左侧双击任意分支切回去。", &[&short]),
-                        ok: t("检出"),
-                        args: vec!["switch".into(), "--no-overwrite-ignore".into(), "--detach".into(), "--".into(), c.hash.clone()],
-                        label: tf("检出 {}", &[&short]),
-                    });
+                    self.request_history_checkout(c.hash.clone());
                 }
             }
         }
@@ -1284,6 +1386,9 @@ impl GitView {
                         if hash_chip(ui, short, ACCENT()).on_hover_text(t("点击复制完整哈希")).clicked() {
                             ui.ctx().copy_text(c.hash.clone());
                             self.events.push(GitEvt::Toast(t("已复制"), OK()));
+                        }
+                        if ui.small_button(t("检出此提交…")).clicked() {
+                            self.request_history_checkout(c.hash.clone());
                         }
                         for p in &c.parents {
                             let r = hash_chip(ui, &format!("← {}", &p[..7.min(p.len())]), TEXT3()).on_hover_text(t("父提交，点击跳转"));
@@ -1834,7 +1939,7 @@ impl GitView {
         match done {
             Some(true) => {
                 let c = self.confirm.take().unwrap();
-                self.run_op(c.label, c.args);
+                self.run_checked_op(c.label, c.args, c.history_tip);
             }
             Some(false) => self.confirm = None,
             None => {}
@@ -2029,8 +2134,8 @@ fn section_header(ui: &mut Ui, title: &str, n: usize, open: bool) -> egui::Respo
     resp
 }
 
-fn branch_row(ui: &mut Ui, b: &Branch, active: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+fn branch_row(ui: &mut Ui, b: &Branch, active: bool, picker: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), BRANCH_ROW_H), Sense::click());
     let p = ui.painter();
     if active {
         p.rect_filled(r, 0.0, VIOLET().gamma_multiply(0.12));
@@ -2093,7 +2198,16 @@ fn branch_row(ui: &mut Ui, b: &Branch, active: bool) -> egui::Response {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let tip = format!("{}\n{} · {}\n{}", b.name, b.hash, absolute(b.time), b.subject);
-    resp.on_hover_text(format!("{tip}\n\n{}", t("单击：只看这个分支的提交  ·  双击：切换到此分支")))
+    let hint = if picker {
+        if b.head {
+            t("只看此分支的提交")
+        } else {
+            t("切换到此分支…")
+        }
+    } else {
+        t("单击：只看这个分支的提交  ·  双击：切换到此分支")
+    };
+    resp.on_hover_text(format!("{tip}\n\n{hint}"))
 }
 
 /// 合并冲突中的文件（porcelain 的 UU / AA / DD / AU / UA / DU / UD）
@@ -2216,4 +2330,103 @@ fn absolute(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
         .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod branch_layout_tests {
+    use super::*;
+
+    #[test]
+    fn scrolling_reaches_last_branch_beyond_five_hundred_refs() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let mut view = GitView::new(GitSettings::default(), ctx.clone());
+        for i in 0..750 {
+            view.branches.push(Branch {
+                kind: RefKind::Remote,
+                name: format!("origin/topic-{i}"),
+                ..Default::default()
+            });
+        }
+        for offset in [None, Some(1_000_000.0), None] {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut area = egui::ScrollArea::vertical().max_height(180.0);
+                    if let Some(offset) = offset {
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                    area.show(ui, |ui| {
+                        view.branch_sections(ui, false);
+                    });
+                });
+            });
+            let visible: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| {
+                    let egui::Shape::Text(t) = &clipped.shape else { return None };
+                    let name = t.galley.text();
+                    (name.starts_with("origin/") && clipped.clip_rect.intersects(t.visual_bounding_rect())).then_some(name)
+                })
+                .collect();
+            assert!(visible.len() < 12);
+            if visible.contains(&"origin/topic-749") {
+                return;
+            }
+        }
+        panic!("Last remote branch was not visible after scrolling to the bottom");
+    }
+
+    #[test]
+    fn wide_and_compact_layouts_expose_local_and_fetched_remote_branches() {
+        for (width, compact, sidebar) in [(1200.0, false, true), (1000.0, true, false), (520.0, false, false)] {
+            let ctx = egui::Context::default();
+            crate::theme::load_fonts(&ctx);
+            let mut view = GitView::new(GitSettings::default(), ctx.clone());
+            view.root = Some(PathBuf::from("branch-layout-test"));
+            for (kind, name) in [(RefKind::Local, "topic-local"), (RefKind::Remote, "origin/topic-remote")] {
+                view.branches.push(Branch {
+                    kind,
+                    name: name.into(),
+                    ..Default::default()
+                });
+            }
+            let mut frame = |events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| view.ui_in(ui, &[], compact));
+                });
+                output
+                    .shapes
+                    .into_iter()
+                    .filter_map(|shape| {
+                        let egui::Shape::Text(text) = shape.shape else { return None };
+                        let rect = text.visual_bounding_rect();
+                        rect.intersects(shape.clip_rect).then(|| (text.galley.text().to_owned(), rect.center()))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut labels = frame(vec![]);
+            if !sidebar {
+                let pos = labels.iter().find(|(s, _)| s == &t("切换分支")).unwrap().1;
+                frame(vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }]);
+                }
+                labels = frame(vec![]);
+            }
+            for name in ["topic-local", "origin/topic-remote"] {
+                assert!(labels.iter().any(|(s, _)| s == name), "{width}px: {name} missing from {labels:?}");
+            }
+        }
+    }
 }

@@ -8,6 +8,9 @@ use std::process::Command;
 pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let mut c = Command::new("git");
     c.env("GIT_TERMINAL_PROMPT", "0"); // 需要密码时直接失败，不要卡住等输入
+    if args.first() == Some(&"status") {
+        c.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     c.arg("-C").arg(root).args(["-c", "core.quotepath=off", "-c", "color.ui=never"]).args(args);
     #[cfg(windows)]
     {
@@ -61,12 +64,32 @@ pub enum RefKind {
 }
 
 pub fn branches(root: &Path) -> Result<Vec<Branch>, String> {
-    let fmt = "%(refname)%00%(symref)%00%(HEAD)%00%(objectname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)%00%(contents:subject)%00%(upstream)%00%(worktreepath)";
-    let out = git(root, &["for-each-ref", &format!("--format={fmt}"), "--sort=-committerdate", "refs/heads", "refs/remotes", "refs/tags"])?;
+    let fmt = "--format=%(refname)%00%(symref)%00%(HEAD)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:raw)%00%(contents:subject)%00%(upstream)";
+    let list = |format: &str| git(root, &["for-each-ref", format, "--sort=-committerdate", "refs/heads", "refs/remotes", "refs/tags"]);
+    let mut occupied = std::collections::HashMap::new();
+    let out = match list(&format!("{fmt}%00%(worktreepath)")) {
+        Ok(out) => out,
+        Err(_) => {
+            // Git before 2.23 lacks the worktreepath atom.
+            let out = list(fmt)?;
+            // Refs remain usable if this Git lacks porcelain worktree listing.
+            // Checkout itself enforces worktree ownership.
+            let trees = git(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+            for record in trees.split("\n\n") {
+                let mut lines = record.lines();
+                if let Some(path) = lines.next().and_then(|s| s.strip_prefix("worktree ")) {
+                    if let Some(branch) = lines.find_map(|s| s.strip_prefix("branch ")) {
+                        occupied.insert(branch.to_owned(), path.to_owned());
+                    }
+                }
+            }
+            out
+        }
+    };
     let mut v = vec![];
     for l in out.lines() {
         let f: Vec<&str> = l.split('\0').collect();
-        if f.len() < 10 || !f[1].is_empty() {
+        if f.len() < 9 || !f[1].is_empty() {
             continue;
         }
         let (kind, name) = if let Some(n) = f[0].strip_prefix("refs/heads/") {
@@ -87,33 +110,49 @@ pub fn branches(root: &Path) -> Result<Vec<Branch>, String> {
             hash: f[3].into(),
             upstream: f[4].into(),
             upstream_ref: f[8].into(),
-            worktree: f[9].into(),
+            worktree: f.get(9).map(|s| s.to_string()).or_else(|| occupied.remove(f[0])).unwrap_or_default(),
             ahead,
             behind,
             gone,
-            time: f[6].parse().unwrap_or(0),
+            time: f[6].split_whitespace().next().and_then(|seconds| seconds.parse().ok()).unwrap_or(0),
             subject: f[7].into(),
         });
     }
     Ok(v)
 }
 
+pub fn detach_args(revision: &str) -> Vec<String> {
+    // The revision expression cannot also name a local branch. Classic checkout
+    // otherwise prefers refs/heads/<argument> even when --detach is explicit.
+    vec!["checkout".into(), "--no-overwrite-ignore".into(), "--detach".into(), format!("{revision}^{{commit}}"), "--".into()]
+}
+
 pub fn switch_args(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
-    let local_switch = |name: &str| (vec!["switch".into(), "--no-overwrite-ignore".into(), "--no-guess".into(), "--".into(), name.into()], name.into());
+    branch_checkout_args(b, branches, false)
+}
+
+pub fn switch_args_at_tip(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
+    branch_checkout_args(b, branches, true)
+}
+
+fn branch_checkout_args(b: &Branch, branches: &[Branch], require_tip: bool) -> (Vec<String>, String) {
+    let local_switch = |name: &str| (vec!["checkout".into(), "--no-overwrite-ignore".into(), "--no-guess".into(), name.into(), "--".into()], name.into());
     match b.kind {
         RefKind::Local => local_switch(&b.name),
-        RefKind::Tag => (vec!["switch".into(), "--no-overwrite-ignore".into(), "--detach".into(), "--".into(), b.refname.clone()], b.name.clone()),
+        RefKind::Tag => (detach_args(&b.refname), b.name.clone()),
         RefKind::Remote => {
             let local = b.name.split_once('/').map_or(b.name.as_str(), |(_, branch)| branch);
             let locals = || branches.iter().filter(|x| x.kind == RefKind::Local);
             if let Some(tracker) = locals()
-                .filter(|x| x.upstream_ref == b.refname)
+                .filter(|x| x.upstream_ref == b.refname && (!require_tip || x.hash == b.hash))
                 .min_by_key(|x| (!x.head && !x.worktree.is_empty(), !x.head, x.name != local))
             {
                 return local_switch(&tracker.name);
             }
             let available = |name: &str| {
                 !name.starts_with('-')
+                    && name != "@"
+                    && name != "HEAD"
                     && !locals().any(|x| x.name == name || x.name.strip_prefix(name).is_some_and(|s| s.starts_with('/')) || name.strip_prefix(x.name.as_str()).is_some_and(|s| s.starts_with('/')))
             };
             let target = if available(local) {
@@ -121,17 +160,18 @@ pub fn switch_args(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
             } else {
                 // A same-name local branch may track another remote. Don't switch to it or reset it.
                 let base = b.name.replace('/', "-");
+                let base = if base.starts_with('-') { format!("remote{base}") } else { base };
                 (1..).map(|i| if i == 1 { base.clone() } else { format!("{base}-{i}") }).find(|n| available(n)).unwrap()
             };
             (
                 vec![
-                    "switch".into(),
+                    "checkout".into(),
                     "--no-overwrite-ignore".into(),
-                    "-c".into(),
+                    "-b".into(),
                     target.clone(),
                     "--track".into(),
-                    "--".into(),
                     b.refname.clone(),
+                    "--".into(),
                 ],
                 target,
             )
@@ -141,10 +181,44 @@ pub fn switch_args(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
 
 /// Git protects worktree changes, but cannot see unsaved editor buffers.
 pub fn switch(root: &Path, args: &[&str], unsaved: &[PathBuf]) -> Result<String, String> {
+    checkout(root, args, unsaved, None)
+}
+
+pub fn switch_at_tip(root: &Path, args: &[&str], unsaved: &[PathBuf], expected_tip: &str) -> Result<String, String> {
+    checkout(root, args, unsaved, Some(expected_tip))
+}
+
+fn checkout(root: &Path, args: &[&str], unsaved: &[PathBuf], expected_tip: Option<&str>) -> Result<String, String> {
+    let target = match args {
+        ["checkout", "--no-overwrite-ignore", "--no-guess", name, "--"] => {
+            if name.starts_with('-') || matches!(*name, "@" | "HEAD") {
+                return Err(tf("无法安全切换到分支 {}", &[name]));
+            }
+            let full = format!("refs/heads/{name}");
+            git(root, &["show-ref", "--verify", "--quiet", &full])?;
+            full
+        }
+        ["checkout", "--no-overwrite-ignore", "--detach", revision, "--"] if !revision.starts_with('-') => revision.to_string(),
+        ["checkout", "--no-overwrite-ignore", "-b", _, "--track", remote, "--"] if remote.starts_with("refs/remotes/") => {
+            let shadow = format!("refs/heads/{remote}");
+            if git(root, &["for-each-ref", "--count=1", "--format=%(refname)", &shadow])?.trim_end() == shadow {
+                return Err(tf("无法安全切换到分支 {}", &[remote]));
+            }
+            remote.to_string()
+        }
+        _ => return Err(t("缺少目标分支").to_string()),
+    };
+    // Classic checkout can clear a resolved but unfinished merge or interrupt a
+    // rebase. These markers are per worktree, including for linked worktrees.
+    let git_dir = git(root, &["rev-parse", "--git-dir"])?;
+    let git_dir = root.join(git_dir.trim_end_matches(['\r', '\n']));
+    for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "rebase-merge", "rebase-apply", "BISECT_LOG"] {
+        if git_dir.join(marker).try_exists().map_err(|err| err.to_string())? {
+            return Err(tf("请先完成或中止当前 Git 操作（{}）", &[&marker]));
+        }
+    }
     let paths: Vec<_> = unsaved.iter().filter_map(|p| p.strip_prefix(root).ok()).collect();
     if !paths.is_empty() {
-        let target = args.last().ok_or_else(|| t("缺少目标分支"))?;
-        let target = if args.contains(&"--no-guess") { format!("refs/heads/{target}") } else { target.to_string() };
         let mut diff = vec!["--literal-pathspecs", "diff", "--cached", "--no-renames", "--name-only", "-z", &target, "--"];
         for path in &paths {
             diff.push(path.to_str().ok_or_else(|| t("请先保存未保存的文件"))?);
@@ -153,6 +227,12 @@ pub fn switch(root: &Path, args: &[&str], unsaved: &[PathBuf]) -> Result<String,
         if !changed.is_empty() {
             let files = changed.trim_end_matches('\0').replace('\0', ", ");
             return Err(format!("{}\n{}", tf("目标版本会更改尚未保存的文件：{}", &[&files]), t("请先保存未保存的文件")));
+        }
+    }
+    if let Some(expected) = expected_tip {
+        let actual = git(root, &["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
+        if actual.trim_end() != expected {
+            return Err(t("分支位置已更改，请刷新后重试").to_owned());
         }
     }
     git(root, args)
@@ -354,7 +434,7 @@ pub struct StatusFile {
 }
 
 pub fn status(root: &Path) -> Result<Status, String> {
-    let out = git(root, &["--no-optional-locks", "status", "--porcelain=v1", "-b", "-uall"])?;
+    let out = git(root, &["status", "--porcelain", "-b", "-uall"])?;
     let mut s = Status::default();
     for l in out.lines() {
         if let Some(b) = l.strip_prefix("## ") {
@@ -538,19 +618,20 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
         let run = |args: &[&str]| git(root, args).unwrap();
-        run(&["init", "-q", "-b", "main"]);
+        run(&["init", "-q"]);
+        run(&["symbolic-ref", "HEAD", "refs/heads/main"]);
         run(&["config", "user.name", "Tester"]);
         run(&["config", "user.email", "tester@example.invalid"]);
         std::fs::write(root.join(".gitignore"), "board.local\n").unwrap();
         std::fs::write(root.join("main.c"), "base").unwrap();
         run(&["add", "."]);
         run(&["commit", "-qm", "base"]);
-        run(&["switch", "-qc", "topic"]);
+        run(&["checkout", "-qb", "topic"]);
         std::fs::write(root.join("main.c"), "topic").unwrap();
         std::fs::write(root.join("board.local"), "tracked").unwrap();
         run(&["add", "-f", "board.local"]);
         run(&["commit", "-qam", "topic"]);
-        run(&["switch", "-q", "main"]);
+        run(&["checkout", "-q", "main"]);
         let refs = branches(root).unwrap();
         let topic = refs.iter().find(|b| b.name == "topic").unwrap();
         let (args, _) = switch_args(topic, &refs);
@@ -566,7 +647,7 @@ mod tests {
         assert_eq!(std::fs::read(root.join("main.c")).unwrap(), b"on disk changes");
         std::fs::write(root.join("main.c"), "base").unwrap();
         let other = tempfile::tempdir().unwrap();
-        run(&["worktree", "add", "--quiet", other.path().to_str().unwrap(), "topic"]);
+        run(&["worktree", "add", other.path().to_str().unwrap(), "topic"]);
         assert!(switch(root, &args, &[]).is_err());
         run(&["remote", "add", "origin", "."]);
         run(&["update-ref", "refs/remotes/origin/topic", "refs/heads/topic"]);
@@ -582,6 +663,39 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join(".gitignore")).unwrap(), "board.local\nlocal.log\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn checkout_without_switch_or_worktree_atom() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let shim = bin.path().join("git");
+        std::fs::write(
+            &shim,
+            r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    switch|*'%(worktreepath)'*) echo "unsupported by old Git: $arg" >&2; exit 1 ;;
+  esac
+done
+PATH="$QCCOM_TEST_REAL_PATH" exec git "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let real_path = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths(std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&real_path))).unwrap();
+        for test in ["real_repo", "switch_protects_ignored_files_buffers_and_other_worktrees"] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("git::tests::{test}"), "--nocapture"])
+                .env("PATH", &path)
+                .env("QCCOM_TEST_REAL_PATH", &real_path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+    }
+
     #[test]
     fn real_repo() {
         // 在临时目录建一个小仓库，确认整套命令能跑通
@@ -589,9 +703,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let run = |a: &[&str]| git(&dir, a).unwrap();
-        if git(&dir, &["init", "-q", "-b", "main"]).is_err() {
+        if git(&dir, &["init", "-q"]).is_err() {
             return; // 没装 git 的环境跳过
         }
+        run(&["symbolic-ref", "HEAD", "refs/heads/main"]);
         run(&["config", "user.email", "t@t"]);
         run(&["config", "user.name", "tester"]);
         std::fs::write(dir.join("a.c"), "int a;\n").unwrap();
@@ -612,7 +727,9 @@ mod tests {
         let st = status(&dir).unwrap();
         assert!(st.files.iter().any(|f| f.path == "new.txt" && f.x == '?'));
 
+        assert_eq!(bs.iter().find(|b| b.head).unwrap().time, l[0].time);
         run(&["tag", "dev", "main"]);
+        run(&["branch", "refs/tags/dev", "refs/heads/dev"]);
         run(&["branch", "feature/HEAD", "main"]);
         run(&["remote", "add", "origin", "."]);
         run(&["update-ref", "refs/remotes/origin/dev", "main"]);
@@ -636,6 +753,27 @@ mod tests {
         checkout(RefKind::Local, "main");
         assert_eq!(checkout(RefKind::Remote, "origin/dev"), "origin-dev");
         assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "x\n");
+        // History checkout must land on the selected commit even if a tracker diverged.
+        run(&["update-ref", "refs/remotes/origin/dev", "refs/heads/dev"]);
+        let refs = branches(&dir).unwrap();
+        let remote = refs.iter().find(|b| b.name == "origin/dev").unwrap();
+        let (args, target) = switch_args_at_tip(remote, &refs);
+        assert_eq!(target, "origin-dev-2");
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        assert!(switch_at_tip(&dir, &args, &[], l[1].hash.as_str()).is_err());
+        assert_eq!(run(&["symbolic-ref", "HEAD"]).trim(), "refs/heads/origin-dev");
+        switch_at_tip(&dir, &args, &[], &remote.hash).unwrap();
+        assert_eq!(run(&["rev-parse", "HEAD"]).trim(), remote.hash);
+        let args = detach_args(&l[1].hash);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let marker = dir.join(".git/MERGE_HEAD");
+        std::fs::write(&marker, &l[1].hash).unwrap();
+        assert!(switch(&dir, &args, &[]).is_err());
+        assert!(marker.is_file());
+        std::fs::remove_file(marker).unwrap();
+        switch(&dir, &args, &[]).unwrap();
+        assert!(git(&dir, &["symbolic-ref", "-q", "HEAD"]).is_err());
+        assert_eq!(run(&["rev-parse", "HEAD"]).trim(), l[1].hash);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

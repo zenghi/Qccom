@@ -1,6 +1,11 @@
 # Changelog
 
-## 2.0.0 (unreleased)
+## 2.0.1 (unreleased)
+
+- Restore branch listing on older Git versions and show loading and error states in the branch browser.
+- Switch to a branch from its tip in commit history. Choose between branches that share a tip, or explicitly check out a commit with detached HEAD.
+
+## 2.0.0
 
 - Customize syntax colors separately for light and dark themes, including keywords, strings, comments, indentation guides and matching brackets.
 - Browse Git history with separate lines for commit summaries and author details. Open commit details in a dedicated view on narrow windows.

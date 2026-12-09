@@ -116,15 +116,38 @@ pub enum Evt {
     AutoBaudDone(Result<(u32, f32), String>),
 }
 
+fn command_line_port_present(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        // Virtual COM drivers may register a DOS device without a serial-class device.
+        let name: Vec<u16> = name.trim_start_matches(r"\\.\").encode_utf16().chain(Some(0)).collect();
+        let mut target = [0u16; 1024];
+        unsafe { windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), target.len() as u32) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(name).exists()
+    }
+}
+
 /// 每秒扫描一次端口，列表有变化才通知 UI（热插拔）。
-pub fn spawn_port_scanner(tx: Sender<Vec<PortEntry>>, ctx: egui::Context) {
+pub fn spawn_port_scanner(extra_port: Option<String>, tx: Sender<Vec<PortEntry>>, ctx: egui::Context) {
     thread::Builder::new()
         .name("port-scan".into())
         .spawn(move || {
             let mut last: Option<Vec<PortEntry>> = None;
             loop {
                 // An enumeration error is not a report that every device disappeared.
-                if let Ok(list) = try_scan_ports() {
+                if let Ok(mut list) = try_scan_ports() {
+                    // Track explicitly requested virtual ports even when the serial class omits them.
+                    if let Some(name) = extra_port.as_ref().filter(|p| command_line_port_present(p)) {
+                        if !list.iter().any(|p| p.name == *name || cfg!(windows) && p.name.eq_ignore_ascii_case(name)) {
+                            list.push(PortEntry {
+                                name: name.clone(),
+                                desc: t("命令行指定").into(),
+                            });
+                        }
+                    }
                     if last.as_ref() != Some(&list) {
                         if tx.send(list.clone()).is_err() {
                             return;

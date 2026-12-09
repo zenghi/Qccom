@@ -377,8 +377,6 @@ pub struct App {
     buf: LogBuf,
     ports: Vec<PortEntry>,
     ports_seen: bool,
-    /// Selected serial session waiting for its port to reappear.
-    serial_replug: Option<usize>,
     port_updates: Receiver<Vec<PortEntry>>,
     /// 命令行指定的端口（比如 Linux 的 /dev/pts/3 虚拟串口，系统扫描不到）
     extra_port: Option<String>,
@@ -625,7 +623,7 @@ impl App {
         apply(&cc.egui_ctx, s.font_size, resolve(&s.theme, &cc.egui_ctx));
         let (evt_tx, evt_rx) = mpsc::channel();
         let (port_tx, port_updates) = mpsc::channel();
-        serial::spawn_port_scanner(port_tx, cc.egui_ctx.clone());
+        serial::spawn_port_scanner(extra_port.clone(), port_tx, cc.egui_ctx.clone());
         let mut buf = LogBuf::new(s.max_lines);
         buf.frame_gap_ms = s.frame_gap_ms;
         let mut app = Self {
@@ -634,7 +632,6 @@ impl App {
             buf,
             ports: vec![],
             ports_seen: false,
-            serial_replug: None,
             port_updates,
             extra_port,
             evt_tx,
@@ -852,7 +849,7 @@ impl App {
             }
             return;
         }
-        if self.s.port.is_empty() {
+        if self.s.port.is_empty() || !self.serial_port_present(&self.s.port) {
             self.toast(t("没有可用的串口"), WARN());
             return;
         }
@@ -1006,6 +1003,17 @@ impl App {
         if let Some(port) = self.mappings.take_log_selection() {
             self.set_page(Page::Debug);
             self.choose_serial_port(&port, false);
+        }
+    }
+
+    fn auto_reconnect_changed(&mut self) {
+        if !self.s.auto_reconnect {
+            for slot in self.serial_tabs.clone() {
+                self.with_session(slot, |app| {
+                    app.reconnect = None;
+                    app.sniff.reconnect = None;
+                });
+            }
         }
     }
 
@@ -1248,16 +1256,22 @@ impl App {
                     if self.sniff.conn.take().is_some() {
                         self.flush_sniff();
                         if let Some(e) = reason {
+                            if self.s.auto_reconnect && self.conn.is_some() {
+                                self.sniff.reconnect = Some(Instant::now());
+                            }
                             self.buf.sys(tf("✗ 监听口 B 断开：{}", &[&e]));
                         }
                     }
                 }
                 Evt::Closed(gen, reason) => {
-                    if gen != self.conn_gen {
+                    if gen != self.conn_gen || (self.s.transport == Transport::Serial && self.conn.is_none()) {
                         continue;
                     }
                     let was_open = self.connected.is_some();
                     let net = self.s.transport != Transport::Serial;
+                    if !net {
+                        self.close_sniff();
+                    }
                     let name = self.connected.take().unwrap_or_else(|| if net { self.s.net.label(self.s.transport) } else { self.s.port.clone() });
                     self.receive_disconnected();
                     self.conn = None;
@@ -1315,15 +1329,7 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    fn on_ports(&mut self, mut list: Vec<PortEntry>) {
-        if let Some(p) = &self.extra_port {
-            if !list.iter().any(|e| sess::serial_name_eq(&e.name, p)) {
-                list.push(PortEntry {
-                    name: p.clone(),
-                    desc: t("命令行指定").into(),
-                });
-            }
-        }
+    fn on_ports(&mut self, list: Vec<PortEntry>) {
         let new: Vec<_> = list
             .iter()
             .filter(|p| !self.ports.iter().any(|o| sess::serial_name_eq(&o.name, &p.name)))
@@ -1336,7 +1342,7 @@ impl App {
             self.note_plugs(&old, &list);
         }
         self.ports = list;
-        self.prune_missing_serial_ports(!first_scan);
+        self.reconcile_missing_serial_ports(first_scan);
         self.with_slot(0, |app| app.select_after_port_scan(first_scan, &new));
     }
 
@@ -1394,30 +1400,17 @@ impl App {
 
     fn select_after_port_scan(&mut self, first_scan: bool, new: &[String]) {
         let empty_log = self.buf.total() == self.buf.dropped;
-        let replugged = self.serial_replug.filter(|&slot| new.iter().any(|name| sess::serial_name_eq(self.serial_port_for(slot), name)));
         if !first_scan {
-            for n in new {
-                if replugged.is_none_or(|slot| !sess::serial_name_eq(self.serial_port_for(slot), n)) {
-                    self.buf.sys(tf("检测到串口 {}", &[&n]));
-                }
+            for name in new {
+                let owner = self.serial_tabs.iter().copied().find(|&slot| sess::serial_name_eq(self.serial_port_for(slot), name));
+                self.with_session(owner.unwrap_or(self.session_slot), |app| app.buf.sys(tf("检测到串口 {}", &[name])));
             }
         }
-        if let Some(slot) = replugged {
-            self.serial_replug = None;
-            self.with_session(slot, |app| {
-                app.serial_opened = true;
-                app.buf.sys(tf("检测到串口 {}", &[&app.s.port]));
-            });
-            if !self.can_send() && self.autobaud.is_none() {
-                self.use_session(slot);
-            }
-            return;
-        }
-        if self.conn.is_some() || self.autobaud.is_some() || self.reconnect.is_some() {
+        if self.conn.is_some() || self.autobaud.is_some() || self.reconnect.is_some() || !self.serial_port_present(&self.s.port) || new.iter().any(|p| sess::serial_name_eq(p, &self.s.port)) {
             return;
         }
         let free = |name: &str| !self.serial_port_busy(name) && !self.serial_tabs.iter().any(|&slot| slot != self.session_slot && sess::serial_name_eq(self.serial_port_for(slot), name));
-        if !first_scan && self.s.follow_new_port && empty_log && self.serial_tabs.iter().filter(|&&slot| self.serial_port_present(self.serial_port_for(slot))).take(2).count() == 1 {
+        if !first_scan && self.s.follow_new_port && empty_log && self.serial_tabs.len() == 1 {
             if let Some(name) = new.iter().find(|name| free(name)) {
                 if self.serial_opened {
                     self.choose_serial_port(name, false);
@@ -2192,7 +2185,25 @@ impl App {
                 });
             }
         }
+        for &slot in &self.serial_tabs {
+            for name in [self.serial_port_for(slot), self.serial_sniff_port_for(slot)] {
+                if !self.serial_port_present(name) && !ports.iter().any(|port| sess::serial_name_eq(&port.name, name)) {
+                    ports.push(PortEntry {
+                        name: name.to_owned(),
+                        desc: String::new(),
+                    });
+                }
+            }
+        }
         ports
+    }
+
+    fn serial_choice_label(&self, name: &str, label: String) -> RichText {
+        if self.serial_port_present(name) {
+            RichText::new(label)
+        } else {
+            RichText::new(format!("{label} · {}", t("设备丢失"))).color(TEXT3())
+        }
     }
 
     fn serial_devices(&mut self, ui: &mut egui::Ui) -> bool {
@@ -2209,13 +2220,16 @@ impl App {
             let split = self.serial_split_active();
             for port in ports {
                 let slot = self.serial_sidebar_slot();
-                let selected = self.serial_port_for(slot) == port.name;
+                let selected = sess::serial_name_eq(self.serial_port_for(slot), &port.name);
                 let occupied = self.serial_port_busy(&port.name);
                 let virtual_port = self.local_vcom_owner(&port.name).is_some();
                 let alias = self.port_alias(&port.name).cloned();
                 let shared = self.is_mapping_monitor(&port.name);
                 let live = self.serial_port_connected(&port.name);
-                let status = if virtual_port {
+                let missing = !self.serial_port_present(&port.name);
+                let status = if missing {
+                    Some((t("设备丢失"), TEXT3()))
+                } else if virtual_port {
                     Some((t("虚拟串口"), ACCENT()))
                 } else if live {
                     Some((t("已连接"), OK()))
@@ -2232,7 +2246,7 @@ impl App {
                         .horizontal(|ui| {
                             let show_menu = split || selected;
                             let width = ui.available_width() - if show_menu { 34.0 } else { 0.0 };
-                            let response = serial_port_row(ui, &port, alias.as_deref(), selected, side_b, status, width.max(72.0));
+                            let response = serial_port_row(ui, &port, alias.as_deref(), selected, side_b, status, missing, width.max(72.0));
                             if show_menu {
                                 ui.menu_button("⋯", |ui| {
                                     open_network_shares |= self.serial_device_menu(ui, &port, occupied);
@@ -2275,7 +2289,11 @@ impl App {
                 for entry in ports {
                     let short = entry.name.strip_prefix("/dev/").unwrap_or(&entry.name);
                     let label = self.port_alias(&entry.name).map_or_else(|| short.to_owned(), |alias| format!("{short} · {alias}"));
-                    if ui.selectable_label(entry.name == *port, label).on_hover_text(&entry.name).clicked() {
+                    if ui
+                        .selectable_label(sess::serial_name_eq(&entry.name, port), self.serial_choice_label(&entry.name, label))
+                        .on_hover_text(&entry.name)
+                        .clicked()
+                    {
                         picked = Some(entry.name);
                         ui.close_menu();
                     }
@@ -2304,14 +2322,15 @@ impl App {
         }
         let monitor = self.local_vcom_owner(&port.name).is_some() || self.is_mapping_monitor(&port.name);
         let slot = self.serial_sidebar_slot();
-        self.with_session(slot, |app| app.port_menu(ui, port, !monitor));
+        let present = self.serial_port_present(&port.name);
+        self.with_session(slot, |app| app.port_menu(ui, port, present && !monitor));
         #[cfg(windows)]
         if qccom_tunnel::mapping::valid_com(&port.name) && (!monitor || self.mappings.has_com_share(&port.name, &self.s.mapping)) {
             ui.separator();
             let shared = self.mappings.has_com_share(&port.name, &self.s.mapping);
             let label = if shared { t("网络分享") } else { t("分享到网络") };
             if ui
-                .add_enabled(shared || !occupied, egui::Button::new(label))
+                .add_enabled(shared || present && !occupied, egui::Button::new(label))
                 .on_disabled_hover_text(t("该串口正在使用，请先断开本机连接"))
                 .clicked()
             {
@@ -2886,7 +2905,9 @@ impl App {
                 let _ = c.cmd.send(Cmd::SetRts(self.s.rts));
             }
         }
-        switch_row(ui, &mut self.s.auto_reconnect, t("拔出后自动重连"), t("设备断开后等它重新出现，自动连回去"));
+        if switch_row(ui, &mut self.s.auto_reconnect, t("拔出后自动重连"), t("设备断开后等它重新出现，自动连回去")) {
+            self.auto_reconnect_changed();
+        }
         switch_row(ui, &mut self.s.follow_new_port, t("自动选中新设备"), t("插入新串口时自动切换过去"));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -6277,7 +6298,7 @@ pub(crate) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
         .inner
 }
 
-fn serial_port_row(ui: &mut egui::Ui, port: &PortEntry, alias: Option<&str>, selected: bool, side_b: bool, status: Option<(&str, Color32)>, width: f32) -> egui::Response {
+fn serial_port_row(ui: &mut egui::Ui, port: &PortEntry, alias: Option<&str>, selected: bool, side_b: bool, status: Option<(&str, Color32)>, missing: bool, width: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &port.name));
     let fill = if selected {
@@ -6313,7 +6334,8 @@ fn serial_port_row(ui: &mut egui::Ui, port: &PortEntry, alias: Option<&str>, sel
         None => short.to_owned(),
     };
     let x = rect.left() + 23.0;
-    let mut label = egui::text::LayoutJob::simple(name, FontId::new(12.0, if selected { mono_bold() } else { FontFamily::Proportional }), TEXT(), (right - x).max(8.0));
+    let color = if missing { TEXT3() } else { TEXT() };
+    let mut label = egui::text::LayoutJob::simple(name, FontId::new(12.0, if selected { mono_bold() } else { FontFamily::Proportional }), color, (right - x).max(8.0));
     label.wrap.max_rows = 1;
     label.wrap.break_anywhere = true;
     let text = ui.fonts(|fonts| fonts.layout_job(label));

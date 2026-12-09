@@ -807,7 +807,9 @@ impl App {
 
     fn prefs_conn(&mut self, ui: &mut egui::Ui, q: &str) {
         row(ui, q, t("拔出后自动重连"), t("设备断开后等它重新出现，自动连回去"), |ui| {
-            switch(ui, &mut self.s.auto_reconnect);
+            if switch(ui, &mut self.s.auto_reconnect).changed() {
+                self.auto_reconnect_changed();
+            }
         });
         row(ui, q, t("自动选中新设备"), t("插入新串口时自动切换过去"), |ui| {
             switch(ui, &mut self.s.follow_new_port);

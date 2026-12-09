@@ -43,6 +43,7 @@ impl ResetKind {
 /// 双口监听：B 口没收完的一行
 #[derive(Default)]
 pub(super) struct Sniff {
+    pub reconnect: Option<Instant>,
     pub conn: Option<Connection>,
     pub gen: u64,
     pub pending: Vec<u8>,
@@ -308,13 +309,25 @@ impl App {
     // ------------------------------------------------------------ 双口监听
 
     pub(super) fn open_sniff(&mut self) {
+        self.try_open_sniff(false);
+    }
+
+    fn try_open_sniff(&mut self, quiet: bool) {
         self.close_sniff();
         let name = self.s.sniff_port.clone();
         if name.is_empty() || name == self.s.port {
             return;
         }
+        if !self.serial_port_present(&name) {
+            if self.s.auto_reconnect && self.conn.is_some() {
+                self.sniff.reconnect = Some(Instant::now());
+            }
+            return;
+        }
         if self.serial_port_busy(&name) {
-            self.toast(t("该串口正在使用"), WARN());
+            if !quiet {
+                self.toast(t("该串口正在使用"), WARN());
+            }
             return;
         }
         self.sniff.gen += 1;
@@ -323,6 +336,7 @@ impl App {
                 self.sniff.conn = Some(c);
                 self.buf.sys(tf("监听口 B：{}（显示为 B ›）", &[&name]));
             }
+            Err(_) if quiet => {}
             Err(e) => {
                 self.buf.sys(tf("✗ 打开监听口 B {} 失败：{}", &[&name, &e]));
                 self.toast(tf("监听口 B 打开失败：{}", &[&e]), ERR());
@@ -331,7 +345,9 @@ impl App {
     }
 
     pub(super) fn close_sniff(&mut self) {
+        self.sniff.reconnect = None;
         if let Some(c) = self.sniff.conn.take() {
+            self.sniff.gen += 1;
             let _ = c.cmd.send(Cmd::Close);
         }
         self.flush_sniff();
@@ -363,6 +379,15 @@ impl App {
     }
 
     pub(super) fn tick_sniff(&mut self) {
+        if let Some(since) = self.sniff.reconnect {
+            if self.conn.is_some() && self.serial_port_present(&self.s.sniff_port) && since.elapsed() > Duration::from_millis(600) {
+                self.try_open_sniff(true);
+                if self.sniff.conn.is_none() {
+                    self.sniff.reconnect = Some(Instant::now());
+                }
+            }
+            self.ctx.request_repaint_after(Duration::from_millis(300));
+        }
         // B 口半行超过 100 ms 没下文：先显示出来
         if self.sniff.last.is_some_and(|t| t.elapsed() > Duration::from_millis(100)) && !self.sniff.pending.is_empty() {
             self.flush_sniff();

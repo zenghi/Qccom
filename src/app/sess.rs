@@ -402,46 +402,51 @@ impl App {
         !self.ports_seen || name.is_empty() || self.ports.iter().any(|port| serial_name_eq(&port.name, name)) || self.local_vcom_owner(name).is_some() || self.is_mapping_monitor(name)
     }
 
-    pub(super) fn prune_missing_serial_ports(&mut self, remember_selection: bool) {
+    pub(super) fn reconcile_missing_serial_ports(&mut self, first_scan: bool) {
         let missing: Vec<_> = self.serial_tabs.iter().copied().filter(|&slot| !self.serial_port_present(self.serial_port_for(slot))).collect();
-        if missing.is_empty() {
-            return;
+        let missing_listeners: Vec<_> = self.serial_tabs.iter().copied().filter(|&slot| !self.serial_port_present(self.serial_sniff_port_for(slot))).collect();
+        for slot in missing_listeners {
+            self.with_session(slot, |app| {
+                if app.sniff.conn.is_some() {
+                    app.close_sniff();
+                    if app.s.auto_reconnect && app.conn.is_some() {
+                        app.sniff.reconnect = Some(Instant::now());
+                    }
+                }
+            });
         }
-        for &slot in &missing {
-            self.remove_serial_pane(slot);
+        let mut stale = Vec::new();
+        for slot in missing {
+            self.with_session(slot, |app| {
+                if app.conn.is_some() {
+                    let name = app.connected.clone().unwrap_or_else(|| app.s.port.clone());
+                    app.disconnect();
+                    // The driver can still deliver events for the removed handle after the next scan.
+                    app.conn_gen += 1;
+                    app.buf.sys(tf("已断开 {}", &[&name]));
+                    if app.s.auto_reconnect {
+                        app.reconnect = Some((name, Instant::now()));
+                    }
+                } else if first_scan && app.extra_port.as_ref().is_none_or(|p| !serial_name_eq(p, &app.s.port)) && app.reconnect.is_none() && app.lent.is_none() && app.autobaud.is_none() {
+                    stale.push(slot);
+                }
+            });
         }
-        if missing.contains(&self.selected_serial) {
-            if remember_selection && (self.serial_replug.is_none() || self.slot_online(0)) {
-                self.serial_replug = Some(self.selected_serial);
-            }
+        // Layouts restored before the first successful enumeration may name devices
+        // from another run. Only live hot-plugs retain their panes and logs.
+        if stale.contains(&self.selected_serial) {
             self.selected_serial = self
                 .serial_tabs
                 .iter()
                 .copied()
-                .find(|slot| !missing.contains(slot) && !self.serial_tab_docked(*slot))
+                .find(|slot| !stale.contains(slot) && !self.serial_tab_docked(*slot))
                 .unwrap_or_else(|| self.new_serial_log_slot());
         }
-        if missing.contains(&self.session_slot) {
+        if stale.contains(&self.session_slot) {
             self.use_session(self.selected_serial);
         }
-        for slot in missing {
-            let returning = self.serial_replug == Some(slot);
-            let waiting = self.with_session(slot, |app| {
-                if !returning && app.conn.is_none() && app.reconnect.is_none() && app.autobaud.is_none() && app.lent.is_none() {
-                    return false;
-                }
-                // Keep the settings and any pending reconnect in the background.
-                // The device tab and old log stay hidden while the port is absent.
-                app.clear();
-                app.tv.reset();
-                app.paused = false;
-                app.pause_buf.clear();
-                app.session_unread = false;
-                true
-            });
-            if !waiting {
-                self.close_serial_tab(slot);
-            }
+        for slot in stale {
+            self.close_serial_tab(slot);
         }
     }
 
@@ -449,7 +454,7 @@ impl App {
         if self.local_vcom_owner(name).is_some() {
             return true;
         }
-        let uses = |port: &str, busy: bool, side: &str, listening: bool| (busy && port == name) || (listening && side == name);
+        let uses = |port: &str, busy: bool, side: &str, listening: bool| (busy && serial_name_eq(port, name)) || (listening && serial_name_eq(side, name));
         self.serial_tabs.iter().any(|&k| {
             if k == self.session_slot {
                 uses(&self.s.port, self.conn.is_some() || self.autobaud.is_some(), &self.s.sniff_port, self.sniff.conn.is_some())
@@ -472,7 +477,7 @@ impl App {
             } else {
                 self.sessions[slot].as_ref().and_then(|session| session.connected.as_deref())
             };
-            connected == Some(name)
+            connected.is_some_and(|port| serial_name_eq(port, name))
         })
     }
 
@@ -519,11 +524,12 @@ impl App {
         #[cfg(not(windows))]
         let mapped: Option<&str> = None;
         let name = mapped.unwrap_or(name);
-        if !self.serial_port_present(name) {
+        let slot = owner.or_else(|| self.serial_tabs.iter().copied().find(|&slot| serial_name_eq(self.serial_port_for(slot), name)));
+        let present = self.serial_port_present(name);
+        if !present && slot.is_none() {
             return;
         }
-        let slot = owner.or_else(|| self.serial_tabs.iter().copied().find(|&slot| serial_name_eq(self.serial_port_for(slot), name)));
-        let connect = connect && owner.is_none() && mapped.is_none();
+        let connect = connect && present && owner.is_none() && mapped.is_none();
         let name = name.to_owned();
         let slot = slot.unwrap_or_else(|| {
             let reference = match target {
@@ -588,9 +594,6 @@ impl App {
         self.stop_serial_tab_mapping(slot);
         self.remove_serial_pane(slot);
         self.serial_tabs.remove(index);
-        if self.serial_replug == Some(slot) {
-            self.serial_replug = None;
-        }
         if slot == self.session_slot {
             let opened: Vec<_> = self.serial_log_slots().into_iter().filter(|&slot| !self.serial_tab_docked(slot)).collect();
             let next = opened
@@ -612,9 +615,6 @@ impl App {
             .iter()
             .copied()
             .filter(|&k| {
-                if !self.serial_port_present(self.serial_port_for(k)) {
-                    return false;
-                }
                 if k == self.session_slot {
                     self.serial_opened
                 } else {
@@ -930,9 +930,6 @@ impl App {
         let cur = self.session_slot;
         let mut rows: Vec<(chrono::DateTime<chrono::Local>, usize, Dir, Level, String)> = vec![];
         for k in 0..self.sessions.len() {
-            if (k == 0 || k >= SLOTS) && !self.serial_port_present(self.serial_port_for(k)) {
-                continue;
-            }
             let buf = if k == cur {
                 &self.buf
             } else if let Some(s) = &self.sessions[k] {
@@ -1016,9 +1013,6 @@ impl App {
         let cur = self.session_slot;
         let mut v = vec![];
         for k in 0..self.sessions.len() {
-            if (k == 0 || k >= SLOTS) && !self.serial_port_present(self.serial_port_for(k)) {
-                continue;
-            }
             let (t, name, up, online, unread) = if k == cur {
                 (
                     self.s.transport,

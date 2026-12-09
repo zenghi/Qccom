@@ -108,7 +108,11 @@ impl App {
                     ui.label(t("没有可用的串口"));
                 }
                 for port in &ports {
-                    if ui.selectable_label(sess::serial_name_eq(&self.s.port, &port.name), &port.name).on_hover_text(&port.desc).clicked() {
+                    if ui
+                        .selectable_label(sess::serial_name_eq(&self.s.port, &port.name), self.serial_choice_label(&port.name, port.name.clone()))
+                        .on_hover_text(&port.desc)
+                        .clicked()
+                    {
                         selected_port = Some(&port.name);
                     }
                 }
@@ -157,7 +161,9 @@ impl App {
                         self.baud_text = self.s.cfg.baud.to_string();
                     }
                 });
-                ui.checkbox(&mut self.s.auto_reconnect, t("自动重连"));
+                if ui.checkbox(&mut self.s.auto_reconnect, t("自动重连")).changed() {
+                    self.auto_reconnect_changed();
+                }
                 ui.checkbox(&mut self.s.show_ts, t("时间戳"));
                 ui.checkbox(&mut self.s.multiline, t("多行输入"));
                 if self.repeat && ui.button(t("停止定时发送")).clicked() {

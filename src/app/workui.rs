@@ -878,7 +878,7 @@ impl App {
                         Some(a) => format!("{a}  ({})", p.name),
                         None => p.name.clone(),
                     };
-                    if ui.selectable_label(on, RichText::new(label).monospace()).on_hover_text(&p.desc).clicked() && !on {
+                    if ui.selectable_label(on, self.serial_choice_label(&p.name, label).monospace()).on_hover_text(&p.desc).clicked() && !on {
                         self.choose_serial_port_in(&p.name, true, SerialTarget::Side);
                     }
                 }

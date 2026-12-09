@@ -1,6 +1,11 @@
 # Changelog
 
-## 2.0.1 (unreleased)
+## 2.0.2 (unreleased)
+
+- Keep the selected serial port and its log visible while the device is unplugged. Show its disconnected state and allow reconnection when it returns.
+- Indicate when additional global search results are available outside the visible area.
+
+## 2.0.1
 
 - Restore branch listing on older Git versions and show loading and error states in the branch browser.
 - Switch to a branch from its tip in commit history. Choose between branches that share a tip, or explicitly check out a commit with detached HEAD.

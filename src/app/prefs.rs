@@ -599,16 +599,16 @@ impl App {
     }
 
     fn prefs_appearance(&mut self, ui: &mut egui::Ui, q: &str) {
-        if q.is_empty() || ["界面主题", "深色", "浅色", "跟随系统"].iter().any(|s| find_ci(t(s), q).is_some()) {
+        if q.is_empty() || find_ci(t("界面主题"), q).is_some() || crate::theme::choices().iter().any(|(_, name)| find_ci(name, q).is_some()) {
             ui.label(RichText::new(t("界面主题")).size(13.5).color(TEXT()));
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                for (mode, name) in [("dark", t("深色")), ("light", t("浅色")), ("system", t("跟随系统"))] {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(12., 14.);
+                for (mode, name) in crate::theme::choices() {
                     if theme_card(ui, mode, name, self.s.theme == mode).clicked() {
                         let ctx = ui.ctx().clone();
                         self.set_theme(&ctx, mode);
                     }
-                    ui.add_space(8.0);
                 }
             });
             ui.add_space(10.0);
@@ -1631,40 +1631,35 @@ fn theme_card(ui: &mut egui::Ui, mode: &str, name: &str, on: bool) -> egui::Resp
     let (rect, resp) = ui.allocate_exact_size(vec2(150.0, 112.0), Sense::click());
     let p = ui.painter();
     let preview = Rect::from_min_size(rect.min, vec2(150.0, 84.0));
-    let draw = |r: Rect, pal: &crate::theme::Palette| {
-        p.rect_filled(r, CornerRadius::same(6), pal.bg1);
-        let side = Rect::from_min_size(r.min, vec2(12.0, r.height()));
-        p.rect_filled(side, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, pal.bg0);
-        let body = Rect::from_min_max(pos2(r.left() + 20.0, r.top() + 10.0), pos2(r.right() - 8.0, r.bottom() - 8.0));
-        p.rect(body, CornerRadius::same(4), pal.bg0, st(1.0, pal.line), egui::StrokeKind::Inside);
-        for (i, c) in [pal.log_text, pal.ok, pal.warn, pal.log_text, pal.err].iter().enumerate() {
-            let y = body.top() + 9.0 + i as f32 * 10.0;
-            let w = [60.0, 44.0, 70.0, 52.0, 38.0][i];
-            p.line_segment([pos2(body.left() + 8.0, y), pos2(body.left() + 8.0 + w, y)], st(3.0, *c));
+    let draw = |p: &egui::Painter, pal: &crate::theme::Palette| {
+        let at = |x, y| preview.min + vec2(x, y);
+        let block = |x, y, w, h, c| {
+            p.rect_filled(Rect::from_min_size(at(x, y), vec2(w, h)), 2., c);
+        };
+        p.rect_filled(preview, CornerRadius::same(7), pal.bg1);
+        for i in 0..5 {
+            block(7., 9. + 13. * i as f32, 6., 6., if i == 1 { pal.accent } else { pal.line_hi });
         }
-        p.rect_filled(Rect::from_min_size(pos2(r.left() + 3.0, r.top() + 8.0), vec2(6.0, 6.0)), 2.0, pal.accent);
+        block(21., 8., 39., 67., pal.bg2);
+        block(26., 14., 22., 4., pal.text2);
+        block(26., 24., 29., 8., pal.bg0);
+        block(26., 36., 29., 8., pal.bg0);
+        block(26., 51., 29., 10., pal.accent);
+        block(65., 8., 77., 51., pal.bg0);
+        for (i, col) in [pal.accent, pal.log_text, pal.violet, pal.ok, pal.warn].into_iter().enumerate() {
+            let y = 15. + 8. * i as f32;
+            block(71., y, 8., 3., col);
+            block(83., y, [43., 28., 51., 38., 27.][i], 3., pal.text2);
+        }
+        block(65., 64., 77., 11., pal.bg2);
+        block(123., 66., 16., 7., pal.accent);
     };
-    match mode {
-        "dark" => draw(preview, &crate::theme::DARK),
-        "light" => draw(preview, &crate::theme::LIGHT),
-        _ => {
-            // 跟随系统：左半深右半浅
-            let left = Rect::from_min_max(preview.min, pos2(preview.center().x, preview.bottom()));
-            let right = Rect::from_min_max(pos2(preview.center().x, preview.top()), preview.max);
-            p.with_clip_rect(left).add(egui::Shape::Noop);
-            let pl = p.with_clip_rect(left);
-            let pr = p.with_clip_rect(right);
-            for (pp, pal) in [(pl, &crate::theme::DARK), (pr, &crate::theme::LIGHT)] {
-                pp.rect_filled(preview, CornerRadius::same(6), pal.bg1);
-                let body = Rect::from_min_max(pos2(preview.left() + 20.0, preview.top() + 10.0), pos2(preview.right() - 8.0, preview.bottom() - 8.0));
-                pp.rect(body, CornerRadius::same(4), pal.bg0, st(1.0, pal.line), egui::StrokeKind::Inside);
-                for (i, c) in [pal.log_text, pal.ok, pal.warn, pal.log_text, pal.err].iter().enumerate() {
-                    let y = body.top() + 9.0 + i as f32 * 10.0;
-                    let w = [60.0, 44.0, 70.0, 52.0, 38.0][i];
-                    pp.line_segment([pos2(body.left() + 8.0, y), pos2(body.left() + 8.0 + w, y)], st(3.0, *c));
-                }
-            }
-        }
+    if let Some(pal) = crate::theme::sample(mode) {
+        draw(p, pal);
+    } else {
+        let (left, right) = preview.split_left_right_at_x(preview.center().x);
+        draw(&p.with_clip_rect(p.clip_rect().intersect(left)), &crate::theme::DARK);
+        draw(&p.with_clip_rect(p.clip_rect().intersect(right)), &crate::theme::LIGHT);
     }
     let border = if on {
         st(2.0, ACCENT())

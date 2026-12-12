@@ -126,6 +126,7 @@ pub struct Settings {
     /// TCP 工具是客户端还是服务器
     pub tcp_mode: Transport,
     pub net: NetConfig,
+    mqtt_last: String,
     pub code: CodeSettings,
     pub git: GitSettings,
     pub shell: ShellSettings,
@@ -266,6 +267,7 @@ impl Default for Settings {
             transport: Transport::Serial,
             tcp_mode: Transport::TcpClient,
             net: NetConfig::default(),
+            mqtt_last: String::new(),
             code: CodeSettings::default(),
             git: GitSettings::default(),
             shell: ShellSettings::default(),
@@ -358,6 +360,7 @@ mod dock;
 mod lab;
 mod logx;
 mod minitools;
+mod mqtt_ui;
 mod nav;
 mod palette;
 mod plot;
@@ -482,6 +485,7 @@ pub struct App {
     /// 网络连接的自动重连是静默尝试（失败不刷屏）
     net_quiet: bool,
     sub_input: String,
+    mq: mqtt_ui::Panel,
 
     page: Page,
     code: CodeView,
@@ -573,6 +577,9 @@ impl App {
             }
             s.rev = SETTINGS_REV;
         }
+        if !crate::preview::is_workbench() {
+            s.theme = shared_mode();
+        }
         i18n::apply(&s.lang);
         #[cfg(windows)]
         if crate::instance() == 1 && crate::preview::is_workbench() {
@@ -644,7 +651,7 @@ impl App {
             cc.egui_ctx.set_zoom_factor(s.ui_scale);
         }
         set_font_preferences(&cc.egui_ctx, &s.fonts);
-        apply(&cc.egui_ctx, s.font_size, resolve(&s.theme, &cc.egui_ctx));
+        apply(&cc.egui_ctx, s.font_size, &s.theme);
         let (evt_tx, evt_rx) = mpsc::channel();
         let (port_tx, port_updates) = mpsc::channel();
         serial::spawn_port_scanner(extra_port.clone(), port_tx, cc.egui_ctx.clone());
@@ -725,6 +732,7 @@ impl App {
             peers: None,
             net_quiet: false,
             sub_input: String::new(),
+            mq: Default::default(),
             page: Page::Debug,
             code,
             gitv,
@@ -787,6 +795,12 @@ impl App {
         app.compile_rules();
         app.compile_triggers();
         app.apply_frame();
+        // Migrate the legacy shared QoS once. Future publish settings never change subscriptions.
+        let m = &mut app.s.net.mqtt;
+        for topic in &m.subs {
+            m.sub_qos.entry(topic.clone()).or_insert(m.qos.min(2));
+        }
+        app.mq.restore(m, &app.s.mqtt_last);
         let restore_main = !standalone && open_dir.is_none() && app.open_log.is_none() && app.extra_port.is_none() && startup.is_empty();
         app.restore_startup_workspace(restore_main);
         if let Some(d) = open_dir {
@@ -1030,6 +1044,11 @@ impl App {
         if data.is_empty() {
             return true;
         }
+        if self.s.transport == Transport::Mqtt && !net::mqtt::valid_topic(&self.s.net.mqtt.pub_topic, false) {
+            self.repeat = false;
+            self.toast(t("发布主题不能为空或含有通配符"), WARN());
+            return false;
+        }
         if let Some(conn) = &self.conn {
             let sent = if echo && matches!(self.s.transport, Transport::TcpClient | Transport::TcpServer) {
                 self.connected.is_some() && conn.cmd.send(Cmd::SendObserved(data)).is_ok()
@@ -1164,6 +1183,9 @@ impl App {
                 Evt::Sys(m) => self.buf.sys(m),
                 Evt::Peers(n) => self.peers = Some(n),
                 Evt::Packet(tag, d) => {
+                    if self.s.transport == Transport::Mqtt {
+                        self.mq.received(&tag);
+                    }
                     self.rx_bytes += d.len() as u64;
                     self.last_rx_at = Some(Instant::now());
                     self.rate_acc += d.len() as u64;
@@ -1879,8 +1901,23 @@ impl App {
         if self.page == Page::Tools {
             // 工具箱里的网络工具：标题换成工具名，配置方案只属于串口
             let (title, desc) = toolbox::tool_text(self.s.tb.tool);
-            ui.label(RichText::new(title).font(FontId::new(17.0, bold())).color(TEXT()));
-            ui.label(RichText::new(desc).small().color(TEXT3()));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).font(FontId::new(18.0, bold())).color(TEXT()));
+                let (label, color) = if self.connected.is_some() {
+                    (t("已连接"), OK())
+                } else if self.conn.is_some() {
+                    (t("正在连接…"), WARN())
+                } else {
+                    (t("未连接"), TEXT3())
+                };
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(label).small().color(color));
+                    let dot = ui.allocate_space(vec2(6., 6.)).1;
+                    ui.painter().circle_filled(dot.center(), 3., color);
+                });
+            })
+            .response
+            .on_hover_text(desc);
         } else {
             let logo = self.logo.clone();
             brand(ui, &logo, |ui| self.profile_button(ui));
@@ -2244,7 +2281,10 @@ impl App {
             self.sidebar_more(ui);
             return;
         }
-        self.net_form(ui, self.conn.is_some() || self.autobaud.is_some());
+        if self.s.transport == Transport::Mqtt {
+            self.mqtt_profiles(ui, self.conn.is_some() || self.reconnect.is_some());
+        }
+        self.net_form(ui, self.conn.is_some() || self.autobaud.is_some() || self.reconnect.is_some());
         ui.add_space(5.0);
         self.connect_button(ui);
         if self.s.transport == Transport::Mqtt {
@@ -2255,63 +2295,18 @@ impl App {
         self.sidebar_more(ui);
     }
 
-    fn mqtt_subscriptions(&mut self, ui: &mut egui::Ui) {
-        // 订阅：连接后也能随时增删
-        eyebrow(ui, t("订阅主题"), &tf("{} 个", &[&self.s.net.mqtt.subs.len()]));
-        let mut remove = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for (i, t) in self.s.net.mqtt.subs.iter().enumerate() {
-                if topic_chip(ui, t, kw_colors()[i % 6]).clicked() {
-                    remove = Some(i);
-                }
-            }
-        });
-        if let Some(i) = remove {
-            let t = self.s.net.mqtt.subs.remove(i);
-            if let Some(c) = &self.conn {
-                let _ = c.cmd.send(Cmd::Unsubscribe(t));
-            }
-        }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let label = t("订阅");
-            let bw = (ui.fonts(|f| f.layout_no_wrap(label.into(), FontId::proportional(13.0), TEXT()).size().x) + 20.0).max(50.0);
-            let w = ui.available_width() - bw - 8.0;
-            let r = ui.add_sized(
-                vec2(w, 26.0),
-                egui::TextEdit::singleline(&mut self.sub_input)
-                    .hint_text(t("主题，如 sensor/+/temp"))
-                    .font(FontId::new(12.5, FontFamily::Monospace))
-                    .margin(vec2(6.0, 4.0)),
-            );
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let add = ui.add_sized(vec2(bw, 26.0), egui::Button::new(label)).clicked();
-            let t = self.sub_input.trim().to_string();
-            if (enter || add) && !t.is_empty() {
-                if !self.s.net.mqtt.subs.contains(&t) {
-                    self.s.net.mqtt.subs.push(t.clone());
-                    if let Some(c) = &self.conn {
-                        let _ = c.cmd.send(Cmd::Subscribe(t));
-                    }
-                }
-                self.sub_input.clear();
-            }
-        });
-        ui.label(RichText::new(t("点主题标签可取消订阅；+ 匹配一层，# 匹配多层")).small().color(TEXT3()));
-    }
-
     fn mqtt_publish_bar(&mut self, ui: &mut egui::Ui) {
         let m = &mut self.s.net.mqtt;
         let options = (m.qos, m.retain);
         let mut topic_changed = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("发布")).small().color(TEXT2()));
-            let width = (ui.available_width() - 82.0).max(42.0);
+            ui.label(RichText::new(t("发布")).font(FontId::new(12., bold())).color(ACCENT()));
+            let width = (ui.available_width() - if m.retain { 108. } else { 82. }).max(42.0);
             topic_changed = ui
                 .add(
                     egui::TextEdit::singleline(&mut m.pub_topic)
-                        .desired_width(width)
+                        .desired_width((width - 10.).max(36.))
+                        .margin(vec2(8., 5.))
                         .font(FontId::new(12.5, FontFamily::Monospace))
                         .hint_text(t("发布到哪个主题")),
                 )
@@ -2327,9 +2322,8 @@ impl App {
             });
         });
         if topic_changed || options != (m.qos, m.retain) {
-            if let Some(c) = &self.conn {
-                let _ = c.cmd.send(Cmd::PubOptions(m.pub_topic.clone(), m.qos, m.retain));
-            }
+            self.repeat = false;
+            self.mqtt_sync();
         }
     }
 
@@ -2382,9 +2376,11 @@ impl App {
             Transport::Mqtt => {
                 ui.add_enabled_ui(!busy, |ui| {
                     let m = &mut self.s.net.mqtt;
+                    let old = (m.host.clone(), m.port, m.tls, m.user.clone());
                     card(ui, |ui| {
-                        form_row(ui, t("服务器"), |ui| {
-                            let w = ui.available_width() - 26.0;
+                        ui.label(RichText::new(t("服务器")).small().strong().color(TEXT2()));
+                        ui.horizontal(|ui| {
+                            let w = ui.available_width() - 40.0;
                             ui.add_sized(
                                 vec2(w, 26.0),
                                 egui::TextEdit::singleline(&mut m.host)
@@ -2428,8 +2424,25 @@ impl App {
                                 m.keepalive = k.clamp(5, 3600);
                             });
                             ui.checkbox(&mut m.clean, t("清除会话"));
+                            ui.checkbox(&mut m.will, t("遗嘱消息"));
+                            if m.will {
+                                text_field(ui, &mut m.will_topic, t("主题"));
+                                text_field(ui, &mut m.will_message, t("内容"));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.menu_button(format!("QoS {}", m.will_qos), |ui| {
+                                        for q in 0..=2 {
+                                            ui.selectable_value(&mut m.will_qos, q, format!("QoS {q}"));
+                                        }
+                                    });
+                                    ui.checkbox(&mut m.will_retain, t("保留消息"));
+                                });
+                            }
                         });
                     });
+                    if (&old.0, old.1, old.2, &old.3) != (&m.host, m.port, m.tls, &m.user) {
+                        m.pass.clear();
+                        self.mq.endpoint_changed();
+                    }
                 });
             }
             Transport::Ws => {
@@ -2689,15 +2702,20 @@ impl App {
             if enabled {
                 p.add(
                     epaint::Shadow {
-                        offset: [0, 4],
-                        blur: 16,
+                        offset: [0, 2],
+                        blur: 6,
                         spread: 0,
-                        color: ACCENT().gamma_multiply(if hov { 0.35 } else { 0.2 }),
+                        color: shade(if hov { 65 } else { 38 }),
                     }
                     .as_shape(rect, r),
                 );
             }
-            p.rect_filled(rect, r, fill);
+            let pressed = resp.is_pointer_button_down_on();
+            let fill = if pressed { fill.lerp_to_gamma(ON_ACCENT(), 0.1) } else { fill };
+            p.rect(rect, r, fill, st(1., tint(if pressed { 10 } else { 46 })), egui::StrokeKind::Inside);
+            if resp.has_focus() {
+                p.rect_stroke(rect.expand(2.), r, st(1., ACCENT()), egui::StrokeKind::Outside);
+            }
             let tc = if enabled { ON_ACCENT() } else { TEXT3() };
             let font = FontId::new(11.0, FontFamily::Monospace);
             let key_width = ui.fonts(|f| f.layout_no_wrap(shortcut.clone(), font.clone(), tc).size().x);
@@ -3204,6 +3222,9 @@ impl App {
     }
 
     fn clear(&mut self) {
+        if self.s.transport == Transport::Mqtt {
+            self.mq.clear_topics();
+        }
         self.buf.clear();
         self.view_dirty = true;
         self.search_hit = None;
@@ -3426,20 +3447,24 @@ impl App {
                     } else {
                         360.0
                     };
-                    let w = (available - right_w).max(48.0);
+                    let w = (available - right_w + if self.s.transport == Transport::Mqtt && !stacked { 60. } else { 0. }).max(48.0);
                     self.command_editor(ui, send_id, focused, w);
                     if stacked {
                         ui.end_row();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let send = egui::Button::new(RichText::new(t("发送")).font(FontId::new(13.0, bold())).color(ON_ACCENT()))
-                            .fill(if can_send { VIOLET() } else { BG3() })
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(vec2(if stacked { 52.0 } else { 64.0 }, 28.0));
+                        let send = egui::Button::new(
+                            RichText::new(if self.s.transport == Transport::Mqtt { t("发布") } else { t("发送") })
+                                .font(FontId::new(13.0, bold()))
+                                .color(if can_send { ON_ACCENT() } else { TEXT2() }),
+                        )
+                        .fill(if can_send { VIOLET() } else { BG3() })
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(vec2(if stacked { 52.0 } else { 64.0 }, 28.0));
                         let glow = ui.painter().add(Shape::Noop);
                         let r = ui.add_enabled(can_send, send);
                         if can_send {
-                            let a = if r.hovered() { 0.45 } else { 0.25 };
+                            let a = if r.hovered() { 0.2 } else { 0.08 };
                             ui.painter().set(
                                 glow,
                                 epaint::Shadow {
@@ -3470,19 +3495,25 @@ impl App {
                         if self.s.multiline && !slim {
                             toggle_chip(ui, &mut self.s.line_by_line, t("逐行"), t("每行单独发一包，间隔可在设置里调整"));
                         }
-                        ui.add_enabled_ui(!self.s.hex_send && self.s.transport != Transport::Mqtt, |ui| {
-                            egui::ComboBox::from_id_salt("le")
-                                .width(if stacked { 54.0 } else { 64.0 })
-                                .selected_text(self.line_ending().name())
-                                .show_ui(ui, |ui| {
-                                    for le in [LineEnding::None, LineEnding::Lf, LineEnding::Cr, LineEnding::CrLf] {
-                                        ui.selectable_value(&mut self.s.line_ending, le, le.name());
-                                    }
-                                });
-                        });
+                        if self.s.transport != Transport::Mqtt {
+                            ui.add_enabled_ui(!self.s.hex_send, |ui| {
+                                egui::ComboBox::from_id_salt("le")
+                                    .width(if stacked { 54.0 } else { 64.0 })
+                                    .selected_text(self.line_ending().name())
+                                    .show_ui(ui, |ui| {
+                                        for le in [LineEnding::None, LineEnding::Lf, LineEnding::Cr, LineEnding::CrLf] {
+                                            ui.selectable_value(&mut self.s.line_ending, le, le.name());
+                                        }
+                                    });
+                            });
+                        }
                     });
                 });
-                self.quick_send_buttons(ui);
+                if self.s.transport == Transport::Mqtt {
+                    self.mqtt_actions(ui);
+                } else {
+                    self.quick_send_buttons(ui);
+                }
             });
     }
 
@@ -3866,7 +3897,9 @@ impl App {
         let row_h = (ui.fonts(|f| f.row_height(&font)) + 4.0).round();
         let (n, open) = self.rows();
 
-        if n == 0 && !(self.s.transport == Transport::Serial && (self.s.simple_serial || preview_serial)) {
+        if n == 0 && self.s.transport == Transport::Mqtt && !self.filtering() {
+            self.mqtt_empty(&painter, card_rect);
+        } else if n == 0 && !(self.s.transport == Transport::Serial && (self.s.simple_serial || preview_serial)) {
             if self.s.transport == Transport::Ble {
                 let (title, hint) = self.ble_empty_hint();
                 empty_state(ui, card_rect, title, &hint, false, &self.logo, &self.km);
@@ -3921,7 +3954,11 @@ impl App {
             .auto_shrink([false, false])
             .min_scrolled_width(0.0)
             .min_scrolled_height(0.0)
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+            .scroll_bar_visibility(if n == 0 {
+                egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+            } else {
+                egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+            });
         let shift = ui.input(|i| i.modifiers.shift);
         let (pressed, down, ptr) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
         let mut clicked: Option<u64> = None;
@@ -4403,7 +4440,6 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
-        hud_corners(&painter, card_rect.shrink(5.0), ACCENT().gamma_multiply(0.35));
     }
 }
 
@@ -4853,15 +4889,20 @@ impl App {
 
     pub(crate) fn set_theme(&mut self, ctx: &egui::Context, mode: &str) {
         self.s.theme = mode.to_string();
-        apply(ctx, self.s.font_size, resolve(mode, ctx));
+        apply(ctx, self.s.font_size, mode);
+        if crate::preview::is_workbench() {
+            if let Err(error) = crate::history::store::write_atomic(&crate::shared_dir().join("theme"), mode.as_bytes()) {
+                self.toast(error.to_string(), WARN());
+            }
+        }
         self.parse_keywords();
         self.compile_rules();
     }
 
     /// 主题设成跟随系统时，系统切换深浅色后跟着变
     fn follow_system_theme(&mut self, ctx: &egui::Context) {
-        if self.s.theme == "system" && resolve("system", ctx) != is_light() {
-            apply(ctx, self.s.font_size, !is_light());
+        if self.s.theme == "system" && (ctx.system_theme() == Some(egui::Theme::Light)) != is_light() {
+            apply(ctx, self.s.font_size, "system");
             self.parse_keywords();
             self.compile_rules();
         }
@@ -5375,7 +5416,7 @@ impl App {
                         }
                         ui.separator();
                         ui.menu_button(t("界面主题"), |ui| {
-                            for (m, name) in [("system", t("跟随系统")), ("dark", t("深色")), ("light", t("浅色"))] {
+                            for (m, name) in crate::theme::choices() {
                                 if lang_item(ui, name, self.s.theme == m) {
                                     theme = Some(m);
                                 }
@@ -5471,7 +5512,12 @@ impl App {
         let mark = toolbox::tool_mark(tool);
         let tip = format!("{name}\n{desc}");
         let r = activity_item(ui, &tip, !self.tb.catalog_open && self.main_pane() == Some(pane), dot, |p, center, color| {
-            p.text(center, Align2::CENTER_CENTER, mark, FontId::new(12.0, mono_bold()), color);
+            if built_in {
+                protocol_icon(p, center - vec2(0., 7.), tool, color);
+                p.text(center + vec2(0., 9.), Align2::CENTER_CENTER, mark, FontId::new(10.5, bold()), color);
+            } else {
+                p.text(center, Align2::CENTER_CENTER, mark, FontId::new(11.5, mono_bold()), color);
+            }
         });
         self.activity_route(ui, &r, pane);
         r.context_menu(|ui| {
@@ -5786,6 +5832,31 @@ impl App {
 const ACTIVITY_WIDTH: f32 = 62.0;
 const ACTIVITY_ROW_HEIGHT: f32 = 36.0;
 
+fn protocol_icon(p: &egui::Painter, c: egui::Pos2, tool: toolbox::Tool, color: Color32) {
+    use toolbox::Tool;
+    let pen = st(1.4, color);
+    let pt = |x, y| c + vec2(x, y);
+    let line = |points: &[(f32, f32)]| {
+        p.add(Shape::line(points.iter().map(|&(x, y)| pt(x, y)).collect(), pen));
+    };
+    match tool {
+        Tool::Mqtt => {
+            for (x, y) in [(0., -6.), (-6., 4.), (6., 4.)] {
+                p.line_segment([c, pt(x, y)], pen);
+                p.circle(pt(x, y), 2., BG1(), pen);
+            }
+            p.circle_filled(c, 2., color);
+        }
+        Tool::Ble => line(&[(-5., -4.), (4., 4.), (-0.5, 8.), (-0.5, -8.), (4., -4.), (-5., 4.)]),
+        Tool::Tcp => {
+            line(&[(-7., -3.), (7., -3.), (3., -7.)]);
+            line(&[(7., 3.), (-7., 3.), (-3., 7.)]);
+        }
+        Tool::Ssh => draw_icon(p, Rect::from_center_size(c, vec2(17., 17.)), Icon::Terminal, color),
+        _ => {}
+    }
+}
+
 fn activity_label(ui: &mut egui::Ui, icon: Icon, name: &str, tip: &str, active: bool, dot: Option<Color32>) -> egui::Response {
     activity_item(ui, tip, active, dot, |p, center, color| {
         draw_icon(p, Rect::from_center_size(center - vec2(0.0, 7.0), vec2(15.0, 15.0)), icon, color);
@@ -5804,7 +5875,13 @@ fn activity_item(ui: &mut egui::Ui, tip: &str, active: bool, dot: Option<Color32
     let p = ui.painter();
     if active {
         p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, rect.height() - 12.0)), 1.0, ACCENT());
-        p.rect_filled(rect.shrink2(vec2(6.0, 1.0)), CornerRadius::same(5), ACCENT().gamma_multiply(0.10));
+        p.rect(
+            rect.shrink2(vec2(6., 0.)),
+            CornerRadius::same(7),
+            ACCENT().gamma_multiply(0.105),
+            st(1., ACCENT().gamma_multiply(0.18)),
+            egui::StrokeKind::Inside,
+        );
     } else if resp.hovered() {
         p.rect_filled(rect.shrink2(vec2(6.0, 1.0)), CornerRadius::same(5), BG2());
     }
@@ -6294,6 +6371,12 @@ pub(crate) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
         .fill(BG2())
         .stroke(st(1.0, LINE()))
         .corner_radius(R_CARD)
+        .shadow(epaint::Shadow {
+            offset: [0, 2],
+            blur: 6,
+            spread: 0,
+            color: shade(28),
+        })
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -6430,18 +6513,6 @@ pub(crate) fn hud_corners(p: &egui::Painter, r: Rect, color: Color32) {
 
 fn empty_state(ui: &egui::Ui, rect: Rect, title: &str, sub: &str, shortcuts: bool, logo: &egui::TextureHandle, km: &Keymap) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    // 点阵背景
-    let step = 22.0;
-    let dot = LINE();
-    let mut y = rect.top() + step;
-    while y < rect.bottom() - 4.0 {
-        let mut x = rect.left() + step;
-        while x < rect.right() - 4.0 {
-            p.circle_filled(pos2(x, y), 0.8, dot);
-            x += step;
-        }
-        y += step;
-    }
     let compact_height = rect.height() < 180.0;
     let show_logo = !compact_height;
     let sub_font = FontId::new(13.0, FontFamily::Proportional);
@@ -6518,21 +6589,38 @@ pub(crate) fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     }
     let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
     let p = ui.painter();
-    let bg = lerp_color(BG3(), ACCENT().gamma_multiply(0.85), t);
+    let bg = lerp_color(BG0(), ACCENT(), t);
+    if resp.has_focus() || resp.hovered() {
+        p.rect_stroke(
+            rect.expand(2.),
+            11.,
+            st(1., ACCENT().gamma_multiply(if resp.has_focus() { 0.9 } else { 0.35 })),
+            egui::StrokeKind::Outside,
+        );
+    }
     p.rect(rect, CornerRadius::same(9), bg, st(1.0, if *on { Color32::TRANSPARENT } else { LINE_HI() }), egui::StrokeKind::Inside);
     let x = egui::lerp(rect.left() + 8.5..=rect.right() - 8.5, t);
-    p.circle_filled(pos2(x, rect.center().y), 6.0, lerp_color(TEXT2(), BG0(), t));
-    resp
+    let center = pos2(x, rect.center().y);
+    let radius = if resp.is_pointer_button_down_on() { 5.25 } else { 6. };
+    p.circle_filled(center + vec2(0., 1.), radius + 0.4, shade(60));
+    p.circle(center, radius, lerp_color(TEXT2(), ON_ACCENT(), t), st(0.7, Color32::from_white_alpha(45)));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, resp.enabled(), *on, ""));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub(crate) fn switch_row(ui: &mut egui::Ui, v: &mut bool, label: &str, tip: &str) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.set_min_height(24.0);
-        let r = ui.label(RichText::new(label).color(if *v { TEXT() } else { TEXT2() }));
-        r.on_hover_text(tip);
+        let width = (ui.available_width() - 40.).max(24.);
+        let label = egui::Label::new(RichText::new(label).color(if *v { TEXT() } else { TEXT2() })).truncate().sense(Sense::click());
+        let r = ui.allocate_ui_with_layout(vec2(width, 24.), Layout::left_to_right(Align::Center), |ui| ui.add(label)).inner;
+        if r.on_hover_text(tip).clicked() {
+            *v = !*v;
+            changed = true;
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            changed = switch(ui, v).on_hover_text(tip).changed();
+            changed |= switch(ui, v).on_hover_text(tip).changed();
         });
     });
     changed
@@ -6908,14 +6996,21 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, keys: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect_filled(rect, CornerRadius::same(4), BG3());
+        p.rect(rect, 5., BG3().lerp_to_gamma(ACCENT(), 0.06), st(1., ACCENT().gamma_multiply(0.15)), egui::StrokeKind::Inside);
     }
     if resp.has_focus() {
         p.rect_stroke(rect, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
     }
-    p.text(pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), TEXT());
+    let shortcut = p.layout_no_wrap(keys.into(), FontId::new(11.5, FontFamily::Monospace), TEXT3());
+    let mut title = LayoutJob::simple_singleline(text.into(), FontId::proportional(13.), TEXT());
+    title.wrap = egui::text::TextWrapping::truncate_at_width((w - shortcut.size().x - 24.).max(20.));
+    let title = p.layout_job(title);
+    if title.elided {
+        resp.clone().on_hover_text(text);
+    }
+    p.galley(rect.left_center() + vec2(8., -title.size().y / 2.), title, TEXT());
     if !keys.is_empty() {
-        p.text(pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, keys, FontId::proportional(12.0), TEXT3());
+        p.galley(rect.right_center() - vec2(shortcut.size().x + 8., shortcut.size().y / 2.), shortcut, TEXT3());
     }
     resp.clicked()
 }
@@ -6924,8 +7019,18 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool
     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 28.0), Sense::click());
     let p = ui.painter();
     let on = if icon == Icon::Record { ERR() } else { ACCENT() };
-    if resp.hovered() || active {
-        p.rect_filled(rect, CornerRadius::same(6), if active { on.gamma_multiply(0.14) } else { BG3() });
+    let hot = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.10);
+    if hot > 0. || active {
+        let down = resp.is_pointer_button_down_on();
+        let fill = if active {
+            on.gamma_multiply(0.12 + 0.08 * hot)
+        } else if down {
+            on.gamma_multiply(0.16)
+        } else {
+            BG3().gamma_multiply(hot)
+        };
+        let border = if active { on.gamma_multiply(0.28) } else { LINE_HI().gamma_multiply(hot * 0.65) };
+        p.rect(rect, 6., fill, st(1., border), egui::StrokeKind::Inside);
     }
     if resp.has_focus() {
         p.rect_stroke(rect, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
@@ -6937,7 +7042,9 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool
     } else {
         TEXT2()
     };
-    draw_icon(p, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), icon, c);
+    let offset = if resp.is_pointer_button_down_on() { vec2(0., 1.) } else { vec2(0., 0.) };
+    draw_icon(p, Rect::from_center_size(rect.center() + offset, vec2(16.0, 16.0)), icon, c);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, resp.enabled(), active, tip));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -6953,6 +7060,10 @@ pub(crate) fn toggle_chip(ui: &mut egui::Ui, v: &mut bool, text: &str, tip: &str
         .min_size(vec2(0.0, 26.0));
     let r = ui.add(b);
     let clicked = r.clicked();
+    if r.hovered() || r.has_focus() {
+        ui.painter()
+            .rect_stroke(r.rect, 5., st(1., ACCENT().gamma_multiply(if r.has_focus() { 1. } else { 0.65 })), egui::StrokeKind::Inside);
+    }
     r.on_hover_text(tip);
     if clicked {
         *v = !*v;
@@ -6999,7 +7110,7 @@ pub(crate) fn pill(ui: &mut egui::Ui, text: &str, col: Color32) {
 fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts: &[(T, &str)]) {
     // 注意：在 right_to_left 布局里调用，所以反向添加
     egui::Frame::new()
-        .fill(BG2())
+        .fill(BG0())
         .stroke(st(1.0, LINE()))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::same(2))
@@ -7009,8 +7120,8 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts: &[(T, &str
                 let on = *v == *o;
                 let b = egui::Button::new(RichText::new(*name).size(12.0).color(if on { TEXT() } else { TEXT3() }))
                     .selected(on)
-                    .fill(if on { BG3() } else { Color32::TRANSPARENT })
-                    .stroke(st(1.0, if on { LINE_HI() } else { Color32::TRANSPARENT }))
+                    .fill(if on { BG2().lerp_to_gamma(ACCENT(), 0.11) } else { Color32::TRANSPARENT })
+                    .stroke(st(1., if on { LINE_HI().lerp_to_gamma(ACCENT(), 0.32) } else { Color32::TRANSPARENT }))
                     .corner_radius(CornerRadius::same(4))
                     .min_size(vec2(44.0, 22.0));
                 if ui.add(b).clicked() {
@@ -7083,14 +7194,9 @@ pub(crate) fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts:
         let on = *v == *o;
         let p = ui.painter();
         if on {
-            p.rect(r, CornerRadius::same(5), BG3(), st(1.0, LINE_HI()), egui::StrokeKind::Inside);
-            p.hline(
-                egui::Rangef::new(r.center().x - 10.0, r.center().x + 10.0),
-                r.bottom() - 1.5,
-                st(2.0, if enabled { ACCENT() } else { TEXT3() }),
-            );
+            p.rect(r, 5., BG2().lerp_to_gamma(ACCENT(), 0.12), st(1., LINE_HI().lerp_to_gamma(ACCENT(), 0.34)), egui::StrokeKind::Inside);
         } else if resp.hovered() && enabled {
-            p.rect_filled(r, CornerRadius::same(5), tint(6));
+            p.rect_filled(r, CornerRadius::same(5), tint(16));
         }
         if resp.has_focus() {
             p.rect_stroke(r, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
@@ -7153,33 +7259,6 @@ fn num_field(ui: &mut egui::Ui, id: &str, v: &mut u16) {
     }
 }
 
-fn topic_chip(ui: &mut egui::Ui, tv: &str, c: Color32) -> egui::Response {
-    let font = FontId::new(12.0, FontFamily::Monospace);
-    let g = ui.painter().layout_no_wrap(tv.to_string(), font, TEXT());
-    let size = vec2((g.size().x + 34.0).min(ui.max_rect().width().max(34.0)), 24.0);
-    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-    let p = ui.painter();
-    let hov = resp.hovered();
-    p.rect(
-        r,
-        CornerRadius::same(12),
-        c.gamma_multiply(if hov { 0.16 } else { 0.10 }),
-        st(1.0, c.gamma_multiply(0.45)),
-        egui::StrokeKind::Inside,
-    );
-    p.circle_filled(pos2(r.left() + 11.0, r.center().y), 3.0, c);
-    let label_rect = Rect::from_min_max(pos2(r.left() + 19.0, r.top()), pos2(r.right() - 15.0, r.bottom()));
-    p.with_clip_rect(label_rect).galley(pos2(label_rect.left(), r.center().y - g.size().y / 2.0), g, TEXT());
-    if hov {
-        let x = pos2(r.right() - 10.0, r.center().y);
-        p.line_segment([x + vec2(-3.0, -3.0), x + vec2(3.0, 3.0)], st(1.3, ERR()));
-        p.line_segment([x + vec2(-3.0, 3.0), x + vec2(3.0, -3.0)], st(1.3, ERR()));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp.on_hover_text(format!("{tv}\n{}", t("点击取消订阅")))
-}
-
-/// 本机局域网 IP（不发任何数据包，只是让系统选一下出口网卡）
 fn local_ip(ctx: &egui::Context) -> String {
     let id = egui::Id::new("network-local-ip");
     if let Some((at, ip)) = ctx.data(|d| d.get_temp::<(Instant, String)>(id)) {

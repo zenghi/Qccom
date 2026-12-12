@@ -178,6 +178,12 @@ Open TCP, MQTT or BLE directly from the left navigation. UDP and WebSocket are a
 
 TLS uses the operating system's certificate store on Windows and the Mozilla root store on Linux.
 
+### MQTT connections and publish presets
+
+- Use Save next to Connections to name a profile. A new name creates a copy. Disconnect before switching. Change each subscription's QoS with Q0, Q1 or Q2. Click × to unsubscribe. Last Will is under Advanced.
+- Publish presets store topic, payload, HEX mode, QoS and retain. Check the draft after loading and click Publish to send. Format JSON enables multiline input and disables line-by-line sending. Filter incoming messages by recent topic.
+- The workbench and independent tools share the local `mqtt-library.json`. Templates and Will messages are plain text. Keep secrets out of them. On Windows opt in to account-bound encryption to remember a password. Otherwise passwords are session-only, including on Linux. You may need to re-enter a password after upgrading.
+
 ## Bluetooth LE
 
 Open **BLE** from the activity bar and click **Scan**. Nearby devices appear with their name, address, a hint such as *Nordic UART* or the manufacturer, and signal bars with the RSSI. Type in the filter box to narrow the list, or use the filter button to hide devices without a name. Devices not seen for 30 seconds are dimmed.
@@ -632,7 +638,7 @@ If QCCOM is already running, the file goes to the open window instead of startin
 
 ## Theme
 
-Dark, Light or **System default** (follows the operating system and switches live). Change it in Settings → Appearance, from the gear menu, or with `Ctrl+K Ctrl+T`. Every color, including popups, code highlighting and log levels, is tuned for at least 4.5:1 contrast in both themes. Settings → Appearance also has a UI scale for high-DPI screens.
+Preview Dark, Light, Indigo, Black Gold, Pine and Porcelain or follow the system in Settings → Appearance. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
 
 On Windows 10 / 11 the window title bar follows the theme (dark or light; on Windows 11 its color, text and border match the app).
 

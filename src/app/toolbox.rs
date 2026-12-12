@@ -88,6 +88,35 @@ pub(crate) fn groups() -> [(&'static str, &'static [Tool]); 7] {
     ]
 }
 
+/// Keep the first visible match and the Enter target identical. A short icon
+/// label such as CRC takes priority over descriptions mentioning the same term.
+fn matching_tools(query: &str) -> Vec<Tool> {
+    let q = query.trim().to_lowercase();
+    let mut matches = Vec::new();
+    for (group, tools) in groups() {
+        for &tool in tools {
+            let (title, desc) = tool_text(tool);
+            let mark = tool_mark(tool).to_lowercase();
+            let name = title.to_lowercase();
+            let key = format!("{tool:?}").to_lowercase();
+            let score = if q == mark || q == name || q == key {
+                0
+            } else if name.contains(&q) || key.contains(&q) || mark.contains(&q) {
+                1
+            } else {
+                let hay = format!("{title} {mark} {key} {desc} {group} {}", crate::i18n::py_initials(title)).to_lowercase();
+                if !q.split_whitespace().all(|word| hay.contains(word)) {
+                    continue;
+                }
+                2
+            };
+            matches.push((score, tool));
+        }
+    }
+    matches.sort_by_key(|&(score, _)| score);
+    matches.into_iter().map(|(_, tool)| tool).collect()
+}
+
 pub(super) fn group_of(tool: Tool) -> usize {
     groups().iter().position(|(_, ts)| ts.contains(&tool)).unwrap_or(0)
 }
@@ -371,21 +400,19 @@ impl App {
             search.request_focus();
         }
         ui.add_space(10.0);
-        let q = self.tb.filter.trim().to_lowercase();
-        // 多个词都要命中（名字、说明、分组名、内部名、中文名的拼音首字母任意一处），比如“firmware pack”“gjdb”
-        let all_groups = groups();
-        let matches = |tool: Tool| {
-            if q.is_empty() {
-                return true;
-            }
-            let (a, b) = tool_text(tool);
-            let g = all_groups.iter().find(|(_, ts)| ts.contains(&tool)).map_or("", |(g, _)| *g);
-            let hay = format!("{a} {b} {g} {tool:?} {}", crate::i18n::py_initials(a)).to_lowercase();
-            q.split_whitespace().all(|w| hay.contains(w))
-        };
-        let searching = !q.is_empty();
+        let query = self.tb.filter.trim();
         let mut list: Vec<(&str, Vec<Tool>)> = vec![];
-        if !searching {
+        let mut pick = None;
+        if !query.is_empty() {
+            let results = matching_tools(query);
+            if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                pick = results.first().copied();
+            }
+            if !results.is_empty() {
+                list.push((t("搜索"), results));
+            }
+        } else {
+            let all_groups = groups();
             let favs: Vec<Tool> = self.s.tb.favs.clone();
             if !favs.is_empty() {
                 list.push((t("收藏"), favs));
@@ -411,14 +438,8 @@ impl App {
             if !recent.is_empty() {
                 list.push((t("最近使用"), recent));
             }
+            list.extend(all_groups.into_iter().map(|(title, tools)| (title, tools.to_vec())));
         }
-        for (g, tools) in &all_groups {
-            let v: Vec<Tool> = tools.iter().copied().filter(|t| matches(*t)).collect();
-            if !v.is_empty() {
-                list.push((g, v));
-            }
-        }
-        let mut pick = None;
         let mut area = egui::ScrollArea::vertical().id_salt("tool-catalog").auto_shrink([false, false]);
         if search.changed() {
             area = area.vertical_scroll_offset(0.);
@@ -466,15 +487,6 @@ impl App {
                 ui.add_space(7.);
             }
         });
-        if !q.is_empty() && search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            // 名字里带关键字的优先，其次才是说明里带的
-            let gs = groups();
-            let all = || gs.iter().flat_map(|g| g.1.iter()).copied();
-            let by_name = all().find(|t| tool_text(*t).0.to_lowercase().contains(&q) || format!("{t:?}").to_lowercase().contains(&q));
-            if let Some(first) = by_name.or_else(|| all().find(|t| matches(*t))) {
-                pick = Some(first);
-            }
-        }
         pick
     }
 
@@ -1749,6 +1761,18 @@ fn hid_card(ui: &mut egui::Ui, d: &hid::Info, sel: bool, live: bool) -> egui::Re
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn search_prefers_the_exact_icon_over_incidental_description_matches() {
+        for (_, tools) in groups() {
+            for &tool in tools {
+                assert_eq!(matching_tools(tool_mark(tool)).first(), Some(&tool));
+            }
+        }
+        assert_eq!(matching_tools("  cRc  ").first(), Some(&Tool::Checksum));
+        assert_eq!(matching_tools("mqtt broker").first(), Some(&Tool::Broker));
+        assert!(matching_tools("mqtt xyzxyzxyz").is_empty());
+    }
 
     fn frame(ctx: &egui::Context, events: Vec<egui::Event>) -> (egui::Pos2, egui::Pos2, bool, Option<Tool>) {
         let mut result = (egui::Pos2::ZERO, egui::Pos2::ZERO, false, None);

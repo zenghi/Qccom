@@ -62,6 +62,11 @@ mod window;
 mod ws;
 mod xfer;
 
+/// Named tools opened in separate processes share only explicitly saved libraries and appearance.
+fn shared_dir() -> std::path::PathBuf {
+    portable_dir().or_else(|| eframe::storage_dir("qccom")).unwrap_or_else(data_dir)
+}
+
 static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// 程序数据目录（设置、崩溃恢复）：便携模式下是 exe 旁边的 qccom-data，否则是系统的应用数据目录

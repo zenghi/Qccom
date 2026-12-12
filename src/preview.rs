@@ -195,7 +195,7 @@ impl CompareWindow {
     fn new(cc: &eframe::CreationContext<'_>, startup: Vec<Req>) -> Self {
         let settings = cc.storage.and_then(|storage| eframe::get_value(storage, eframe::APP_KEY)).unwrap_or_default();
         theme::set_font_preferences(&cc.egui_ctx, &theme::FontSettings::default());
-        theme::apply(&cc.egui_ctx, 13.0, theme::resolve("system", &cc.egui_ctx));
+        theme::apply(&cc.egui_ctx, 13.0, &theme::shared_mode());
         let mut view = CompareView::new(settings);
         for req in startup {
             match req {

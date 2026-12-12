@@ -39,7 +39,15 @@ pub struct MqttConfig {
     pub tls: bool,
     pub client_id: String,
     pub user: String,
+    // Accept legacy settings, but never serialize the cleartext password again.
+    #[serde(skip_serializing)]
     pub pass: String,
+    pub sub_qos: std::collections::BTreeMap<String, u8>,
+    pub will: bool,
+    pub will_topic: String,
+    pub will_message: String,
+    pub will_qos: u8,
+    pub will_retain: bool,
     pub keepalive: u16,
     pub clean: bool,
     pub subs: Vec<String>,
@@ -57,6 +65,12 @@ impl Default for MqttConfig {
             client_id: String::new(),
             user: String::new(),
             pass: String::new(),
+            sub_qos: Default::default(),
+            will: false,
+            will_topic: String::new(),
+            will_message: String::new(),
+            will_qos: 0,
+            will_retain: false,
             keepalive: 60,
             clean: true,
             subs: vec!["qccom/#".into()],
@@ -507,6 +521,28 @@ pub mod mqtt {
         p
     }
 
+    pub fn valid_topic(topic: &str, subscription: bool) -> bool {
+        if topic.trim().is_empty() || topic.len() > u16::MAX as usize || topic.contains('\0') {
+            return false;
+        }
+        let mut levels = topic.split('/').peekable();
+        while let Some(level) = levels.next() {
+            if level.contains(['#', '+']) && !(subscription && (level == "+" || (level == "#" && levels.peek().is_none()))) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn valid_config(c: &MqttConfig) -> bool {
+        !c.host.trim().is_empty()
+            && c.port != 0
+            && c.qos <= 2
+            && [&c.client_id, &c.user, &c.pass].iter().all(|v| v.len() <= u16::MAX as usize && !v.contains('\0'))
+            && c.subs.iter().all(|topic| valid_topic(topic, true))
+            && (!c.will || (valid_topic(&c.will_topic, false) && c.will_message.len() <= u16::MAX as usize && c.will_qos <= 2))
+    }
+
     pub fn connect(c: &MqttConfig, client_id: &str) -> Vec<u8> {
         let mut b = vec![];
         str_field(b"MQTT", &mut b);
@@ -521,9 +557,16 @@ pub mod mqtt {
                 flags |= 0x40;
             }
         }
+        if c.will {
+            flags |= 4 | (c.will_qos.min(2) << 3) | ((c.will_retain as u8) << 5);
+        }
         b.push(flags);
         b.extend_from_slice(&c.keepalive.to_be_bytes());
         str_field(client_id.as_bytes(), &mut b);
+        if c.will {
+            str_field(c.will_topic.as_bytes(), &mut b);
+            str_field(c.will_message.as_bytes(), &mut b);
+        }
         if !c.user.is_empty() {
             str_field(c.user.as_bytes(), &mut b);
             if !c.pass.is_empty() {
@@ -597,6 +640,9 @@ pub mod mqtt {
     }
 
     pub fn run(io: &Io, c: &MqttConfig, label: &str) -> Result<(), String> {
+        if !valid_config(c) {
+            return Err(t("请检查 MQTT 连接参数、订阅和遗嘱主题").into());
+        }
         let tcp = connect_tcp(&c.host, c.port)?;
         tcp.set_read_timeout(Some(Duration::from_secs(8))).ok();
         let raw = tcp.try_clone().map_err(|e| e.to_string())?;
@@ -648,7 +694,7 @@ pub mod mqtt {
         let mut pending_subs: Vec<(u16, String)> = vec![];
         for t in c.subs.iter().filter(|t| !t.trim().is_empty()) {
             let i = id();
-            s.write_all(&subscribe(i, t.trim(), c.qos)).map_err(|e| e.to_string())?;
+            s.write_all(&subscribe(i, t.trim(), c.sub_qos.get(t).copied().unwrap_or(c.qos))).map_err(|e| e.to_string())?;
             pending_subs.push((i, t.trim().to_string()));
         }
         let (mut pub_topic, mut qos, mut retain) = (c.pub_topic.clone(), c.qos, c.retain);
@@ -706,7 +752,7 @@ pub mod mqtt {
             loop {
                 match io.next() {
                     Next::Cmd(Cmd::Send(d)) => {
-                        if pub_topic.trim().is_empty() {
+                        if !valid_topic(&pub_topic, false) {
                             io.sys(t("请先填写发布主题"));
                             continue;
                         }
@@ -714,9 +760,9 @@ pub mod mqtt {
                         s.write_all(&publish(i, pub_topic.trim(), &d, qos, retain)).map_err(|e| e.to_string())?;
                         last_tx = Instant::now();
                     }
-                    Next::Cmd(Cmd::Subscribe(t)) => {
+                    Next::Cmd(Cmd::Subscribe(t, level)) => {
                         let i = id();
-                        s.write_all(&subscribe(i, &t, qos)).map_err(|e| e.to_string())?;
+                        s.write_all(&subscribe(i, &t, level)).map_err(|e| e.to_string())?;
                         pending_subs.push((i, t));
                         last_tx = Instant::now();
                     }
@@ -754,6 +800,68 @@ pub mod mqtt {
 mod tests {
     use super::mqtt::*;
     use super::*;
+
+    #[test]
+    fn mqtt_live_subscription_and_publish_settings_stay_independent() {
+        fn frame(s: &mut TcpStream) -> (u8, Vec<u8>) {
+            let mut header = [0u8; 2];
+            s.read_exact(&mut header).unwrap();
+            assert!(header[1] < 128);
+            let mut body = vec![0u8; header[1] as usize];
+            s.read_exact(&mut body).unwrap();
+            (header[0], body)
+        }
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = NetConfig::default();
+        let m = &mut config.mqtt;
+        m.host = "127.0.0.1".into();
+        m.port = l.local_addr().unwrap().port();
+        m.subs = vec!["test/#".into()];
+        m.sub_qos.insert("test/#".into(), 1);
+        let (tx, rx) = mpsc::channel();
+        let conn = open(5, Transport::Mqtt, config, tx, egui::Context::default()).unwrap();
+        let (mut peer, _) = l.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+        assert_eq!(frame(&mut peer).0, 0x10);
+        peer.write_all(&[0x20, 2, 0, 0]).unwrap();
+        assert!(wait_evt(&rx, |e| matches!(e, Evt::Opened(5, _))));
+        let sub = frame(&mut peer);
+        assert_eq!((sub.0, sub.1.last()), (0x82, Some(&1)));
+        conn.cmd.send(Cmd::PubOptions("test/out".into(), 0, true)).unwrap();
+        conn.cmd.send(Cmd::Subscribe("test/+".into(), 2)).unwrap();
+        conn.cmd.send(Cmd::Send(b"payload".to_vec())).unwrap();
+        assert_eq!(frame(&mut peer).1.last(), Some(&2));
+        assert_eq!(frame(&mut peer), (0x31, b"\x00\x08test/outpayload".to_vec()));
+        peer.write_all(&publish(0, "test/state", b"ready", 0, false)).unwrap();
+        assert!(wait_evt(&rx, |e| matches!(e,Evt::Packet(topic,bytes) if topic=="test/state" && bytes==b"ready")));
+        conn.cmd.send(Cmd::Close).unwrap();
+    }
+
+    #[test]
+    fn mqtt_topic_and_will_encoding() {
+        for bad in ["", "a/#/b", "+b", "a/b#", "a/++", "a\0b"] {
+            assert!(!valid_topic(bad, true));
+        }
+        assert!(valid_topic("room/+/status/#", true));
+        assert!(!valid_topic("room/+/status/#", false));
+        assert!(valid_topic("room//温度", false));
+        let mut config = MqttConfig {
+            will: true,
+            will_topic: "node/state".into(),
+            will_message: "offline".into(),
+            will_qos: 1,
+            will_retain: true,
+            user: "u".into(),
+            pass: "s".into(),
+            ..Default::default()
+        };
+        let message = connect(&config, "id");
+        let (_, body, _) = parse(&message).unwrap().unwrap();
+        assert_eq!(body[7], 0xee);
+        assert_eq!(&body[10..], b"\x00\x02id\x00\x0anode/state\x00\x07offline\x00\x01u\x00\x01s");
+        config.will_topic = "#".into();
+        assert!(!valid_config(&config));
+    }
 
     fn wait_evt(rx: &Receiver<Evt>, f: impl Fn(&Evt) -> bool) -> bool {
         let t = Instant::now();

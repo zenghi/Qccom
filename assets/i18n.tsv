@@ -3707,3 +3707,21 @@ HEX 发送	HEX send	HEX 傳送	HEX 送信	HEX 전송	HEX senden	Envoi HEX	Enviar
 已断开	Disconnected	已中斷	切断済み	연결 끊김	Getrennt	Déconnecté	Desconectado	Отключено	Desconectado
 筛选	Filters	篩選	フィルター	필터	Filter	Filtres	Filtros	Фильтры	Filtros
 隐藏图标	Hide icon	隱藏圖示	アイコンを非表示	아이콘 숨기기	Symbol ausblenden	Masquer l’icône	Ocultar icono	Скрыть значок	Ocultar ícone
+靛蓝	Indigo	靛藍	藍色	인디고	Indigo	Indigo	Índigo	Индиго	Índigo
+黑金	Black Gold	黑金	ブラックゴールド	블랙 골드	Schwarzgold	Or noir	Oro negro	Чёрное золото	Ouro negro
+松石	Pine	松石	常緑	소나무	Kiefer	Pin	Pino	Сосна	Pinho
+暖瓷	Porcelain	暖瓷	白磁	백자	Porzellan	Porcelaine	Porcelana	Фарфор	Porcelana
+连接配置	Connections	連線設定	接続設定	연결 설정	Verbindungen	Connexions	Conexiones	Подключения	Conexões
+使用 Windows 帐户加密保存密码	Save password encrypted for this Windows account	使用 Windows 帳戶加密儲存密碼	Windows アカウントで暗号化して保存	Windows 계정으로 암호화하여 저장	Mit Windows-Konto verschlüsselt speichern	Chiffrer avec le compte Windows	Guardar con cifrado de Windows	Шифровать паролем учётной записи Windows	Salvar com criptografia do Windows
+密码仅用于当前会话	Password is for this session only	密碼僅用於目前工作階段	パスワードは今回のみ使用	현재 세션에서만 암호 사용	Passwort nur für diese Sitzung	Mot de passe limité à cette session	Contraseña solo para esta sesión	Пароль только для этого сеанса	Senha apenas para esta sessão
+取消订阅	Unsubscribe	取消訂閱	購読解除	구독 취소	Abbestellen	Se désabonner	Cancelar suscripción	Отписаться	Cancelar assinatura
+遗嘱消息	Last Will	遺囑訊息	遺言メッセージ	유언 메시지	Letzter Wille	Dernier message	Última voluntad	Последняя воля	Última vontade
+覆盖保存	Overwrite	覆寫儲存	上書き保存	덮어쓰기	Überschreiben	Écraser	Sobrescribir	Перезаписать	Sobrescrever
+发布模板	Publish presets	發佈範本	送信テンプレート	발행 템플릿	Vorlagen	Modèles	Plantillas	Шаблоны	Modelos
+最近主题	Recent topics	最近主題	最近のトピック	최근 토픽	Letzte Themen	Sujets récents	Temas recientes	Недавние темы	Tópicos recentes
+格式化 JSON	Format JSON	格式化 JSON	JSON 整形	JSON 서식	JSON formatieren	Formater JSON	Formatear JSON	Формат JSON	Formatar JSON
+请先断开连接	Disconnect first	請先中斷連線	先に切断してください	먼저 연결을 끊으세요	Zuerst trennen	Déconnectez-vous d’abord	Desconecta primero	Сначала отключитесь	Desconecte primeiro
+请填写名称、发布主题和消息，最多 256 KiB	Enter a name, topic and payload up to 256 KiB	請填寫名稱、發佈主題和訊息，最多 256 KiB	名前、トピック、本文（256 KiB まで）を入力	이름, 토픽 및 메시지 입력 (최대 256 KiB)	Name, Thema und Nachricht bis 256 KiB eingeben	Nom, sujet et message de 256 Kio maximum	Nombre, tema y mensaje de hasta 256 KiB	Введите имя, тему и сообщение до 256 КиБ	Informe nome, tópico e mensagem de até 256 KiB
+请检查 MQTT 连接参数、订阅和遗嘱主题	Check MQTT connection, subscriptions and Will topic	請檢查 MQTT 連線、訂閱和遺囑主題	MQTT 接続、購読、遺言トピックを確認	MQTT 연결, 구독 및 유언 토픽 확인	MQTT-Verbindung, Abos und Will-Thema prüfen	Vérifier la connexion MQTT, les abonnements et le dernier sujet	Revisa conexión MQTT, suscripciones y tema de última voluntad	Проверьте подключение MQTT, подписки и тему Will	Confira a conexão MQTT, assinaturas e tópico Will
+发布主题不能为空或含有通配符	Publish topics cannot be empty or contain wildcards	發佈主題不能為空或含有萬用字元	空のトピックやワイルドカードは送信に使用できません	빈 토픽 또는 와일드카드로 발행할 수 없습니다	Kein leeres Thema oder Platzhalter beim Senden	Sujet vide ou avec jokers interdit à la publication	No se permite tema vacío ni comodines	Тема не может быть пустой или содержать маски	O tópico não pode ser vazio nem conter curingas
+订阅主题无效，+ 匹配一层，# 只能放在末层	Invalid topic. Use + for one level and # only at the end	訂閱主題無效，+ 比對一層，# 只能放在末層	+ は 1 階層、# は末尾のみ有効	+ 는 한 단계에, # 은 끝에만 사용하세요	+ für eine Ebene, # nur am Ende	+ pour un niveau, # uniquement à la fin	+ para un nivel y # solo al final	+ для одного уровня, # только в конце	+ para um nível e # apenas no final

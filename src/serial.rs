@@ -83,7 +83,7 @@ pub enum Cmd {
     SetDtr(bool),
     SetRts(bool),
     /// MQTT：订阅 / 取消订阅 / 修改发布主题、QoS、保留标志
-    Subscribe(String),
+    Subscribe(String, u8),
     Unsubscribe(String),
     PubOptions(String, u8, bool),
     /// 发送 Break 信号，持续毫秒数
@@ -365,7 +365,7 @@ fn io_loop(gen: u64, mut port: Box<dyn serialport::SerialPort>, name: String, si
                         thread::sleep(Duration::from_millis(ms.min(5000) as u64));
                     }
                 }
-                Ok(Cmd::Subscribe(_) | Cmd::Unsubscribe(_) | Cmd::PubOptions(..)) => {}
+                Ok(Cmd::Subscribe(..) | Cmd::Unsubscribe(_) | Cmd::PubOptions(..)) => {}
                 Ok(Cmd::Release(done)) => {
                     drop(port);
                     let _ = done.send(());
@@ -540,12 +540,34 @@ mod tests {
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         let name = pair.master.tty_name().unwrap();
         let name = name.to_str().unwrap();
+        let original = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .filter(|path| path == std::path::Path::new(name))
+            .count();
         let cfg = PortConfig::default();
         let (events, _rx) = mpsc::channel();
         let conn = open(1, name, cfg, false, false, events, Default::default()).unwrap();
         let (done, released) = mpsc::channel();
         conn.cmd.send(Cmd::Release(done)).unwrap();
         released.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(cfg.builder(name).open().is_ok());
+        // The worker must have closed its descriptor before the acknowledgement.
+        // Other tests may fork concurrently. An inherited flock can last until exec.
+        let descriptors = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .filter(|path| path == std::path::Path::new(name))
+            .count();
+        assert_eq!(descriptors, original, "serial worker still owns the PTY");
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            match cfg.builder(name).open() {
+                Ok(_) => break,
+                Err(error) if Instant::now() >= deadline => panic!("failed to reclaim {name}: {error}"),
+                Err(_) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
     }
 }

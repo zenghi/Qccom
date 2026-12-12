@@ -3899,7 +3899,9 @@ impl App {
 
         if n == 0 && self.s.transport == Transport::Mqtt && !self.filtering() {
             self.mqtt_empty(&painter, card_rect);
-        } else if n == 0 && !(self.s.transport == Transport::Serial && (self.s.simple_serial || preview_serial)) {
+        } else if n == 0 && self.s.transport == Transport::Serial && (self.s.simple_serial || preview_serial) {
+            self.serial_idle(ui, card_rect);
+        } else if n == 0 {
             if self.s.transport == Transport::Ble {
                 let (title, hint) = self.ble_empty_hint();
                 empty_state(ui, card_rect, title, &hint, false, &self.logo, &self.km);

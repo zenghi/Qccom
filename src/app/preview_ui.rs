@@ -24,7 +24,152 @@ pub(super) fn launch_menu(ui: &mut egui::Ui) -> Option<Mode> {
     choice
 }
 
+// Draw only on a vacant receive pane. All colours come from the current palette.
+// The shore is the origin, so each mountain can fade into the paper independently.
+fn signal_landscape(p: &egui::Painter, shore: egui::Pos2) {
+    let sun = shore + vec2(31., -42.);
+    let gold = WARN().lerp_to_gamma(ACCENT(), 0.12);
+    for (radius, alpha) in [(32., 0.045), (25., 0.08), (18., 0.88)] {
+        p.circle_filled(sun, radius, gold.gamma_multiply(alpha));
+    }
+    for (x, y, span) in [(-57., -45., 47.), (-88., -39., 32.), (49., -37., 38.), (67., -41., 17.)] {
+        hgrad_line(p, shore.y + y, (shore.x + x - span - 20. ..=shore.x + x + span + 20.).into(), gold.gamma_multiply(0.44));
+    }
+    // Hand-drawn ridges; the lower edge of each strip is flat, never a convex hull.
+    let ridge = |points: &[(f32, f32)], color: Color32, strength: f32| {
+        let mut mesh = epaint::Mesh::default();
+        let mut outline = Vec::with_capacity(points.len());
+        for &(x, height) in points {
+            let i = mesh.vertices.len() as u32;
+            let top = shore + vec2(x, -height);
+            mesh.colored_vertex(top, BG0().lerp_to_gamma(color, strength));
+            mesh.colored_vertex(shore + vec2(x, 0.), BG0());
+            if i >= 2 {
+                mesh.add_triangle(i - 2, i - 1, i);
+                mesh.add_triangle(i, i - 1, i + 1);
+            }
+            outline.push(top);
+        }
+        p.add(Shape::mesh(mesh));
+        p.add(Shape::line(outline, st(1., color.gamma_multiply(strength + 0.12))));
+    };
+    ridge(
+        &[
+            (-141., 0.),
+            (-91., 18.),
+            (-72., 21.),
+            (-47., 31.),
+            (-36., 29.),
+            (-12., 46.),
+            (-5., 41.),
+            (0., 42.),
+            (22., 25.),
+            (38., 20.),
+            (53., 26.),
+            (60., 24.),
+            (85., 32.),
+            (116., 14.),
+            (154., 0.),
+        ],
+        VIOLET(),
+        0.3,
+    );
+    ridge(
+        &[
+            (-164., 0.),
+            (-136., 8.),
+            (-119., 9.),
+            (-99., 22.),
+            (-89., 20.),
+            (-69., 36.),
+            (-60., 32.),
+            (-56., 33.),
+            (-36., 21.),
+            (-26., 20.),
+            (8., 6.),
+            (29., 0.),
+        ],
+        DEBUG(),
+        0.48,
+    );
+    ridge(
+        &[
+            (-48., 0.),
+            (-16., 8.),
+            (-2., 9.),
+            (16., 17.),
+            (27., 14.),
+            (65., 30.),
+            (70., 27.),
+            (76., 28.),
+            (105., 12.),
+            (114., 13.),
+            (136., 6.),
+            (164., 0.),
+        ],
+        ACCENT(),
+        0.55,
+    );
+    for (x, y, w) in [(-22., -58., 4.), (-36., -54., 3.), (-45., -60., 2.)] {
+        let c = shore + vec2(x, y);
+        p.add(Shape::line(vec![c - vec2(w, w * 0.5), c, c + vec2(w, -w * 0.65)], st(1., TEXT2())));
+    }
+    hgrad_line(p, shore.y, (shore.x - 213. ..=shore.x + 213.).into(), ACCENT().gamma_multiply(0.64));
+    for (i, width) in [22., 16., 20., 11., 14., 6.].into_iter().enumerate() {
+        let center = sun.x + if i % 2 == 0 { -3. } else { 3. };
+        hgrad_line(
+            p,
+            shore.y + 3. + i as f32 * 3.,
+            (center - width - 20. ..=center + width + 20.).into(),
+            gold.gamma_multiply(0.72 - i as f32 * 0.1),
+        );
+    }
+}
+
 impl App {
+    pub(super) fn serial_idle(&self, ui: &egui::Ui, rect: Rect) {
+        if rect.width() < 180. || rect.height() < 66. || self.filtering() {
+            return;
+        }
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let port = &self.s.port;
+        let label = if self.conn.is_some() {
+            t("已连接，等待数据")
+        } else if self.autobaud.is_some() {
+            t("正在识别波特率")
+        } else if self.reconnect.is_some() {
+            t("等待设备重新插入…")
+        } else if !self.serial_port_present(port) {
+            t("设备丢失")
+        } else if port.is_empty() {
+            if self.ports_seen && self.ports.is_empty() {
+                t("未发现串口")
+            } else {
+                t("选择串口")
+            }
+        } else {
+            t("打开串口")
+        };
+        let mut center = rect.center();
+        if rect.width() >= 400. && rect.height() >= 205. {
+            signal_landscape(&p, center + vec2(0., -10.));
+            center.y += 47.;
+        }
+        if !port.is_empty() {
+            center.y -= 12.;
+            let port = truncate(port.strip_prefix("/dev/").unwrap_or(port), 18);
+            let detail = format!("{port}  ·  {}", self.s.cfg.baud);
+            let mut job = LayoutJob::simple_singleline(detail, FontId::monospace(12.), TEXT3());
+            job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 24.);
+            let g = p.layout_job(job);
+            p.galley(center + vec2(-g.size().x / 2., 18.), g, TEXT3());
+        }
+        let mut job = LayoutJob::simple_singleline(label.to_owned(), FontId::new(15., bold()), TEXT2());
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 24.);
+        let g = p.layout_job(job);
+        p.galley(center - g.size() * 0.5, g, TEXT2());
+    }
+
     pub(super) fn serial_layout_button(&mut self, ui: &mut egui::Ui) {
         if preview::is_workbench() && ui.button(if self.s.simple_serial { t("完整工作台") } else { t("简洁串口") }).clicked() {
             self.s.simple_serial = !self.s.simple_serial;

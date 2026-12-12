@@ -1368,16 +1368,41 @@ fn nav_row(ui: &mut egui::Ui, tool: Tool, width: f32, state: u8) -> (egui::Respo
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let hot = row.hovered() || out.hovered() || row.has_focus() || out.has_focus();
-        p.rect(rect, R_CARD, if hot { BG3() } else { BG2() }, st(1., if hot { LINE_HI() } else { LINE() }), egui::StrokeKind::Inside);
+        // Keep hit targets stationary while the painted surface lifts or settles.
+        let heat = ui.ctx().animate_bool_with_time(ui.id().with(("tool-hover", tool as u8)), hot, 0.115);
+        let down = row.is_pointer_button_down_on();
+        let lift = vec2(0., if down { 1. } else { -heat });
+        let rect = rect.translate(lift);
+        let external = external.translate(lift);
         let color = match group_of(tool) {
             0 | 6 => ACCENT(),
             1 | 4 => pal().debug,
             2 | 5 => VIOLET(),
             _ => OK(),
         };
+        if heat > 0. && !down {
+            p.add(
+                epaint::Shadow {
+                    offset: [0, 3],
+                    blur: 8,
+                    spread: 0,
+                    color: shade(48).gamma_multiply(heat),
+                }
+                .as_shape(rect, R_CARD),
+            );
+        }
+        let fill = if down { BG1() } else { BG2().lerp_to_gamma(BG3(), heat) };
+        let edge = LINE().lerp_to_gamma(color, if row.has_focus() { 0.9 } else { heat * 0.55 });
+        p.rect(rect, R_CARD, fill, st(1., edge), egui::StrokeKind::Inside);
         let pos = rect.left_center() + vec2(32., 0.);
         let badge = Rect::from_center_size(pos, vec2(44., 34.));
-        p.rect_filled(badge, 6., color.gamma_multiply(0.115));
+        p.rect(
+            badge,
+            6.,
+            color.gamma_multiply(0.105 + heat * 0.06),
+            st(1., color.gamma_multiply(0.10 + heat * 0.18)),
+            egui::StrokeKind::Inside,
+        );
         p.text(pos, Align2::CENTER_CENTER, tool_mark(tool), FontId::new(11., mono_bold()), color);
         if state > 0 {
             p.circle(badge.right_top(), 3.5, if state == 2 { ACCENT() } else { OK() }, st(1.5, BG2()));
@@ -1388,10 +1413,12 @@ fn nav_row(ui: &mut egui::Ui, tool: Tool, width: f32, state: u8) -> (egui::Respo
             job.wrap = egui::text::TextWrapping::truncate_at_width((main.width() - 65.).max(1.));
             p.galley(rect.min + vec2(64., dy), p.layout_job(job), color);
         }
-        if out.hovered() || out.has_focus() {
-            p.rect_filled(Rect::from_center_size(external.center(), vec2(26., 26.)), 5., ACCENT().gamma_multiply(0.12));
+        let external_hot = out.hovered() || out.has_focus();
+        if external_hot {
+            let alpha = if out.is_pointer_button_down_on() { 0.24 } else { 0.12 };
+            p.rect_filled(Rect::from_center_size(external.center(), vec2(26., 26.)), 5., color.gamma_multiply(alpha));
         }
-        draw_external(p, external.center(), if out.hovered() { ACCENT() } else { TEXT3() });
+        draw_external(p, external.center(), if external_hot { color } else { TEXT3().lerp_to_gamma(color, heat) });
     }
     (row, out)
 }

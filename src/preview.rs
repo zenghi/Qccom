@@ -115,14 +115,26 @@ pub(crate) fn instance_directory(root: &Path) -> PathBuf {
     root.join(mode().unwrap_or(Mode::Workbench).directory()).join(crate::instance().to_string())
 }
 
-pub(crate) fn spawn(mode: Mode) -> std::io::Result<()> {
-    Command::new(std::env::current_exe()?).arg(mode.argument()).spawn()?;
+fn launch_window(command: &mut Command) -> std::io::Result<()> {
+    let child = command.spawn()?;
+    // Reap only our own window on Unix. Blocking the GUI or ignoring SIGCHLD
+    // process-wide would interfere with interactive shells and Git commands.
+    #[cfg(unix)]
+    std::thread::Builder::new().name("qccom-window".into()).stack_size(128 * 1024).spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    })?;
+    #[cfg(not(unix))]
+    drop(child);
     Ok(())
 }
 
+pub(crate) fn spawn(mode: Mode) -> std::io::Result<()> {
+    launch_window(Command::new(std::env::current_exe()?).arg(mode.argument()))
+}
+
 fn open_in_workbench(path: &Path) -> std::io::Result<()> {
-    Command::new(std::env::current_exe()?).arg(Mode::Workbench.argument()).arg("--file").arg(path).spawn()?;
-    Ok(())
+    launch_window(Command::new(std::env::current_exe()?).arg(Mode::Workbench.argument()).arg("--file").arg(path))
 }
 
 pub(crate) fn run(mut args: Vec<String>, explorer: Option<Req>) -> eframe::Result {

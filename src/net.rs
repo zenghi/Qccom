@@ -459,8 +459,35 @@ fn udp(io: &Io, cfg: &NetConfig, label: &str) -> Result<(), String> {
 
 // ---------------------------------------------------------------- TLS
 
-pub(crate) trait Stream: Read + Write + Send {}
-impl<T: Read + Write + Send> Stream for T {}
+pub(crate) trait Stream: Read + Write + Send {
+    fn socket(&self) -> &TcpStream;
+
+    // Winsock may keep SO_RCVTIMEO on a duplicated handle separate. Change
+    // the handle that actually performs reads after completing the handshake.
+    fn start_polling(&self) -> Result<(), String> {
+        self.socket().set_read_timeout(Some(Duration::from_millis(20))).map_err(|e| e.to_string())
+    }
+}
+
+impl Stream for TcpStream {
+    fn socket(&self) -> &TcpStream {
+        self
+    }
+}
+
+#[cfg(windows)]
+impl Stream for native_tls::TlsStream<TcpStream> {
+    fn socket(&self) -> &TcpStream {
+        self.get_ref()
+    }
+}
+
+#[cfg(not(windows))]
+impl Stream for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    fn socket(&self) -> &TcpStream {
+        &self.sock
+    }
+}
 
 #[cfg(windows)]
 pub(crate) fn tls(host: &str, tcp: TcpStream) -> Result<Box<dyn Stream>, String> {
@@ -644,8 +671,8 @@ pub mod mqtt {
             return Err(t("请检查 MQTT 连接参数、订阅和遗嘱主题").into());
         }
         let tcp = connect_tcp(&c.host, c.port)?;
-        tcp.set_read_timeout(Some(Duration::from_secs(8))).ok();
-        let raw = tcp.try_clone().map_err(|e| e.to_string())?;
+        tcp.set_read_timeout(Some(Duration::from_secs(8))).map_err(|e| e.to_string())?;
+
         let mut s: Box<dyn Stream> = if c.tls { tls(&c.host, tcp)? } else { Box::new(tcp) };
         let client_id = if c.client_id.trim().is_empty() {
             format!(
@@ -682,7 +709,7 @@ pub mod mqtt {
                 Err(e) => return Err(e.to_string()),
             }
         }
-        raw.set_read_timeout(Some(Duration::from_millis(20))).ok();
+        s.start_polling()?;
         io.opened(label);
         io.sys(tf("MQTT 已连接，客户端 ID：{}", &[&client_id]));
 

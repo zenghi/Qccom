@@ -9,6 +9,7 @@
 - Search files and text with F1 in Code. Filter by open documents, case-sensitive text, and include or exclude patterns.
 - Add Indigo, Black Gold, Pine and Porcelain themes with previews. Restyle inputs, menus, popups, tabs, switches and protocol icons. Add theme-aware artwork to the empty serial pane and hover and press feedback to tool cards.
 - Save MQTT connections, per-subscription QoS, Last Will and publish presets. Format JSON and filter recent topics. Windows can protect saved passwords using account-bound DPAPI. Re-enter legacy passwords if needed.
+- Apply MQTT and WebSocket timeouts on the active socket after handshake. Reap closed independent windows on Unix.
 - Prioritize exact toolbox icon labels in search. Press Enter to open the first result.
 - Remove remote tunneling and virtual serial port mapping. LAN TCP serial sharing remains available.
 

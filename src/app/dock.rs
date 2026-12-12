@@ -207,9 +207,11 @@ impl App {
                 None
             }
             _ => {
-                let connected = self.conn.is_some();
+                let current = self.command_online(None);
+                let targets: [bool; sess::SLOTS] = std::array::from_fn(|k| self.command_online(Some(k as u8)));
+                let online = |target: Option<u8>| target.map_or(current, |k| targets.get(usize::from(k)).copied().unwrap_or(false));
                 let seq = self.seq.as_ref().map(|(g, q, _)| (*g, q.len()));
-                self.cmd_ui.ui(ui, &mut self.s.groups, &mut self.s.cur_group, connected, seq)
+                self.cmd_ui.ui(ui, &mut self.s.groups, &mut self.s.cur_group, online, seq)
             }
         }
     }

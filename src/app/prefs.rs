@@ -113,6 +113,7 @@ fn settings_row(ui: &mut egui::Ui, q: &str, title: &str, desc: &str, stacked: bo
         return;
     }
     let w = ui.available_width();
+    let stacked = stacked || w < 480.0;
     egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 10)).show(ui, |ui| {
         ui.set_width(w);
         let text = |ui: &mut egui::Ui| {
@@ -314,7 +315,7 @@ impl App {
                 top: 16,
                 bottom: 12,
             }))
-            .exact_width(220.0)
+            .exact_width((ctx.available_rect().width() * 0.23).clamp(132.0, 220.0))
             .resizable(false)
             .show(ctx, |ui| {
                 ui.label(RichText::new(t("设置")).font(FontId::new(18.0, bold())).color(TEXT()));
@@ -366,9 +367,10 @@ impl App {
                 return;
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let w = (ui.available_width() - 80.0).clamp(420.0, 760.0);
+                let inset = if ui.available_width() < 560.0 { 12.0 } else { 40.0 };
+                let w = (ui.available_width() - inset * 2.0).clamp(1.0, 760.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(40.0);
+                    ui.add_space(inset);
                     ui.vertical(|ui| {
                         ui.set_width(w);
                         ui.add_space(24.0);
@@ -597,16 +599,16 @@ impl App {
     }
 
     fn prefs_appearance(&mut self, ui: &mut egui::Ui, q: &str) {
-        if q.is_empty() || ["界面主题", "深色", "浅色", "跟随系统"].iter().any(|s| find_ci(t(s), q).is_some()) {
+        if q.is_empty() || find_ci(t("界面主题"), q).is_some() || crate::theme::choices().iter().any(|(_, name)| find_ci(name, q).is_some()) {
             ui.label(RichText::new(t("界面主题")).size(13.5).color(TEXT()));
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                for (mode, name) in [("dark", t("深色")), ("light", t("浅色")), ("system", t("跟随系统"))] {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(12., 14.);
+                for (mode, name) in crate::theme::choices() {
                     if theme_card(ui, mode, name, self.s.theme == mode).clicked() {
                         let ctx = ui.ctx().clone();
                         self.set_theme(&ctx, mode);
                     }
-                    ui.add_space(8.0);
                 }
             });
             ui.add_space(10.0);
@@ -805,7 +807,9 @@ impl App {
 
     fn prefs_conn(&mut self, ui: &mut egui::Ui, q: &str) {
         row(ui, q, t("拔出后自动重连"), t("设备断开后等它重新出现，自动连回去"), |ui| {
-            switch(ui, &mut self.s.auto_reconnect);
+            if switch(ui, &mut self.s.auto_reconnect).changed() {
+                self.auto_reconnect_changed();
+            }
         });
         row(ui, q, t("自动选中新设备"), t("插入新串口时自动切换过去"), |ui| {
             switch(ui, &mut self.s.follow_new_port);
@@ -898,6 +902,70 @@ impl App {
     }
 
     fn prefs_editor(&mut self, ui: &mut egui::Ui, q: &str) {
+        settings_row(ui, q, t("代码配色"), t("自定义当前主题的语法高亮颜色"), true, |ui| {
+            use crate::highlight::{self, pal::Role};
+            let light = is_light();
+            ui.vertical(|ui| {
+                let overrides = if light { &mut self.code.s.colors.light } else { &mut self.code.s.colors.dark };
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.label(if light { t("浅色") } else { t("深色") });
+                    if ui.add_enabled(!overrides.is_empty(), egui::Button::new(t("恢复默认"))).clicked() {
+                        overrides.clear();
+                        changed = true;
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let id = ui.make_persistent_id(("code-color", light));
+                    let mut role = ui.data_mut(|d| d.get_temp::<Role>(id)).unwrap_or(Role::KW);
+                    egui::ComboBox::from_id_salt(id).selected_text(role.label()).show_ui(ui, |ui| {
+                        for &option in Role::ALL {
+                            ui.selectable_value(&mut role, option, option.label());
+                        }
+                    });
+                    ui.data_mut(|d| d.insert_temp(id, role));
+                    let default = role.default_rgb(light);
+                    let mut rgb = overrides.get(&role).copied().unwrap_or(default);
+                    let picked = ui.color_edit_button_srgb(&mut rgb).changed();
+                    let field = id.with(role as usize);
+                    let current = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                    let mut hex = if !picked && !changed && ui.memory(|m| m.has_focus(field)) {
+                        ui.data_mut(|d| d.get_temp::<String>(field)).unwrap_or(current)
+                    } else {
+                        current
+                    };
+                    let edited = ui.add(egui::TextEdit::singleline(&mut hex).id(field).desired_width(80.0).char_limit(7)).changed();
+                    let parsed = hex.strip_prefix('#').unwrap_or(&hex);
+                    let valid = parsed.len() == 6 && parsed.bytes().all(|b| b.is_ascii_hexdigit());
+                    if edited && valid {
+                        let bytes = u32::from_str_radix(parsed, 16).unwrap().to_be_bytes();
+                        rgb = [bytes[1], bytes[2], bytes[3]];
+                    }
+                    if picked || (edited && valid) {
+                        if rgb == default {
+                            overrides.remove(&role);
+                        } else {
+                            overrides.insert(role, rgb);
+                        }
+                        changed = true;
+                    }
+                    ui.data_mut(|d| d.insert_temp(field, hex));
+                });
+                if changed {
+                    self.code.s.colors.apply();
+                    self.repaint_log_windows(ui.ctx());
+                    ui.ctx().request_repaint();
+                }
+                egui::Frame::new().fill(highlight::pal::CANVAS()).inner_margin(6).show(ui, |ui| {
+                    let preview = highlight::layout(
+                        "#define LIMIT 8\nint read(int pin) { // ADC\n    return sample(pin, \"adc\", LIMIT);\n}",
+                        highlight::Lang::C,
+                        egui::FontId::monospace(self.code.s.font_size),
+                    );
+                    ui.add(egui::Label::new(preview).wrap());
+                });
+            });
+        });
         row(ui, q, t("代码字号"), t("代码浏览器的字体大小（Ctrl+= / Ctrl+- 也可以调）"), |ui| {
             ui.add(egui::Slider::new(&mut self.code.s.font_size, 9.0..=28.0).step_by(0.5));
         });
@@ -1199,7 +1267,13 @@ impl App {
         let mut cancel = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| match event {
-                egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } => {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    repeat: false,
+                    ..
+                } => {
                     if captured.is_none() && !cancel {
                         if *key == Key::Escape && !modifiers.any() {
                             cancel = true;
@@ -1557,40 +1631,35 @@ fn theme_card(ui: &mut egui::Ui, mode: &str, name: &str, on: bool) -> egui::Resp
     let (rect, resp) = ui.allocate_exact_size(vec2(150.0, 112.0), Sense::click());
     let p = ui.painter();
     let preview = Rect::from_min_size(rect.min, vec2(150.0, 84.0));
-    let draw = |r: Rect, pal: &crate::theme::Palette| {
-        p.rect_filled(r, CornerRadius::same(6), pal.bg1);
-        let side = Rect::from_min_size(r.min, vec2(12.0, r.height()));
-        p.rect_filled(side, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, pal.bg0);
-        let body = Rect::from_min_max(pos2(r.left() + 20.0, r.top() + 10.0), pos2(r.right() - 8.0, r.bottom() - 8.0));
-        p.rect(body, CornerRadius::same(4), pal.bg0, st(1.0, pal.line), egui::StrokeKind::Inside);
-        for (i, c) in [pal.log_text, pal.ok, pal.warn, pal.log_text, pal.err].iter().enumerate() {
-            let y = body.top() + 9.0 + i as f32 * 10.0;
-            let w = [60.0, 44.0, 70.0, 52.0, 38.0][i];
-            p.line_segment([pos2(body.left() + 8.0, y), pos2(body.left() + 8.0 + w, y)], st(3.0, *c));
+    let draw = |p: &egui::Painter, pal: &crate::theme::Palette| {
+        let at = |x, y| preview.min + vec2(x, y);
+        let block = |x, y, w, h, c| {
+            p.rect_filled(Rect::from_min_size(at(x, y), vec2(w, h)), 2., c);
+        };
+        p.rect_filled(preview, CornerRadius::same(7), pal.bg1);
+        for i in 0..5 {
+            block(7., 9. + 13. * i as f32, 6., 6., if i == 1 { pal.accent } else { pal.line_hi });
         }
-        p.rect_filled(Rect::from_min_size(pos2(r.left() + 3.0, r.top() + 8.0), vec2(6.0, 6.0)), 2.0, pal.accent);
+        block(21., 8., 39., 67., pal.bg2);
+        block(26., 14., 22., 4., pal.text2);
+        block(26., 24., 29., 8., pal.bg0);
+        block(26., 36., 29., 8., pal.bg0);
+        block(26., 51., 29., 10., pal.accent);
+        block(65., 8., 77., 51., pal.bg0);
+        for (i, col) in [pal.accent, pal.log_text, pal.violet, pal.ok, pal.warn].into_iter().enumerate() {
+            let y = 15. + 8. * i as f32;
+            block(71., y, 8., 3., col);
+            block(83., y, [43., 28., 51., 38., 27.][i], 3., pal.text2);
+        }
+        block(65., 64., 77., 11., pal.bg2);
+        block(123., 66., 16., 7., pal.accent);
     };
-    match mode {
-        "dark" => draw(preview, &crate::theme::DARK),
-        "light" => draw(preview, &crate::theme::LIGHT),
-        _ => {
-            // 跟随系统：左半深右半浅
-            let left = Rect::from_min_max(preview.min, pos2(preview.center().x, preview.bottom()));
-            let right = Rect::from_min_max(pos2(preview.center().x, preview.top()), preview.max);
-            p.with_clip_rect(left).add(egui::Shape::Noop);
-            let pl = p.with_clip_rect(left);
-            let pr = p.with_clip_rect(right);
-            for (pp, pal) in [(pl, &crate::theme::DARK), (pr, &crate::theme::LIGHT)] {
-                pp.rect_filled(preview, CornerRadius::same(6), pal.bg1);
-                let body = Rect::from_min_max(pos2(preview.left() + 20.0, preview.top() + 10.0), pos2(preview.right() - 8.0, preview.bottom() - 8.0));
-                pp.rect(body, CornerRadius::same(4), pal.bg0, st(1.0, pal.line), egui::StrokeKind::Inside);
-                for (i, c) in [pal.log_text, pal.ok, pal.warn, pal.log_text, pal.err].iter().enumerate() {
-                    let y = body.top() + 9.0 + i as f32 * 10.0;
-                    let w = [60.0, 44.0, 70.0, 52.0, 38.0][i];
-                    pp.line_segment([pos2(body.left() + 8.0, y), pos2(body.left() + 8.0 + w, y)], st(3.0, *c));
-                }
-            }
-        }
+    if let Some(pal) = crate::theme::sample(mode) {
+        draw(p, pal);
+    } else {
+        let (left, right) = preview.split_left_right_at_x(preview.center().x);
+        draw(&p.with_clip_rect(p.clip_rect().intersect(left)), &crate::theme::DARK);
+        draw(&p.with_clip_rect(p.clip_rect().intersect(right)), &crate::theme::LIGHT);
     }
     let border = if on {
         st(2.0, ACCENT())

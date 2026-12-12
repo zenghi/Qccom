@@ -38,10 +38,8 @@ struct SerialState {
     rts: bool,
     sniff_port: String,
     bridge_port: u16,
-    vcom_port: String,
     sniff: serialx::Sniff,
     bridge: Option<crate::bridge::Bridge>,
-    vcom: Option<crate::vcom::Vcom>,
     ui: serialx::SerialUi,
     lent: Option<serialx::Lent>,
 }
@@ -58,14 +56,25 @@ impl Default for SerialState {
             rts: false,
             sniff_port: String::new(),
             bridge_port: 7000,
-            vcom_port: String::new(),
             sniff: Default::default(),
             bridge: None,
-            vcom: None,
             ui: Default::default(),
             lent: None,
         }
     }
+}
+
+/// 快捷命令和逐行发送在入队时固定目标，等待期间不跟随当前标签或新连接。
+#[derive(Clone, PartialEq)]
+pub(super) struct CommandTarget {
+    slot: usize,
+    generation: u64,
+}
+
+pub(super) struct QueuedSend {
+    pub(super) interval_ms: Option<u32>,
+    target: CommandTarget,
+    pub(super) bytes: Vec<u8>,
 }
 
 /// 一个会话自己的状态。字段名和 App 里的一一对应
@@ -108,16 +117,24 @@ pub(super) struct Sess {
     bottom_total: Option<u64>,
     goto_time: Option<String>,
     send_text: String,
+    line_ending: LineEnding,
+    hex_send: bool,
+    send_check: crate::checksum::Check,
+    multiline: bool,
+    line_by_line: bool,
+    line_gap_ms: u32,
+    repeat_ms: u32,
     hist_pos: Option<usize>,
     repeat: bool,
     last_repeat: Instant,
+    classic_commands: bool,
     rx_bytes: u64,
     tx_bytes: u64,
     rate: f64,
     rate_acc: u64,
     rate_t: Instant,
     rate_hist: VecDeque<f32>,
-    seq: Option<(usize, VecDeque<Vec<u8>>, Instant)>,
+    seq: Option<(usize, VecDeque<QueuedSend>, Instant)>,
     last_rx_at: Option<Instant>,
     last_tx_at: Option<Instant>,
     tv: TermView,
@@ -185,9 +202,17 @@ impl Sess {
             bottom_total: None,
             goto_time: None,
             send_text: String::new(),
+            line_ending: LineEnding::CrLf,
+            hex_send: false,
+            send_check: Default::default(),
+            multiline: false,
+            line_by_line: false,
+            line_gap_ms: DEFAULT_LINE_GAP_MS,
+            repeat_ms: DEFAULT_REPEAT_MS,
             hist_pos: None,
             repeat: false,
             last_repeat: Instant::now(),
+            classic_commands: false,
             rx_bytes: 0,
             tx_bytes: 0,
             rate: 0.0,
@@ -254,10 +279,8 @@ impl App {
             swap(&mut self.s.rts, &mut serial.rts);
             swap(&mut self.s.sniff_port, &mut serial.sniff_port);
             swap(&mut self.s.bridge_port, &mut serial.bridge_port);
-            swap(&mut self.s.vcom_port, &mut serial.vcom_port);
             swap(&mut self.sniff, &mut serial.sniff);
             swap(&mut self.bridge, &mut serial.bridge);
-            swap(&mut self.vcom, &mut serial.vcom);
             swap(&mut self.serial_ui, &mut serial.ui);
             swap(&mut self.lent, &mut serial.lent);
         }
@@ -298,9 +321,17 @@ impl App {
         swap(&mut self.bottom_total, &mut s.bottom_total);
         swap(&mut self.goto_time, &mut s.goto_time);
         swap(&mut self.send_text, &mut s.send_text);
+        swap(&mut self.s.line_ending, &mut s.line_ending);
+        swap(&mut self.s.hex_send, &mut s.hex_send);
+        swap(&mut self.s.send_check, &mut s.send_check);
+        swap(&mut self.s.multiline, &mut s.multiline);
+        swap(&mut self.s.line_by_line, &mut s.line_by_line);
+        swap(&mut self.s.line_gap_ms, &mut s.line_gap_ms);
+        swap(&mut self.s.repeat_ms, &mut s.repeat_ms);
         swap(&mut self.hist_pos, &mut s.hist_pos);
         swap(&mut self.repeat, &mut s.repeat);
         swap(&mut self.last_repeat, &mut s.last_repeat);
+        swap(&mut self.classic_commands, &mut s.classic_commands);
         swap(&mut self.rx_bytes, &mut s.rx_bytes);
         swap(&mut self.tx_bytes, &mut s.tx_bytes);
         swap(&mut self.rate, &mut s.rate);
@@ -364,79 +395,60 @@ impl App {
         }
     }
 
-    fn local_vcom_for_slot(&self, slot: usize) -> Option<&crate::vcom::Vcom> {
-        if slot == self.session_slot {
-            return self.vcom.as_ref();
-        }
-        self.sessions.get(slot)?.as_ref()?.serial.vcom.as_ref()
-    }
-
-    pub(super) fn local_vcom_owner(&self, name: &str) -> Option<usize> {
-        self.serial_tabs.iter().copied().find(|&slot| self.local_vcom_for_slot(slot).is_some_and(|vcom| vcom.owns_port(name)))
-    }
-
-    pub(super) fn local_vcom_ports(&self) -> Vec<(usize, String)> {
-        self.serial_tabs
-            .iter()
-            .copied()
-            .filter_map(|slot| self.local_vcom_for_slot(slot).map(|vcom| (slot, vcom)))
-            .flat_map(|(slot, vcom)| vcom.external_ports().iter().cloned().map(move |name| (slot, name)))
-            .collect()
-    }
-
     pub(super) fn serial_port_present(&self, name: &str) -> bool {
-        !self.ports_seen
-            || name.is_empty()
-            || self.ports.iter().any(|port| serial_name_eq(&port.name, name))
-            || self.local_vcom_owner(name).is_some()
-            || self.is_mapping_monitor(name)
+        !self.ports_seen || name.is_empty() || self.ports.iter().any(|port| serial_name_eq(&port.name, name))
     }
 
-    pub(super) fn prune_missing_serial_ports(&mut self, remember_selection: bool) {
+    pub(super) fn reconcile_missing_serial_ports(&mut self, first_scan: bool) {
         let missing: Vec<_> = self.serial_tabs.iter().copied().filter(|&slot| !self.serial_port_present(self.serial_port_for(slot))).collect();
-        if missing.is_empty() {
-            return;
+        let missing_listeners: Vec<_> = self.serial_tabs.iter().copied().filter(|&slot| !self.serial_port_present(self.serial_sniff_port_for(slot))).collect();
+        for slot in missing_listeners {
+            self.with_session(slot, |app| {
+                if app.sniff.conn.is_some() {
+                    app.close_sniff();
+                    if app.s.auto_reconnect && app.conn.is_some() {
+                        app.sniff.reconnect = Some(Instant::now());
+                    }
+                }
+            });
         }
-        for &slot in &missing {
-            self.remove_serial_pane(slot);
+        let mut stale = Vec::new();
+        for slot in missing {
+            self.with_session(slot, |app| {
+                if app.conn.is_some() {
+                    let name = app.connected.clone().unwrap_or_else(|| app.s.port.clone());
+                    app.disconnect();
+                    // The driver can still deliver events for the removed handle after the next scan.
+                    app.conn_gen += 1;
+                    app.buf.sys(tf("已断开 {}", &[&name]));
+                    if app.s.auto_reconnect {
+                        app.reconnect = Some((name, Instant::now()));
+                    }
+                } else if first_scan && app.extra_port.as_ref().is_none_or(|p| !serial_name_eq(p, &app.s.port)) && app.reconnect.is_none() && app.lent.is_none() && app.autobaud.is_none() {
+                    stale.push(slot);
+                }
+            });
         }
-        if missing.contains(&self.selected_serial) {
-            if remember_selection && (self.serial_replug.is_none() || self.slot_online(0)) {
-                self.serial_replug = Some(self.selected_serial);
-            }
-            self.selected_serial = self.serial_tabs.iter().copied()
-                .find(|slot| !missing.contains(slot) && !self.serial_tab_docked(*slot))
+        // Layouts restored before the first successful enumeration may name devices
+        // from another run. Only live hot-plugs retain their panes and logs.
+        if stale.contains(&self.selected_serial) {
+            self.selected_serial = self
+                .serial_tabs
+                .iter()
+                .copied()
+                .find(|slot| !stale.contains(slot) && !self.serial_tab_docked(*slot))
                 .unwrap_or_else(|| self.new_serial_log_slot());
         }
-        if missing.contains(&self.session_slot) {
+        if stale.contains(&self.session_slot) {
             self.use_session(self.selected_serial);
         }
-        for slot in missing {
-            let returning = self.serial_replug == Some(slot);
-            let waiting = self.with_session(slot, |app| {
-                if !returning && app.conn.is_none() && app.reconnect.is_none() && app.autobaud.is_none() && app.lent.is_none() {
-                    return false;
-                }
-                // Keep the settings and any pending reconnect in the background.
-                // The device tab and old log stay hidden while the port is absent.
-                app.clear();
-                app.tv.reset();
-                app.paused = false;
-                app.pause_buf.clear();
-                app.session_unread = false;
-                true
-            });
-            if !waiting {
-                self.close_serial_tab(slot);
-            }
+        for slot in stale {
+            self.close_serial_tab(slot);
         }
     }
 
     pub(super) fn serial_port_busy(&self, name: &str) -> bool {
-        if self.local_vcom_owner(name).is_some() {
-            return true;
-        }
-        let uses = |port: &str, busy: bool, side: &str, listening: bool| (busy && port == name) || (listening && side == name);
+        let uses = |port: &str, busy: bool, side: &str, listening: bool| (busy && serial_name_eq(port, name)) || (listening && serial_name_eq(side, name));
         self.serial_tabs.iter().any(|&k| {
             if k == self.session_slot {
                 uses(&self.s.port, self.conn.is_some() || self.autobaud.is_some(), &self.s.sniff_port, self.sniff.conn.is_some())
@@ -449,43 +461,14 @@ impl App {
     }
 
     pub(super) fn serial_port_connected(&self, name: &str) -> bool {
-        #[cfg(windows)]
-        if self.mappings.serial_online(name) {
-            return true;
-        }
         self.serial_tabs.iter().any(|&slot| {
             let connected = if slot == self.session_slot {
                 self.connected.as_deref()
             } else {
                 self.sessions[slot].as_ref().and_then(|session| session.connected.as_deref())
             };
-            connected == Some(name)
+            connected.is_some_and(|port| serial_name_eq(port, name))
         })
-    }
-
-    pub(super) fn is_mapping_monitor(&self, name: &str) -> bool {
-        #[cfg(windows)]
-        {
-            self.mappings.serial_view_port(name).is_some()
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = name;
-            false
-        }
-    }
-
-    fn stop_serial_tab_mapping(&mut self, slot: usize) -> bool {
-        #[cfg(windows)]
-        {
-            let port = self.serial_port_for(slot).to_owned();
-            self.mappings.stop_serial_view(&port)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = slot;
-            false
-        }
     }
 
     pub(super) fn choose_serial_port(&mut self, name: &str, connect: bool) {
@@ -500,17 +483,12 @@ impl App {
         if name.is_empty() || target == Some(SerialTarget::Side) && !self.serial_split_active() {
             return;
         }
-        let owner = self.local_vcom_owner(name);
-        #[cfg(windows)]
-        let mapped = self.mappings.serial_view_port(name);
-        #[cfg(not(windows))]
-        let mapped: Option<&str> = None;
-        let name = mapped.unwrap_or(name);
-        if !self.serial_port_present(name) {
+        let slot = self.serial_tabs.iter().copied().find(|&slot| serial_name_eq(self.serial_port_for(slot), name));
+        let present = self.serial_port_present(name);
+        if !present && slot.is_none() {
             return;
         }
-        let slot = owner.or_else(|| self.serial_tabs.iter().copied().find(|&slot| serial_name_eq(self.serial_port_for(slot), name)));
-        let connect = connect && owner.is_none() && mapped.is_none();
+        let connect = connect && present;
         let name = name.to_owned();
         let slot = slot.unwrap_or_else(|| {
             let reference = match target {
@@ -572,12 +550,8 @@ impl App {
             return;
         }
         let Some(index) = self.serial_tabs.iter().position(|&k| k == slot) else { return };
-        self.stop_serial_tab_mapping(slot);
         self.remove_serial_pane(slot);
         self.serial_tabs.remove(index);
-        if self.serial_replug == Some(slot) {
-            self.serial_replug = None;
-        }
         if slot == self.session_slot {
             let opened: Vec<_> = self.serial_log_slots().into_iter().filter(|&slot| !self.serial_tab_docked(slot)).collect();
             let next = opened
@@ -599,9 +573,6 @@ impl App {
             .iter()
             .copied()
             .filter(|&k| {
-                if !self.serial_port_present(self.serial_port_for(k)) {
-                    return false;
-                }
                 if k == self.session_slot {
                     self.serial_opened
                 } else {
@@ -630,7 +601,6 @@ impl App {
                             let active = slot == self.session_slot;
                             let port = self.serial_port_for(slot).to_owned();
                             let connected = self.serial_port_connected(&port);
-                            let mapped = self.is_mapping_monitor(&port);
                             let (rect, tab, close) = serial_log_tab(ui, &port, active, connected);
                             rects.push((slot, rect));
                             if tab.drag_started_by(egui::PointerButton::Primary) {
@@ -642,7 +612,7 @@ impl App {
                                 action = Some((slot, SerialTabAction::Activate));
                             }
                             tab.context_menu(|ui| {
-                                if let Some(hit) = serial_tab_menu(ui, &port, connected, mapped, false, false) {
+                                if let Some(hit) = serial_tab_menu(ui, &port, connected, false, false) {
                                     action = Some((slot, hit));
                                     ui.close_menu();
                                 }
@@ -665,7 +635,7 @@ impl App {
 
     pub(super) fn serial_pane_menu(&mut self, ui: &mut egui::Ui, slot: usize, detached: bool) {
         let port = self.serial_port_for(slot).to_owned();
-        if let Some(action) = serial_tab_menu(ui, &port, self.serial_port_connected(&port), self.is_mapping_monitor(&port), true, detached) {
+        if let Some(action) = serial_tab_menu(ui, &port, self.serial_port_connected(&port), true, detached) {
             self.apply_serial_tab_action(slot, action);
             ui.close_menu();
         }
@@ -677,15 +647,8 @@ impl App {
                 self.use_session(slot);
                 self.work.serial_devices_side = false;
             }
-            SerialTabAction::Disconnect => {
-                if !self.stop_serial_tab_mapping(slot) {
-                    self.with_session(slot, |app| app.disconnect());
-                }
-            }
+            SerialTabAction::Disconnect => self.with_session(slot, |app| app.disconnect()),
             SerialTabAction::Reconnect => self.with_session(slot, |app| {
-                if app.is_mapping_monitor(&app.s.port) {
-                    return;
-                }
                 if app.conn.is_some() {
                     app.disconnect();
                     app.reconnect = Some((app.s.port.clone(), Instant::now()));
@@ -816,7 +779,6 @@ impl App {
             if self.s.transport == Transport::Serial {
                 self.tick_sniff();
                 self.poll_bridge();
-                self.poll_vcom();
                 self.tick_lent();
             }
             self.tick_conn();
@@ -826,21 +788,72 @@ impl App {
         }
     }
 
-    /// 发给某个后台连接（快捷命令指定了目标连接时）
-    pub(super) fn send_to_slot(&mut self, k: usize, data: Vec<u8>) {
-        let target = self.target_slot(k);
-        if target == self.session_slot {
-            return self.send_bytes(data);
+    pub(super) fn command_slot(&self, destination: Option<u8>) -> Option<usize> {
+        match destination.map(usize::from) {
+            None => Some(self.session_slot),
+            Some(k) if k == self.cur_slot() => Some(self.session_slot),
+            Some(k) if k < SLOTS => Some(self.target_slot(k)),
+            Some(_) => None,
         }
-        if !self.sessions.get(target).and_then(Option::as_ref).is_some_and(|s| s.conn.is_some()) {
-            self.toast(tf("「{}」没有连接", &[&crate::cmds::target_name(Some(k as u8))]), WARN());
+    }
+
+    fn command_connection(&self, slot: usize) -> Option<(CommandTarget, LineEnding)> {
+        let (transport, ending, generation, connection, connected) = if slot == self.session_slot {
+            (self.s.transport, self.s.line_ending, self.conn_gen, self.conn.as_ref(), self.connected.is_some())
+        } else {
+            let session = self.sessions.get(slot)?.as_ref()?;
+            (session.transport, session.line_ending, session.conn_gen, session.conn.as_ref(), session.connected.is_some())
+        };
+        let target = CommandTarget { slot, generation };
+        if connection.is_some() && (connected || !matches!(transport, Transport::TcpClient | Transport::TcpServer)) {
+            return Some((target, ending.for_transport(transport)));
+        }
+        None
+    }
+
+    pub(super) fn command_online(&self, destination: Option<u8>) -> bool {
+        self.command_slot(destination).and_then(|slot| self.command_connection(slot)).is_some()
+    }
+
+    pub(super) fn prepare_quick(&self, cmd: &QuickCmd) -> Result<QueuedSend, String> {
+        let (target, ending) = self
+            .command_slot(cmd.target)
+            .and_then(|slot| self.command_connection(slot))
+            .ok_or_else(|| tf("「{}」没有连接", &[&crate::cmds::target_name(cmd.target)]))?;
+        Ok(QueuedSend {
+            interval_ms: cmd.interval_ms,
+            target,
+            bytes: cmd.bytes(self.s.encoding, ending)?,
+        })
+    }
+
+    pub(super) fn queue_input_lines(&mut self, lines: VecDeque<Vec<u8>>) {
+        let Some((target, _)) = self.command_connection(self.session_slot) else {
+            self.toast(t("未连接"), WARN());
             return;
+        };
+        let queue = lines
+            .into_iter()
+            .map(|bytes| QueuedSend {
+                target: target.clone(),
+                bytes,
+                interval_ms: None,
+            })
+            .collect();
+        self.seq = Some((usize::MAX, queue, Instant::now()));
+    }
+
+    pub(super) fn dispatch_queued(&mut self, packet: QueuedSend) -> bool {
+        let slot = packet.target.slot;
+        if !self.command_connection(slot).is_some_and(|(target, _)| target == packet.target) {
+            self.toast(t("目标连接已断开或更换"), WARN());
+            return false;
         }
-        let mut s = self.sessions[target].take().unwrap();
-        self.swap_session(&mut s);
-        self.send_bytes(data);
-        self.swap_session(&mut s);
-        self.sessions[target] = Some(s);
+        let origin = self.session_slot;
+        self.quiet_session(slot);
+        let queued = self.send_data(packet.bytes, true);
+        self.quiet_session(origin);
+        queued
     }
 
     /// 合并日志窗口：所有连接的日志按时间排在一起，每行标出来源
@@ -852,9 +865,6 @@ impl App {
         let cur = self.session_slot;
         let mut rows: Vec<(chrono::DateTime<chrono::Local>, usize, Dir, Level, String)> = vec![];
         for k in 0..self.sessions.len() {
-            if (k == 0 || k >= SLOTS) && !self.serial_port_present(self.serial_port_for(k)) {
-                continue;
-            }
             let buf = if k == cur {
                 &self.buf
             } else if let Some(s) = &self.sessions[k] {
@@ -938,9 +948,6 @@ impl App {
         let cur = self.session_slot;
         let mut v = vec![];
         for k in 0..self.sessions.len() {
-            if (k == 0 || k >= SLOTS) && !self.serial_port_present(self.serial_port_for(k)) {
-                continue;
-            }
             let (t, name, up, online, unread) = if k == cur {
                 (
                     self.s.transport,
@@ -1052,17 +1059,17 @@ fn serial_log_tab(ui: &mut egui::Ui, port: &str, active: bool, connected: bool) 
     (rect, tab, close)
 }
 
-fn serial_tab_menu(ui: &mut egui::Ui, port: &str, connected: bool, mapped: bool, in_side: bool, detached: bool) -> Option<SerialTabAction> {
+fn serial_tab_menu(ui: &mut egui::Ui, port: &str, connected: bool, in_side: bool, detached: bool) -> Option<SerialTabAction> {
     if in_side {
         if menu_item(ui, t("移回串口标签栏"), "") {
             return Some(SerialTabAction::Restore);
         }
         ui.separator();
     }
-    if (connected || mapped) && menu_item(ui, t("断开连接"), "") {
+    if connected && menu_item(ui, t("断开连接"), "") {
         return Some(SerialTabAction::Disconnect);
     }
-    if !mapped && menu_item(ui, t("重新连接"), "") {
+    if menu_item(ui, t("重新连接"), "") {
         return Some(SerialTabAction::Reconnect);
     }
     if menu_item(ui, t("保存日志"), "") {
@@ -1281,6 +1288,122 @@ mod tests {
     }
 
     #[test]
+    fn grouped_command_override_controls_wire_encoding_and_post_send_delay() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        let (cmd, wire) = mpsc::channel();
+        app.conn = Some(Connection { cmd });
+        app.connected = Some("uart-a".into());
+        app.s.groups = vec![CmdGroup {
+            cmds: vec![
+                QuickCmd {
+                    payload: "中".into(),
+                    encoding: Some(Encoding::Gbk),
+                    ending: Some(LineEnding::CrLf),
+                    interval_ms: Some(1000),
+                    ..Default::default()
+                },
+                QuickCmd {
+                    payload: "00 FF".into(),
+                    hex: true,
+                    ..Default::default()
+                },
+            ],
+            interval_ms: 0,
+            ..Default::default()
+        }];
+        app.send_group(0);
+        let before = Instant::now();
+        app.tick_conn();
+        assert!(matches!(wire.try_recv(), Ok(Cmd::Send(bytes)) if bytes == [0xd6, 0xd0, 13, 10]));
+        let (_, remaining, due) = app.seq.as_mut().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert!(*due >= before + Duration::from_millis(1000));
+        *due = Instant::now();
+        app.tick_conn();
+        assert!(matches!(wire.try_recv(), Ok(Cmd::Send(bytes)) if bytes == [0, 255]));
+        assert!(app.seq.is_none());
+    }
+
+    #[test]
+    fn quick_commands_pin_the_connection_and_use_its_line_ending() {
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            line_ending: LineEnding::CrLf,
+            ..Default::default()
+        };
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        let (serial_cmd, serial) = mpsc::channel();
+        app.conn = Some(Connection { cmd: serial_cmd });
+        app.connected = Some("uart-a".into());
+        app.use_slot(3);
+        let (mqtt_cmd, mqtt) = mpsc::channel();
+        app.conn = Some(Connection { cmd: mqtt_cmd });
+        app.connected = Some("broker".into());
+        let command = |payload: &str, target| QuickCmd {
+            payload: payload.into(),
+            target,
+            ..Default::default()
+        };
+        app.send_quick(&command("AT", Some(0)));
+        assert!(matches!(serial.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"AT\r\n"));
+        assert!(mqtt.try_recv().is_err());
+        app.use_slot(0);
+        let mut explicit = command("X", Some(3));
+        explicit.ending = Some(LineEnding::Lf);
+        app.s.groups = vec![CmdGroup {
+            cmds: vec![command("A", None), command("B", Some(3)), explicit],
+            interval_ms: 0,
+            ..Default::default()
+        }];
+        app.send_group(0);
+        for _ in 0..3 {
+            app.tick_conn();
+        }
+        assert!(matches!(serial.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"A\r\n"));
+        assert!(matches!(mqtt.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"B"));
+        assert!(matches!(mqtt.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"X\n"));
+        assert!(serial.try_recv().is_err() && mqtt.try_recv().is_err());
+
+        // 组队列建立后，同一个 MQTT 槽位换了连接。停止剩余组命令。
+        app.send_group(0);
+        app.tick_conn();
+        assert!(matches!(serial.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"A\r\n"));
+        app.with_session(3, |app| app.conn_gen += 1);
+        app.tick_conn();
+        assert!(app.seq.is_none() && serial.try_recv().is_err() && mqtt.try_recv().is_err());
+
+        app.with_session(3, |app| app.disconnect());
+        assert!(matches!(mqtt.try_recv(), Ok(Cmd::Close)));
+        app.send_quick(&command("offline", Some(3)));
+        app.send_quick(&command("invalid", Some(253)));
+        app.send_group(0);
+        app.tick_conn();
+        assert!(app.seq.is_none() && serial.try_recv().is_err() && mqtt.try_recv().is_err());
+
+        // 后台命令组的“串口”目标在点击时解析，不因随后切换串口标签而改板。
+        app.s.port = "uart-a".into();
+        app.serial_opened = true;
+        app.use_slot(3);
+        app.s.groups[0].cmds = vec![command("original", Some(0))];
+        app.send_group(0);
+        app.choose_serial_port("uart-b", false);
+        let (second_cmd, second_uart) = mpsc::channel();
+        app.conn = Some(Connection { cmd: second_cmd });
+        app.connected = Some("uart-b".into());
+        app.with_session(3, |app| app.tick_conn());
+        assert!(matches!(serial.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"original\r\n"));
+        assert!(second_uart.try_recv().is_err());
+    }
+
+    #[test]
     fn serial_tabs_isolate_background_input_output_and_close() {
         let settings = Settings {
             telemetry: false,
@@ -1297,6 +1420,7 @@ mod tests {
         app.serial_opened = true;
         app.connected = Some(app.s.port.clone());
         let a_input = app.evt_tx.clone();
+        let a_gen = app.conn_gen;
         let a = app.session_slot;
         assert_eq!(app.serial_log_slots(), [a]);
 
@@ -1310,8 +1434,8 @@ mod tests {
         app.serial_opened = true;
         app.connected = Some(app.s.port.clone());
         assert_eq!(app.serial_log_slots(), [a, b]);
-        app.evt_tx.send(Evt::Data(b"from B\n".to_vec())).unwrap();
-        a_input.send(Evt::Data(b"from A\n".to_vec())).unwrap();
+        app.evt_tx.send(Evt::Data(app.conn_gen, b"from B\n".to_vec())).unwrap();
+        a_input.send(Evt::Data(a_gen, b"from A\n".to_vec())).unwrap();
         app.tick_background();
         app.handle_events();
 
@@ -1366,37 +1490,5 @@ mod tests {
         assert!(app.conn.is_some());
         assert!(a_sent.try_recv().is_err());
         app.disconnect();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_virtual_port_opens_the_existing_physical_log() {
-        let settings = Settings {
-            telemetry: false,
-            auto_update: false,
-            ..Default::default()
-        };
-        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
-        let mut app = App::with_settings(&ctx, settings, Vec::new(), Vec::new());
-        let owner = app.session_slot;
-        app.s.port = "physical fixture".into();
-        let (cmd, sent) = mpsc::channel();
-        app.conn = Some(Connection { cmd });
-        app.serial_opened = true;
-        app.connected = Some(app.s.port.clone());
-        let vcom = crate::vcom::Vcom::start_pty(1, owner, app.ctx.clone()).unwrap();
-        let virtual_port = vcom.external_ports()[0].clone();
-        app.vcom = Some(vcom);
-        app.buf.push_line(Dir::Tx, b"canonical log".to_vec(), app.s.encoding);
-
-        let background = app.new_serial_log_slot();
-        app.use_session(background);
-        assert_eq!(app.local_vcom_ports(), [(owner, virtual_port.clone())]);
-        assert_eq!(app.local_vcom_owner(&virtual_port), Some(owner));
-        app.choose_serial_port(&virtual_port, true);
-        assert_eq!(app.session_slot, owner);
-        assert_eq!(app.serial_tabs, [owner, background]);
-        assert_eq!(app.buf.get(0).unwrap().plain, "canonical log");
-        assert!(sent.try_recv().is_err());
     }
 }

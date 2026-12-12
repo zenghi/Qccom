@@ -86,7 +86,7 @@ impl App {
                 .default_width(max_width.min(272.0))
                 .width_range(210.0..=max_width)
                 .resizable(true)
-                .show_animated_inside(ui, self.s.tb.ssh_commands_open, |ui| self.ssh_commands(ui, true));
+                .show_animated_inside(ui, *self.s.tb.ssh_commands_visible(), |ui| self.ssh_commands(ui, true));
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin {
@@ -98,6 +98,7 @@ impl App {
             .show_inside(ui, |ui| self.ssh_sessions(ui, docked, hosts_docked));
         if self.tb.ssh.host_window {
             let mut open = true;
+            let mut activated = false;
             egui::Window::new("SSH / Telnet")
                 .id(ui.id().with("ssh_host_window"))
                 .open(&mut open)
@@ -108,9 +109,9 @@ impl App {
                 .max_width((area.width() - 24.0).max(140.0))
                 .show(ctx, |ui| {
                     ui.set_max_height((area.height() - 112.0).max(140.0));
-                    self.ssh_hosts(ui);
+                    activated = self.ssh_hosts(ui);
                 });
-            self.tb.ssh.host_window = open;
+            self.tb.ssh.host_window = open && !activated;
         }
         if !docked && self.tb.ssh.command_window {
             let mut open = true;
@@ -138,7 +139,7 @@ impl App {
                 ui.label(RichText::new(t("快捷命令")).font(FontId::new(15.0, bold())).color(TEXT()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, Icon::Close, t("收起"), false).clicked() {
-                        self.s.tb.ssh_commands_open = false;
+                        *self.s.tb.ssh_commands_visible() = false;
                     }
                 });
             });
@@ -214,31 +215,40 @@ impl App {
         false
     }
 
-    pub(super) fn ssh_connect(&mut self, host: &Host) {
+    pub(super) fn ssh_connect(&mut self, host: &Host) -> bool {
         let ui = &mut self.tb.ssh;
         ui.next += 1;
         match Session::open(&self.ctx, host, ui.next) {
             Ok(s) => {
                 ui.tabs.push(s);
                 ui.active = ui.tabs.len() - 1;
+                true
             }
-            Err(e) => self.toast(e, ERR()),
+            Err(e) => {
+                self.toast(e, ERR());
+                false
+            }
         }
     }
 
-    fn ssh_hosts(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("SSH / Telnet").font(FontId::new(15.0, bold())).color(TEXT()));
-        ui.add_space(10.0);
-        let te = ui.add(
-            egui::TextEdit::singleline(&mut self.tb.ssh.quick)
-                .hint_text(t("user@host:端口，回车连接"))
-                .desired_width(f32::INFINITY)
-                .font(MONO_13())
-                .margin(vec2(8.0, 5.0)),
-        );
-        let enter = te.lost_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        te.on_hover_text(t("快速连接：pi@192.168.1.5、root@10.0.0.2:2222、telnet://192.168.1.1"));
-        if enter {
+    fn ssh_quick_connect(&mut self, ui: &mut egui::Ui) -> bool {
+        let submit = ui
+            .horizontal(|ui| {
+                let width = (ui.available_width() - 60.0).max(50.0);
+                let te = ui.add(
+                    egui::TextEdit::singleline(&mut self.tb.ssh.quick)
+                        .hint_text(t("user@host:端口，回车连接"))
+                        .desired_width(width)
+                        .font(MONO_13())
+                        .margin(vec2(8.0, 5.0)),
+                );
+                let enter = te.lost_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+                te.on_hover_text(t("快速连接：pi@192.168.1.5、root@10.0.0.2:2222、telnet://192.168.1.1"));
+                let click = ui.add_enabled(!self.tb.ssh.quick.trim().is_empty(), egui::Button::new(t("连接"))).clicked();
+                enter || click
+            })
+            .inner;
+        if submit {
             match Host::parse(&self.tb.ssh.quick) {
                 Some(h) => {
                     // 新地址顺手存进列表，下次点一下就能连
@@ -248,11 +258,18 @@ impl App {
                     }
                     let h = self.s.tb.ssh_hosts.iter().find(|x| same(x)).cloned().unwrap_or(h);
                     self.tb.ssh.quick.clear();
-                    self.ssh_connect(&h);
+                    return self.ssh_connect(&h);
                 }
                 None => self.toast(t("地址格式：user@host:端口"), WARN()),
             }
         }
+        false
+    }
+
+    fn ssh_hosts(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.label(RichText::new("SSH / Telnet").font(FontId::new(15.0, bold())).color(TEXT()));
+        ui.add_space(6.0);
+        let mut activated = self.ssh_quick_connect(ui);
         ui.add_space(8.0);
         if ui
             .add_sized(vec2(ui.available_width(), 28.0), egui::Button::new(RichText::new(format!("+  {}", t("新建主机"))).size(12.5)))
@@ -309,6 +326,7 @@ impl App {
                 if resp.clicked() {
                     match self.tb.ssh.tabs.iter().position(|s| s.host == *h && s.alive()) {
                         Some(k) if !ui.input(|i| i.modifiers.command) => {
+                            activated = true;
                             self.tb.ssh.active = k;
                             self.tb.ssh.tabs[k].tv().focus_req = true;
                         }
@@ -350,13 +368,17 @@ impl App {
             self.s.tb.ssh_hosts.remove(i);
         }
         if let Some(h) = connect {
-            self.ssh_connect(&h);
+            activated |= self.ssh_connect(&h);
         }
+        activated
     }
 
     fn ssh_sessions(&mut self, ui: &mut egui::Ui, commands_docked: bool, hosts_docked: bool) {
+        if !hosts_docked && self.tb.ssh.tabs.is_empty() && !self.tb.ssh.host_window {
+            self.ssh_quick_connect(ui);
+        }
         let su = &mut self.tb.ssh;
-        let commands_open = if commands_docked { &mut self.s.tb.ssh_commands_open } else { &mut su.command_window };
+        let commands_open = if commands_docked { self.s.tb.ssh_commands_visible() } else { &mut su.command_window };
         if su.tabs.is_empty() {
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, Icon::Commands, t("快捷命令面板"), *commands_open).clicked() {
@@ -372,13 +394,15 @@ impl App {
             draw_icon(p, Rect::from_center_size(r.center() - vec2(0.0, 44.0), vec2(34.0, 34.0)), Icon::Terminal, TEXT3());
             p.text(r.center(), Align2::CENTER_CENTER, t("还没有打开的会话"), FontId::new(15.0, bold()), TEXT2());
             if hosts_docked {
-                p.text(
-                    r.center() + vec2(0.0, 26.0),
-                    Align2::CENTER_CENTER,
-                    t("点左边保存的主机，或在上面输入 user@host 回车"),
+                let mut job = egui::text::LayoutJob::simple(
+                    t("点左边保存的主机，或在上面输入 user@host 回车").into(),
                     FontId::proportional(12.5),
                     TEXT3(),
+                    (r.width() - 24.0).max(1.0),
                 );
+                job.halign = Align::Center;
+                let hint = ui.fonts(|fonts| fonts.layout_job(job));
+                p.galley(pos2(r.center().x, r.center().y + 18.0), hint, TEXT3());
             } else if ui
                 .put(Rect::from_center_size(r.center() + vec2(0.0, 32.0), vec2(140.0, 26.0)), egui::Button::new(t("保存的主机")))
                 .clicked()
@@ -398,54 +422,78 @@ impl App {
             let button_count = 2 + usize::from(file_id.is_some()) + usize::from(!hosts_docked);
             let tools_width = button_count as f32 * 32.0;
             let tabs_width = (ui.available_width() - tools_width - 4.0).max(0.0);
-            egui::ScrollArea::horizontal()
-                .id_salt("ssh_session_tabs")
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .max_width(tabs_width)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for (i, s) in su.tabs.iter().enumerate() {
-                            let on = i == su.active;
-                            let name = s.host.title();
-                            let font = FontId::proportional(12.0);
-                            let w = ui.fonts(|f| f.layout_no_wrap(name.clone(), font.clone(), TEXT()).size().x) + 50.0;
-                            let (r, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
-                            let p = ui.painter();
-                            if on {
-                                p.rect_filled(r, R_WIDGET, BG2());
-                                p.hline(r.x_range().shrink(6.0), r.bottom() - 0.5, st(1.5, ACCENT()));
-                            } else if resp.hovered() {
-                                p.rect_filled(r, R_WIDGET, tint(6));
-                            }
-                            let dot = if !s.alive() {
-                                TEXT3()
-                            } else if s.rx_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
-                                ACCENT()
-                            } else {
-                                OK()
-                            };
-                            p.circle_filled(pos2(r.left() + 12.0, r.center().y), 3.0, dot);
-                            p.text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &name, font, if on { TEXT() } else { TEXT3() });
-                            let xr = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(14.0, 14.0));
-                            let hover_x = resp.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| xr.contains(p));
-                            if on || resp.hovered() {
-                                draw_icon(p, xr.shrink(2.0), Icon::Close, if hover_x { TEXT() } else { TEXT3() });
-                            }
-                            if resp.clicked() {
-                                if hover_x {
-                                    close = Some(i);
-                                } else {
-                                    su.active = i;
-                                }
-                            }
-                            if resp.middle_clicked() {
-                                close = Some(i);
-                            }
+            if tabs_width < 230.0 {
+                let previous = su.active;
+                let active = &su.tabs[su.active];
+                let label = RichText::new(active.host.title()).color(if active.alive() { OK() } else { TEXT3() });
+                egui::ComboBox::from_id_salt("ssh_session_picker")
+                    .width(tabs_width.max(32.0))
+                    .truncate()
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for (i, session) in su.tabs.iter().enumerate() {
+                            let state = if session.alive() { t("已连接") } else { t("已断开") };
+                            ui.selectable_value(&mut su.active, i, session.host.title()).on_hover_text(format!("{} · {state}", session.host.addr()));
+                        }
+                        ui.separator();
+                        if ui.button(t("关闭当前会话")).clicked() {
+                            close = Some(su.active);
+                            ui.close_menu();
                         }
                     });
-                });
+                if previous != su.active {
+                    su.tabs[su.active].tv().focus_req = true;
+                }
+            } else {
+                egui::ScrollArea::horizontal()
+                    .id_salt("ssh_session_tabs")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .max_width(tabs_width)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (i, s) in su.tabs.iter().enumerate() {
+                                let on = i == su.active;
+                                let name = s.host.title();
+                                let font = FontId::proportional(12.0);
+                                let w = ui.fonts(|f| f.layout_no_wrap(name.clone(), font.clone(), TEXT()).size().x) + 50.0;
+                                let (r, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+                                let p = ui.painter();
+                                if on {
+                                    p.rect_filled(r, R_WIDGET, BG2());
+                                    p.hline(r.x_range().shrink(6.0), r.bottom() - 0.5, st(1.5, ACCENT()));
+                                } else if resp.hovered() {
+                                    p.rect_filled(r, R_WIDGET, tint(6));
+                                }
+                                let dot = if !s.alive() {
+                                    TEXT3()
+                                } else if s.rx_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+                                    ACCENT()
+                                } else {
+                                    OK()
+                                };
+                                p.circle_filled(pos2(r.left() + 12.0, r.center().y), 3.0, dot);
+                                p.text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &name, font, if on { TEXT() } else { TEXT3() });
+                                let xr = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(14.0, 14.0));
+                                let hover_x = resp.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| xr.contains(p));
+                                if on || resp.hovered() {
+                                    draw_icon(p, xr.shrink(2.0), Icon::Close, if hover_x { TEXT() } else { TEXT3() });
+                                }
+                                if resp.clicked() {
+                                    if hover_x {
+                                        close = Some(i);
+                                    } else {
+                                        su.active = i;
+                                    }
+                                }
+                                if resp.middle_clicked() {
+                                    close = Some(i);
+                                }
+                            }
+                        });
+                    });
+            }
             let cur = &su.tabs[su.active];
             let file_id = ssh_file_id(cur);
             let files = file_id.and_then(|id| su.files.get(&id));

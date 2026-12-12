@@ -9,6 +9,7 @@ pub mod conv;
 pub mod crc;
 pub mod decode;
 pub mod discover;
+pub mod fault;
 pub mod fw;
 pub mod hid;
 pub mod httpd;

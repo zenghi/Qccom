@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.1.0
+
+- Start with simplified serial controls. Switch to the full workspace when advanced options are needed.
+- Open MQTT, BLE, TCP and SSH directly from the activity bar. Save split layouts, maximize a pane and restore it. Keep send options separate for each connection.
+- Browse the full-page toolbox. Opened tools get their own activity icons. Launch a separate process from a tool card, the QCCOM logo or Windows taskbar shortcuts.
+- Drag the terminal's top edge to resize it and double-click to restore the default height. Keep controls accessible in narrow windows.
+- Search files and text with F1 in Code. Filter by open documents, case-sensitive text, and include or exclude patterns.
+- Add Indigo, Black Gold, Pine and Porcelain themes with previews. Restyle inputs, menus, popups, tabs, switches and protocol icons. Add theme-aware artwork to the empty serial pane and hover and press feedback to tool cards.
+- Save MQTT connections, per-subscription QoS, Last Will and publish presets. Format JSON and filter recent topics. Windows can protect saved passwords using account-bound DPAPI. Re-enter legacy passwords if needed.
+- Apply MQTT and WebSocket timeouts on the active socket after handshake. Reap closed independent windows on Unix.
+- Prioritize exact toolbox icon labels in search. Press Enter to open the first result.
+- Remove remote tunneling and virtual serial port mapping. LAN TCP serial sharing remains available.
+
+## 2.0.2
+
+- Keep the selected serial port and its log visible while the device is unplugged. Show its disconnected state and allow reconnection when it returns.
+- Indicate when additional global search results are available outside the visible area.
+
+## 2.0.1
+
+- Restore branch listing on older Git versions and show loading and error states in the branch browser.
+- Switch to a branch from its tip in commit history. Choose between branches that share a tip, or explicitly check out a commit with detached HEAD.
+
+## 2.0.0
+
+- Customize syntax colors separately for light and dark themes, including keywords, strings, comments, indentation guides and matching brackets.
+- Browse Git history with separate lines for commit summaries and author details. Open commit details in a dedicated view on narrow windows.
+- Restore the 1.9.32 light and dark themes and workspace layout.
+- Inspect passive FTP port limits while configuring a share, see the connected host in the SFTP browser and copy the running TFTP server address.
+- Preview the outgoing bytes, line endings and destination before sending a command.
+- Switch Git branches from compact views. Protect unsaved editor buffers and ignored working files, and identify branches already checked out in another worktree.
+- Preview LLCOM quick-send lists before importing commands into a group. Preserve command order and report duplicates, skipped entries and script references.
+- Receive XMODEM checksum/CRC transfers and YMODEM batches on a connected serial port. XMODEM preserves final-block padding, while YMODEM uses the file size supplied by the sender.
+- Upload and download SFTP directory trees, including empty directories. Preview missing files before copying into an existing tree.
+- Import SSCOM command INI files and map columns from XCOM CSV exports into quick-command groups. Review duplicates and skipped commands before applying the import.
+- Look up Cortex-M PC and LR values from a fault log in a local firmware ELF and open the matching source line when debug information and a symbolizer are available.
+- Process batches of short serial frames without shifting the remaining buffer after every frame.
+
 ## 1.9.34
 
 - Restore the selected serial port's log when the device is plugged back in and the current port is idle.

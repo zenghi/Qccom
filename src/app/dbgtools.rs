@@ -5,7 +5,7 @@ use super::logx::{check_name, small_chip, tool_window};
 use super::*;
 use crate::checksum::{self, Check};
 use crate::modbus::{self, Func, Reply};
-use crate::xfer::{self, Out, Proto};
+use crate::xfer::{self, Out, Proto, ReceiveMode, Receiver};
 
 // ---------------------------------------------------------------- Modbus
 
@@ -84,13 +84,27 @@ pub(super) enum XRun {
     Raw { data: Vec<u8>, pos: usize, last: Instant, started: Instant },
 }
 
+// A lost final ACK makes the peer repeat EOT or its empty YMODEM header.
+// Retain only that exact frame briefly and return unrelated bytes to the terminal.
+struct FinalAck {
+    packet: Vec<u8>,
+    matched: usize,
+    until: Instant,
+}
+
 pub(super) struct Xf {
     pub open: bool,
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     kind: XKind,
     chunk: usize,
     delay_ms: u32,
     pub run: Option<XRun>,
+    receive_open: bool,
+    receive_mode: ReceiveMode,
+    receiver: Option<Receiver>,
+    receive_path: Option<PathBuf>,
+    receive_status: String,
+    final_ack: Option<FinalAck>,
 }
 
 impl Default for Xf {
@@ -102,6 +116,12 @@ impl Default for Xf {
             chunk: 256,
             delay_ms: 10,
             run: None,
+            receive_open: false,
+            receive_mode: ReceiveMode::Ymodem,
+            receiver: None,
+            receive_path: None,
+            receive_status: String::new(),
+            final_ack: None,
         }
     }
 }
@@ -128,6 +148,10 @@ impl App {
             self.xf.open = true;
             ui.close_menu();
         }
+        if self.s.transport == Transport::Serial && menu_item(ui, t("接收文件…"), "") {
+            self.xf.receive_open = true;
+            ui.close_menu();
+        }
         if menu_item(ui, t("校验计算器…"), "") {
             self.calc.open = true;
             ui.close_menu();
@@ -152,6 +176,9 @@ impl App {
         }
         if self.xf.open {
             self.xfer_window(ctx);
+        }
+        if self.xf.receive_open {
+            self.receive_window(ctx);
         }
         if self.calc.open {
             self.calc_window(ctx);
@@ -188,6 +215,17 @@ impl App {
                 self.mb_send();
             }
             self.ctx.request_repaint_after(iv);
+        }
+        if self.xf.final_ack.as_ref().is_some_and(|ack| Instant::now() >= ack.until) {
+            let ack = self.xf.final_ack.take().unwrap();
+            if ack.matched > 0 {
+                self.terminal_rx(ack.packet[..ack.matched].to_vec());
+            }
+        }
+        if let Some(receiver) = self.xf.receiver.as_mut() {
+            let out = receiver.tick();
+            self.receive_events(out);
+            self.ctx.request_repaint_after(Duration::from_millis(200));
         }
         // ---- 文件传输
         match self.xf.run.as_mut() {
@@ -460,6 +498,141 @@ impl App {
 
     // ------------------------------------------------------------ 发送文件
 
+    pub(super) fn receiving(&self) -> bool {
+        self.xf.receiver.is_some()
+    }
+
+    pub(super) fn finish_ack_filter(&mut self, mut data: Vec<u8>) -> Option<Vec<u8>> {
+        let Some(mut ack) = self.xf.final_ack.take() else { return Some(data) };
+        for i in 0..data.len() {
+            if Instant::now() >= ack.until || data[i] != ack.packet[ack.matched] {
+                data.drain(..i);
+                if ack.matched > 0 {
+                    data.splice(..0, ack.packet[..ack.matched].iter().copied());
+                }
+                return Some(data);
+            }
+            ack.matched += 1;
+            if ack.matched == ack.packet.len() {
+                self.write_connection(vec![0x06], false);
+                ack.matched = 0;
+            }
+        }
+        self.xf.final_ack = Some(ack);
+        None
+    }
+
+    pub(super) fn receive_disconnected(&mut self) {
+        self.xf.final_ack = None;
+        if self.xf.receiver.take().is_some() {
+            self.xf.receive_status = t("连接断开，文件接收中止").to_owned();
+            self.buf.sys(&self.xf.receive_status);
+        }
+    }
+
+    pub(super) fn receive_data(&mut self, data: &[u8]) -> usize {
+        let Some(receiver) = self.xf.receiver.as_mut() else { return 0 };
+        let (used, events) = receiver.read(data);
+        self.receive_events(events);
+        used
+    }
+
+    fn receive_events(&mut self, events: Vec<Out>) {
+        for event in events {
+            match event {
+                Out::Send(bytes) => {
+                    if self.conn.is_none() || !self.write_connection(bytes, false) {
+                        self.receive_disconnected();
+                        break;
+                    }
+                }
+                Out::Done => {
+                    let Some(receiver) = self.xf.receiver.take() else { return };
+                    self.xf.final_ack = Some(FinalAck {
+                        packet: receiver.final_packet,
+                        matched: 0,
+                        until: Instant::now() + Duration::from_secs(15),
+                    });
+                    self.ctx.request_repaint_after(Duration::from_secs(15));
+                    self.xf.receive_status = tf("接收完成：{} 个文件，{}", &[&receiver.files, &human_bytes(receiver.bytes)]);
+                    self.buf.sys(&self.xf.receive_status);
+                }
+                Out::Fail(err) => {
+                    self.xf.receiver = None;
+                    self.xf.receive_status = tf("文件接收失败：{}", &[&err]);
+                    self.buf.sys(&self.xf.receive_status);
+                    self.toast(self.xf.receive_status.clone(), ERR());
+                }
+            }
+        }
+    }
+
+    fn receive_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        tool_window(ctx, t("接收文件…"), "xfer_receive", &mut open, 440.0, |ui| {
+            ui.label(format!("{}  ·  {}", t("串口"), self.s.port));
+            let busy = self.xf.receiver.is_some();
+            ui.add_enabled_ui(!busy, |ui| {
+                let old = self.xf.receive_mode;
+                ui.horizontal_wrapped(|ui| {
+                    for (mode, label) in [(ReceiveMode::Ymodem, "YMODEM"), (ReceiveMode::Xcrc, "XMODEM CRC"), (ReceiveMode::Xsum, "XMODEM SUM")] {
+                        ui.selectable_value(&mut self.xf.receive_mode, mode, label);
+                    }
+                });
+                let y = self.xf.receive_mode == ReceiveMode::Ymodem;
+                if y != (old == ReceiveMode::Ymodem) {
+                    self.xf.receive_path = None;
+                }
+                ui.label(if y {
+                    t("批量接收到所选目录，保留已有文件。")
+                } else {
+                    t("接收 128 或 1024 字节块，保留末块填充。请选择新文件。")
+                });
+                if ui.button(if y { t("选择目录…") } else { t("另存为…") }).clicked() {
+                    let dialog = crate::diagnostics::file_dialog();
+                    if let Some(path) = if y { dialog.pick_folder() } else { dialog.save_file() } {
+                        self.xf.receive_path = Some(path);
+                    }
+                }
+                if let Some(path) = &self.xf.receive_path {
+                    ui.label(path.display().to_string());
+                }
+            });
+            if let Some(receiver) = &self.xf.receiver {
+                ui.label(tf("已接收 {}，已保存 {} 个文件", &[&human_bytes(receiver.bytes), &receiver.files]));
+                if ui.button(t("取消")).clicked() {
+                    self.receive_events(vec![Out::Send(vec![0x18; 5])]);
+                    if self.xf.receiver.take().is_some() {
+                        self.xf.receive_status = t("已取消").to_owned();
+                        self.buf.sys(&self.xf.receive_status);
+                    }
+                }
+            } else {
+                let ready = self.connected.is_some() && self.conn.is_some() && self.xf.run.is_none() && self.xf.receive_path.is_some();
+                if ui.add_enabled(ready, egui::Button::new(t("开始接收"))).clicked() {
+                    let path = self.xf.receive_path.clone().unwrap();
+                    match Receiver::new(self.xf.receive_mode, path) {
+                        Ok(receiver) => {
+                            let request = receiver.request();
+                            self.xf.receive_status.clear();
+                            self.xf.final_ack = None;
+                            self.xf.receiver = Some(receiver);
+                            self.receive_events(vec![Out::Send(vec![request])]);
+                        }
+                        Err(e) => self.receive_events(vec![Out::Fail(e.to_string())]),
+                    }
+                }
+                if !self.xf.receive_status.is_empty() {
+                    ui.label(&self.xf.receive_status);
+                }
+                if self.connected.is_none() {
+                    ui.label(t("先连接设备"));
+                }
+            }
+        });
+        self.xf.receive_open = open;
+    }
+
     fn xfer_outs(&mut self, outs: Vec<Out>) {
         for o in outs {
             match o {
@@ -515,82 +688,85 @@ impl App {
 
     fn xfer_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
+        tool_window(ctx, t("发送文件"), "xfer", &mut open, 420.0, |ui| self.file_send_controls(ui));
+        self.xf.open = open;
+    }
+
+    pub(super) fn file_send_controls(&mut self, ui: &mut egui::Ui) {
         let mut start = false;
         let mut cancel = false;
-        tool_window(ctx, t("发送文件"), "xfer", &mut open, 420.0, |ui| {
-            let busy = self.xf.run.is_some();
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal(|ui| {
-                    let name = self.xf.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-                    ui.add(egui::Label::new(RichText::new(name.unwrap_or_else(|| t("未选择文件").into())).color(TEXT())).truncate());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(t("选择文件…")).clicked() {
-                            if let Some(p) = crate::diagnostics::file_dialog().pick_file() {
-                                self.xf.path = Some(p);
-                            }
+        let busy = self.xf.run.is_some();
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                let name = self.xf.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+                ui.add(egui::Label::new(RichText::new(name.unwrap_or_else(|| t("未选择文件").into())).color(TEXT())).truncate());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(t("选择文件…")).clicked() {
+                        if let Some(p) = crate::diagnostics::file_dialog().pick_file() {
+                            self.xf.path = Some(p);
                         }
-                    });
-                });
-                if let Some(sz) = self.xf.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()) {
-                    ui.label(RichText::new(human_bytes(sz)).small().color(TEXT3()));
-                }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(t("协议")).color(TEXT2()));
-                    for (k, n) in [
-                        (XKind::P(Proto::Ymodem), "YMODEM"),
-                        (XKind::P(Proto::Xmodem1k), "XMODEM-1K"),
-                        (XKind::P(Proto::Xmodem), "XMODEM"),
-                        (XKind::Raw, t("原始数据")),
-                    ] {
-                        ui.selectable_value(&mut self.xf.kind, k, n);
                     }
                 });
-                if self.xf.kind == XKind::Raw {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(t("每包")).color(TEXT2()));
-                        ui.add(egui::DragValue::new(&mut self.xf.chunk).range(1..=65536).suffix(" B"));
-                        ui.label(RichText::new(t("间隔")).color(TEXT2()));
-                        ui.add(egui::DragValue::new(&mut self.xf.delay_ms).range(0..=10_000).suffix(" ms"));
-                    });
-                } else {
-                    ui.label(
-                        RichText::new(t("先在设备上开始接收（如 U-Boot 的 loady / loadx），再点发送；也可以先点发送，60 秒内设备开始都行。"))
-                            .small()
-                            .color(TEXT3()),
-                    );
+            });
+            if let Some(sz) = self.xf.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()) {
+                ui.label(RichText::new(human_bytes(sz)).small().color(TEXT3()));
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("协议")).color(TEXT2()));
+                for (k, n) in [
+                    (XKind::P(Proto::Ymodem), "YMODEM"),
+                    (XKind::P(Proto::Xmodem1k), "XMODEM-1K"),
+                    (XKind::P(Proto::Xmodem), "XMODEM"),
+                    (XKind::Raw, t("原始数据")),
+                ] {
+                    ui.selectable_value(&mut self.xf.kind, k, n);
                 }
             });
-            ui.add_space(4.0);
-            match &self.xf.run {
-                Some(r) => {
-                    let (done, total, waiting) = match r {
-                        XRun::Proto(s) => (s.sent(), s.total(), s.waiting()),
-                        XRun::Raw { data, pos, .. } => (*pos, data.len(), false),
-                    };
-                    let frac = done as f32 / total.max(1) as f32;
-                    ui.add(egui::ProgressBar::new(frac).text(if waiting {
-                        t("等待接收方…").to_string()
-                    } else {
-                        format!("{} / {}", human_bytes(done as u64), human_bytes(total as u64))
-                    }));
-                    if ui.button(RichText::new(t("取消")).color(ERR())).clicked() {
-                        cancel = true;
-                    }
-                }
-                None => {
-                    let can = self.xf.path.is_some() && self.conn.is_some();
-                    if ui
-                        .add_enabled(can, egui::Button::new(RichText::new(t("发送")).color(ON_ACCENT())).fill(ACCENT()).min_size(vec2(80.0, 28.0)))
-                        .clicked()
-                    {
-                        start = true;
-                    }
-                    if self.conn.is_none() {
-                        ui.label(RichText::new(t("先连接设备")).small().color(TEXT3()));
-                    }
-                }
+            if self.xf.kind == XKind::Raw {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t("每包")).color(TEXT2()));
+                    ui.add(egui::DragValue::new(&mut self.xf.chunk).range(1..=65536).suffix(" B"));
+                    ui.label(RichText::new(t("间隔")).color(TEXT2()));
+                    ui.add(egui::DragValue::new(&mut self.xf.delay_ms).range(0..=10_000).suffix(" ms"));
+                });
+            } else {
+                ui.label(
+                    RichText::new(t("先在设备上开始接收（如 U-Boot 的 loady / loadx），再点发送；也可以先点发送，60 秒内设备开始都行。"))
+                        .small()
+                        .color(TEXT3()),
+                );
             }
         });
+        ui.add_space(4.0);
+        match &self.xf.run {
+            Some(r) => {
+                let (done, total, waiting) = match r {
+                    XRun::Proto(s) => (s.sent(), s.total(), s.waiting()),
+                    XRun::Raw { data, pos, .. } => (*pos, data.len(), false),
+                };
+                let frac = done as f32 / total.max(1) as f32;
+                ui.add(egui::ProgressBar::new(frac).text(if waiting {
+                    t("等待接收方…").to_string()
+                } else {
+                    format!("{} / {}", human_bytes(done as u64), human_bytes(total as u64))
+                }));
+                if ui.button(RichText::new(t("取消")).color(ERR())).clicked() {
+                    cancel = true;
+                }
+            }
+            None => {
+                let can = self.xf.path.is_some() && self.conn.is_some() && self.xf.receiver.is_none();
+                if ui
+                    .add_enabled(can, egui::Button::new(RichText::new(t("发送")).color(ON_ACCENT())).fill(ACCENT()).min_size(vec2(80.0, 28.0)))
+                    .clicked()
+                {
+                    start = true;
+                }
+                if self.conn.is_none() {
+                    ui.label(RichText::new(t("先连接设备")).small().color(TEXT3()));
+                }
+            }
+        }
         if start {
             self.xfer_start();
         }
@@ -602,7 +778,6 @@ impl App {
             self.xf.run = None;
             self.buf.sys(t("文件发送已取消"));
         }
-        self.xf.open = open;
     }
 
     // ------------------------------------------------------------ 校验计算器
@@ -710,5 +885,111 @@ fn short_check(c: Check) -> &'static str {
         Check::Crc16Xmodem => "XMODEM",
         Check::Crc32 => "CRC32",
         Check::None => "",
+    }
+}
+
+#[cfg(test)]
+mod receive_tests {
+    use super::*;
+
+    #[test]
+    fn receiver_owns_only_its_serial_session_and_releases_terminal() {
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uart.bin");
+        let (cmd, a) = std::sync::mpsc::channel();
+        app.conn = Some(Connection { cmd });
+        app.xf.receiver = Some(Receiver::new(ReceiveMode::Xcrc, path.clone()).unwrap());
+        app.evt_tx.send(Evt::Data(app.conn_gen.wrapping_sub(1), vec![4])).unwrap();
+        app.handle_events();
+        assert!(app.receiving() && !path.exists());
+        app.send_bytes(b"unrelated".to_vec());
+        assert!(a.try_recv().is_err());
+        app.use_slot(3);
+        let (cmd, b) = std::sync::mpsc::channel();
+        app.conn = Some(Connection { cmd });
+        app.send_raw(b"other session".to_vec());
+        assert!(matches!(b.try_recv(),Ok(Cmd::Send(bytes)) if bytes == b"other session"));
+        app.with_session(0, |app| app.on_rx(b"\x04\x04prompt>\n".to_vec()));
+        for _ in 0..2 {
+            assert!(matches!(a.try_recv(),Ok(Cmd::Send(bytes)) if bytes == [6]));
+        }
+        assert!(b.try_recv().is_err());
+        app.use_slot(0);
+        assert!(!app.receiving());
+        assert!(app.buf.lines.iter().any(|line| line.plain.contains("prompt>")));
+        assert!(std::fs::read(&path).unwrap().is_empty());
+        app.xf.receiver = Some(Receiver::new(ReceiveMode::Xcrc, dir.path().join("incomplete")).unwrap());
+        app.disconnect();
+        assert!(!app.receiving());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires lrzsz sb in PATH and a Linux pseudoterminal"]
+    fn lrzsz_background_serial_pty() {
+        use serialport::SerialPort;
+        use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+        use std::process::{Command, Stdio};
+
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::with_settings(
+            &cc,
+            Settings {
+                telemetry: false,
+                auto_update: false,
+                ..Default::default()
+            },
+            vec![],
+            vec![],
+        );
+        let source = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let payload: Vec<u8> = (0..8193).map(|i| i as u8).collect();
+        std::fs::write(source.path().join("payload"), &payload).unwrap();
+        std::fs::write(source.path().join("empty"), []).unwrap();
+        let (master, slave) = serialport::TTYPort::pair().unwrap();
+        app.s.port = slave.name().unwrap();
+        drop(slave);
+        app.connect();
+        assert!(app.conn.is_some(), "{:?}", app.last_error);
+        // Transfer ownership of the master descriptor to sb; Qccom opened the slave via serial::open.
+        let master = unsafe { OwnedFd::from_raw_fd(master.into_raw_fd()) };
+        let mut child = Command::new("sb")
+            .args(["-q", "-k", "payload", "empty"])
+            .current_dir(source.path())
+            .stdin(Stdio::from(master.try_clone().unwrap()))
+            .stdout(Stdio::from(master.try_clone().unwrap()))
+            .spawn()
+            .unwrap();
+        app.xf.receiver = Some(Receiver::new(ReceiveMode::Ymodem, dest.path().into()).unwrap());
+        app.receive_events(vec![Out::Send(vec![b'C'])]);
+        app.use_slot(3);
+        let start = Instant::now();
+        loop {
+            app.tick_background();
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("background pseudoterminal transfer timed out");
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert_eq!(std::fs::read(dest.path().join("payload")).unwrap(), payload);
+        assert!(std::fs::read(dest.path().join("empty")).unwrap().is_empty());
+        app.use_slot(0);
+        assert!(!app.receiving());
+        app.disconnect();
     }
 }

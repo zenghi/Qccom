@@ -223,8 +223,8 @@ fn close_reason(d: &[u8]) -> String {
 pub fn run(io: &Io, c: &WsConfig, label: &str) -> Result<(), String> {
     let u = parse_url(&c.url)?;
     let tcp = connect_tcp(&u.host, u.port)?;
-    tcp.set_read_timeout(Some(Duration::from_secs(8))).ok();
-    let raw = tcp.try_clone().map_err(|e| e.to_string())?;
+    tcp.set_read_timeout(Some(Duration::from_secs(8))).map_err(|e| e.to_string())?;
+
     let mut s: Box<dyn Stream> = if u.tls { tls(&u.host, tcp)? } else { Box::new(tcp) };
     let mut rng = Rng::new();
     let mut key = [0u8; 16];
@@ -283,7 +283,7 @@ pub fn run(io: &Io, c: &WsConfig, label: &str) -> Result<(), String> {
     if accept != accept_key(&key) {
         return Err(t("服务器的握手校验值不对").into());
     }
-    raw.set_read_timeout(Some(Duration::from_millis(20))).ok();
+    s.start_polling()?;
     io.opened(label);
 
     let ping_every = (c.ping_s > 0).then(|| Duration::from_secs(c.ping_s as u64));

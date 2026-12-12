@@ -34,6 +34,7 @@ pub struct Palette {
 
 impl App {
     pub(super) fn open_palette(&mut self) {
+        self.code.close_finder();
         self.palette = Some(Palette { focus: true, ..Default::default() });
     }
 
@@ -46,12 +47,7 @@ impl App {
             }
             Item::Theme(m) => (
                 t("界面主题").to_string(),
-                match m {
-                    "dark" => t("深色"),
-                    "light" => t("浅色"),
-                    _ => t("跟随系统"),
-                }
-                .to_string(),
+                crate::theme::choices().into_iter().find(|(mode, _)| *mode == m).map_or(m, |(_, name)| name).to_string(),
                 String::new(),
             ),
             Item::Lang(i) => (t("语言").to_string(), i18n::LANGS[i].1.to_string(), String::new()),
@@ -76,7 +72,7 @@ impl App {
             .filter(|d| d.act != Act::Palette && !matches!(d.act, Act::Macro(i) if i as usize >= n_macros))
             .map(|d| Item::Act(d.act))
             .collect();
-        v.extend(["dark", "light", "system"].map(Item::Theme));
+        v.extend(crate::theme::choices().map(|(mode, _)| Item::Theme(mode)));
         v.push(Item::LangAuto);
         v.extend((0..i18n::LANGS.len()).map(Item::Lang));
         v.extend(prefs::Cat::ALL.iter().map(|c| Item::Prefs(*c)));

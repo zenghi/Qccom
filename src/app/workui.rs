@@ -20,6 +20,13 @@ impl App {
             return;
         }
         self.work.detached_launch = None;
+        if self.work.side_maximized {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                self.work.rect = Some(ui.max_rect());
+                ui.push_id("work-side", |ui| self.side_frame(ui, acts));
+            });
+            return;
+        }
         let avail = ctx.available_rect();
         // 打开时滑入
         let k = self.work.opened_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.15).min(1.0));
@@ -142,71 +149,109 @@ impl App {
         let focus = self.work.focus_side;
         let mut pick = None;
         let mut close_tab = None;
-        let mut full = None;
+        let mut resize = false;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let tabs = self.work.tabs.clone();
-            for (i, tab) in tabs.iter().enumerate() {
-                let on = i == self.work.cur;
-                let name = self.pane_label(*tab);
-                let font = FontId::proportional(12.5);
-                let gw = ui.painter().layout_no_wrap(name.clone(), font.clone(), TEXT()).size().x;
-                let multi = tabs.len() > 1;
-                let w = gw + 34.0 + if multi { 18.0 } else { 0.0 };
-                let (r, resp) = ui.allocate_exact_size(vec2(w, TITLE_H - 6.0), Sense::click_and_drag());
-                let pt = ui.painter();
-                if on && multi {
-                    pt.rect_filled(r, CornerRadius::same(5), BG3());
-                } else if resp.hovered() {
-                    pt.rect_filled(r, CornerRadius::same(5), tint(6));
-                }
-                let col = if on {
-                    if focus {
-                        ACCENT()
-                    } else {
-                        TEXT2()
-                    }
-                } else {
-                    TEXT3()
-                };
-                draw_icon(pt, Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(14.0, 14.0)), tab.icon(), col);
-                pt.text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &name, font, if on { TEXT() } else { TEXT2() });
+            let multi = tabs.len() > 1;
+            let controls = if detached {
+                3.0
+            } else if self.work.side_maximized {
+                2.0
+            } else {
+                5.0
+            };
+            let width = (ui.available_width() - 24.0 * controls - 4.0).max(8.0);
+            ui.allocate_ui_with_layout(vec2(width, TITLE_H - 2.0), Layout::left_to_right(Align::Center), |ui| {
                 if multi {
-                    let xr = Rect::from_center_size(pos2(r.right() - 11.0, r.center().y), vec2(14.0, 14.0));
-                    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|h| xr.contains(h));
-                    if resp.hovered() || on {
-                        draw_icon(ui.painter(), xr.shrink(3.0), Icon::Close, if over { TEXT() } else { TEXT3() });
-                    }
-                    if resp.clicked() && over {
-                        close_tab = Some(i);
-                    } else if resp.clicked() {
-                        pick = Some(i);
-                    }
-                } else if resp.clicked() {
-                    pick = Some(i);
-                }
-                if resp.middle_clicked() {
-                    close_tab = Some(i);
-                }
-                if resp.double_clicked() {
-                    full = Some(*tab);
-                }
-                if !detached && resp.drag_started() {
-                    if let Some(h) = ui.input(|i| i.pointer.press_origin()) {
-                        self.work.drag = Some(DragPane {
-                            pane: *tab,
-                            from: h,
-                            live: false,
-                            file: None,
-                            own: true,
+                    ui.menu_button("▾", |ui| {
+                        ui.set_max_height(300.0);
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for (i, &tab) in tabs.iter().enumerate() {
+                                if ui.selectable_label(i == self.work.cur, self.pane_label(tab)).clicked() {
+                                    pick = Some(i);
+                                    ui.close_menu();
+                                }
+                            }
                         });
-                    }
+                    })
+                    .response
+                    .on_hover_text(t("选择标签"));
                 }
-                if let Pane::Serial(slot) = *tab {
-                    resp.context_menu(|ui| self.serial_pane_menu(ui, slot, detached));
-                }
-                resp.on_hover_text(t("双击放到整页；拖到中间和主页面互换"));
-            }
+                egui::ScrollArea::horizontal()
+                    .id_salt("side-tab-strip")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            for (i, tab) in tabs.iter().enumerate() {
+                                let on = i == self.work.cur;
+                                let name = self.pane_label(*tab);
+                                let font = FontId::proportional(12.5);
+                                let gw = ui.painter().layout_no_wrap(name.clone(), font.clone(), TEXT()).size().x;
+                                let w = gw + 34.0 + if multi { 18.0 } else { 0.0 };
+                                let (r, resp) = ui.allocate_exact_size(vec2(w, TITLE_H - 6.0), Sense::click_and_drag());
+                                let key = ui.id().with("visible-side-tab");
+                                if on && ui.data_mut(|d| d.get_temp::<Pane>(key)) != Some(*tab) {
+                                    ui.scroll_to_rect(r, None);
+                                    ui.data_mut(|d| d.insert_temp(key, *tab));
+                                }
+                                let pt = ui.painter();
+                                if on && multi {
+                                    pt.rect_filled(r, CornerRadius::same(5), BG3());
+                                } else if resp.hovered() {
+                                    pt.rect_filled(r, CornerRadius::same(5), tint(6));
+                                }
+                                let col = if on {
+                                    if focus {
+                                        ACCENT()
+                                    } else {
+                                        TEXT2()
+                                    }
+                                } else {
+                                    TEXT3()
+                                };
+                                draw_icon(pt, Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(14.0, 14.0)), tab.icon(), col);
+                                pt.text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &name, font, if on { TEXT() } else { TEXT2() });
+                                if multi {
+                                    let xr = Rect::from_center_size(pos2(r.right() - 11.0, r.center().y), vec2(14.0, 14.0));
+                                    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|h| xr.contains(h));
+                                    if resp.hovered() || on {
+                                        draw_icon(ui.painter(), xr.shrink(3.0), Icon::Close, if over { TEXT() } else { TEXT3() });
+                                    }
+                                    if resp.clicked() && over {
+                                        close_tab = Some(i);
+                                    } else if resp.clicked() {
+                                        pick = Some(i);
+                                    }
+                                } else if resp.clicked() {
+                                    pick = Some(i);
+                                }
+                                if resp.middle_clicked() {
+                                    close_tab = Some(i);
+                                }
+                                if resp.double_clicked() && !detached {
+                                    pick = Some(i);
+                                    resize = true;
+                                }
+                                if !detached && resp.drag_started() {
+                                    if let Some(h) = ui.input(|i| i.pointer.press_origin()) {
+                                        self.work.drag = Some(DragPane {
+                                            pane: *tab,
+                                            from: h,
+                                            live: false,
+                                            file: None,
+                                            own: true,
+                                        });
+                                    }
+                                }
+                                if let Pane::Serial(slot) = *tab {
+                                    resp.context_menu(|ui| self.serial_pane_menu(ui, slot, detached));
+                                }
+                                resp.on_hover_text(name);
+                            }
+                        });
+                    });
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let small = |ui: &mut egui::Ui, icon: Icon, tip: &str| {
@@ -228,6 +273,19 @@ impl App {
                         self.work.detached = false;
                     }
                     self.close_side();
+                }
+                if !detached {
+                    let (icon, tip) = if self.work.side_maximized {
+                        (Icon::Restore, t("还原面板大小"))
+                    } else {
+                        (Icon::Maximize, t("最大化面板"))
+                    };
+                    if small(ui, icon, tip).clicked() {
+                        resize = true;
+                    }
+                    if self.work.side_maximized {
+                        return;
+                    }
                 }
                 if detached {
                     if small(ui, Icon::DockRight, t("放回主窗口")).clicked() {
@@ -251,18 +309,15 @@ impl App {
             });
         });
         if let Some(i) = pick {
+            self.nav_manual();
             self.select_side_tab(i);
             self.work.focus_side = true;
             self.work.serial_devices_side = self.serial_split_active();
         }
         if let Some(i) = close_tab {
             self.close_side_tab(i);
-        } else if let Some(p) = full {
-            // 放到整页：副页面收起，「← 返回」能回到并排
-            if let Some(i) = self.work.tabs.iter().position(|&pane| pane == p) {
-                self.remove_work_tab(i);
-                self.goto_pane(p);
-            }
+        } else if resize {
+            self.toggle_side_size();
         }
     }
 
@@ -375,19 +430,19 @@ impl App {
                 if let Some(p) = self.side_pane() {
                     // 窗口里有焦点时键盘归它
                     let focused = vctx.input(|i| i.focused);
-                    let command = focused && class != egui::ViewportClass::Embedded && self.run_command_shortcut(vctx);
-                    let acts = if focused && !command { acts } else { &[] };
-                    if let Some(slot) = p.serial_slot(self.selected_serial) {
-                        if focused && class != egui::ViewportClass::Embedded && self.serial_tabs.contains(&slot) {
-                            if vctx.input(|i| i.pointer.any_pressed()) {
-                                self.work.serial_devices_side = true;
-                            }
-                            if !command {
-                                self.detached_serial_shortcuts(vctx, slot);
-                            }
+                    let local_actions;
+                    let actions = if focused && class != egui::ViewportClass::Embedded {
+                        if p.serial_slot(self.selected_serial).is_some() && vctx.input(|i| i.pointer.any_pressed()) {
+                            self.work.serial_devices_side = true;
                         }
-                    }
-                    ui.push_id("work-side", |ui| self.render_pane(ui, p, acts));
+                        local_actions = self.pane_shortcuts(vctx, Some(p), vec![]);
+                        &local_actions[..]
+                    } else if focused {
+                        acts
+                    } else {
+                        &[]
+                    };
+                    ui.push_id("work-side", |ui| self.render_pane(ui, p, actions));
                 }
             });
             if vctx.input(|i| i.viewport().close_requested()) {
@@ -546,6 +601,14 @@ impl App {
                 self.open_side(p, Some(DockPos::Right), true);
                 ui.close_menu();
             }
+            if menu_item(ui, t("弹出成独立窗口（放到第二块屏幕）"), "") {
+                self.open_side(p, None, true);
+                if self.side_pane() == Some(p) {
+                    self.work.side_maximized = false;
+                    self.work.detached = true;
+                }
+                ui.close_menu();
+            }
             if menu_item(ui, t("在下方打开"), "") {
                 self.open_side(p, Some(DockPos::Bottom), true);
                 ui.close_menu();
@@ -583,11 +646,8 @@ impl App {
         }
     }
 
-    /// 状态栏右边：格局图标，只在有副页面（或收起过）时出现
+    /// 状态栏右边的布局入口。
     pub(super) fn work_status(&mut self, ui: &mut egui::Ui) {
-        if self.work.tabs.is_empty() && self.work.hidden.is_empty() {
-            return;
-        }
         let icon = match (self.work.tabs.is_empty(), self.work.pos) {
             (true, _) => Icon::Split,
             (false, DockPos::Right) => Icon::DockRight,
@@ -685,7 +745,7 @@ impl App {
         let mut del = None;
         let proj = self.work.proj_key.clone();
         let proj_default = self.s.work.proj_scheme.get(&proj).cloned();
-        let n_builtin = super::work::builtin_schemes().len();
+        let n_builtin = super::work::builtin_schemes(self.shells.s.open).len();
         for (i, sc) in self.all_schemes().iter().enumerate() {
             ui.horizontal(|ui| {
                 let star = proj_default.as_deref() == Some(sc.name.as_str());
@@ -878,7 +938,7 @@ impl App {
                         Some(a) => format!("{a}  ({})", p.name),
                         None => p.name.clone(),
                     };
-                    if ui.selectable_label(on, RichText::new(label).monospace()).on_hover_text(&p.desc).clicked() && !on {
+                    if ui.selectable_label(on, self.serial_choice_label(&p.name, label).monospace()).on_hover_text(&p.desc).clicked() && !on {
                         self.choose_serial_port_in(&p.name, true, SerialTarget::Side);
                     }
                 }
@@ -896,8 +956,15 @@ impl App {
         let net = self.s.transport != Transport::Serial;
         let live = self.conn.is_some();
         let waiting = !live && self.reconnect.is_some();
-        let enabled = self.autobaud.is_none() && (net || live || waiting || !self.s.port.is_empty());
-        let (txt, col, tip) = if live {
+        let ready = match self.s.transport {
+            Transport::Ble => !self.s.net.ble.id.is_empty(),
+            Transport::Serial => !self.s.port.is_empty(),
+            _ => true,
+        };
+        let enabled = self.autobaud.is_none() && (ready || live || waiting);
+        let (txt, col, tip) = if net && live && self.connected.is_none() {
+            (t("取消"), WARN(), t("正在连接…"))
+        } else if live {
             (if net { t("断开") } else { t("关闭") }, ERR(), if net { t("断开连接") } else { t("关闭串口") })
         } else if waiting {
             (t("取消重连"), WARN(), t("不再等设备重新插入"))

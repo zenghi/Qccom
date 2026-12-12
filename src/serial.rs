@@ -78,12 +78,12 @@ pub struct PortEntry {
 
 pub enum Cmd {
     Send(Vec<u8>),
-    /// Send once, then publish the actual write to the shared serial log.
+    /// Log this transmission after the transport confirms the write.
     SendObserved(Vec<u8>),
     SetDtr(bool),
     SetRts(bool),
     /// MQTT：订阅 / 取消订阅 / 修改发布主题、QoS、保留标志
-    Subscribe(String),
+    Subscribe(String, u8),
     Unsubscribe(String),
     PubOptions(String, u8, bool),
     /// 发送 Break 信号，持续毫秒数
@@ -98,7 +98,7 @@ pub enum Cmd {
 pub enum Evt {
     /// (连接代号, 端口名)
     Opened(u64, String),
-    Data(Vec<u8>),
+    Data(u64, Vec<u8>),
     Sent(u64, Vec<u8>),
     /// 一整包数据，带来源标签（MQTT 主题、UDP 对方地址）
     Packet(String, Vec<u8>),
@@ -111,20 +111,43 @@ pub enum Evt {
     /// 输入信号线状态变化：(连接代号, [CTS, DSR, RI, CD])
     Signals(u64, [bool; 4]),
     /// 双口监听时第二个串口（B）收到的数据
-    DataB(Vec<u8>),
+    DataB(u64, Vec<u8>),
     AutoBaudProgress(u32),
     AutoBaudDone(Result<(u32, f32), String>),
 }
 
+fn command_line_port_present(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        // Virtual COM drivers may register a DOS device without a serial-class device.
+        let name: Vec<u16> = name.trim_start_matches(r"\\.\").encode_utf16().chain(Some(0)).collect();
+        let mut target = [0u16; 1024];
+        unsafe { windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), target.len() as u32) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(name).exists()
+    }
+}
+
 /// 每秒扫描一次端口，列表有变化才通知 UI（热插拔）。
-pub fn spawn_port_scanner(tx: Sender<Vec<PortEntry>>, ctx: egui::Context) {
+pub fn spawn_port_scanner(extra_port: Option<String>, tx: Sender<Vec<PortEntry>>, ctx: egui::Context) {
     thread::Builder::new()
         .name("port-scan".into())
         .spawn(move || {
             let mut last: Option<Vec<PortEntry>> = None;
             loop {
                 // An enumeration error is not a report that every device disappeared.
-                if let Ok(list) = try_scan_ports() {
+                if let Ok(mut list) = try_scan_ports() {
+                    // Track explicitly requested virtual ports even when the serial class omits them.
+                    if let Some(name) = extra_port.as_ref().filter(|p| command_line_port_present(p)) {
+                        if !list.iter().any(|p| p.name == *name || cfg!(windows) && p.name.eq_ignore_ascii_case(name)) {
+                            list.push(PortEntry {
+                                name: name.clone(),
+                                desc: t("命令行指定").into(),
+                            });
+                        }
+                    }
                     if last.as_ref() != Some(&list) {
                         if tx.send(list.clone()).is_err() {
                             return;
@@ -226,7 +249,7 @@ fn open_sim(gen: u64, name: &str, cfg: PortConfig, side_b: bool, tx: Sender<Evt>
                 match simport::read(&name) {
                     None => break Some(t("仿真串口已移除").to_string()),
                     Some(d) if !d.is_empty() => {
-                        if tx.send(if side_b { Evt::DataB(d) } else { Evt::Data(d) }).is_err() {
+                        if tx.send(if side_b { Evt::DataB(gen, d) } else { Evt::Data(gen, d) }).is_err() {
                             break None;
                         }
                         ctx.request_repaint_after(Duration::from_millis(33));
@@ -290,7 +313,7 @@ fn io_loop(gen: u64, mut port: Box<dyn serialport::SerialPort>, name: String, si
             Ok(0) => {}
             Ok(n) => {
                 let d = buf[..n].to_vec();
-                if tx.send(if side_b { Evt::DataB(d) } else { Evt::Data(d) }).is_err() {
+                if tx.send(if side_b { Evt::DataB(gen, d) } else { Evt::Data(gen, d) }).is_err() {
                     break None;
                 }
                 // 合并重绘：最多约 30 FPS，数据再快界面也不会把 CPU 吃满
@@ -342,7 +365,7 @@ fn io_loop(gen: u64, mut port: Box<dyn serialport::SerialPort>, name: String, si
                         thread::sleep(Duration::from_millis(ms.min(5000) as u64));
                     }
                 }
-                Ok(Cmd::Subscribe(_) | Cmd::Unsubscribe(_) | Cmd::PubOptions(..)) => {}
+                Ok(Cmd::Subscribe(..) | Cmd::Unsubscribe(_) | Cmd::PubOptions(..)) => {}
                 Ok(Cmd::Release(done)) => {
                     drop(port);
                     let _ = done.send(());
@@ -517,12 +540,34 @@ mod tests {
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         let name = pair.master.tty_name().unwrap();
         let name = name.to_str().unwrap();
+        let original = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .filter(|path| path == std::path::Path::new(name))
+            .count();
         let cfg = PortConfig::default();
         let (events, _rx) = mpsc::channel();
         let conn = open(1, name, cfg, false, false, events, Default::default()).unwrap();
         let (done, released) = mpsc::channel();
         conn.cmd.send(Cmd::Release(done)).unwrap();
         released.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(cfg.builder(name).open().is_ok());
+        // The worker must have closed its descriptor before the acknowledgement.
+        // Other tests may fork concurrently. An inherited flock can last until exec.
+        let descriptors = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .filter(|path| path == std::path::Path::new(name))
+            .count();
+        assert_eq!(descriptors, original, "serial worker still owns the PTY");
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            match cfg.builder(name).open() {
+                Ok(_) => break,
+                Err(error) if Instant::now() >= deadline => panic!("failed to reclaim {name}: {error}"),
+                Err(_) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
     }
 }

@@ -389,9 +389,7 @@ impl TermView {
             resp.request_focus();
         }
         let focused = resp.has_focus();
-        let quick_paste = resp.secondary_clicked()
-            && paste_option.as_ref().is_some_and(|option| *option.enabled && option.accepts_input)
-            && ui.input(|i| i.focused && !i.modifiers.any());
+        let quick_paste = resp.secondary_clicked() && paste_option.as_ref().is_some_and(|option| *option.enabled && option.accepts_input) && ui.input(|i| i.focused && !i.modifiers.any());
         if focused {
             crate::keymap::mark_command_input(ui.ctx(), id, egui::Modifiers::NONE);
             // Tab、方向键、Esc 也交给终端，不用来切换焦点
@@ -539,9 +537,7 @@ impl TermView {
                     ui.close_menu();
                 }
                 if let Some(option) = paste_option {
-                    let checkbox = ui
-                        .checkbox(option.enabled, t("终端右键快速粘贴"))
-                        .on_hover_text(t("在底部命令行终端右键粘贴，Shift + 右键打开菜单。"));
+                    let checkbox = ui.checkbox(option.enabled, t("终端右键快速粘贴")).on_hover_text(t("在底部命令行终端右键粘贴，Shift + 右键打开菜单。"));
                     if checkbox.changed() {
                         self.focus_req = true;
                         ui.close_menu();

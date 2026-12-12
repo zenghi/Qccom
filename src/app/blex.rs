@@ -6,7 +6,52 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 
+fn adapter_hint() -> &'static str {
+    if cfg!(windows) {
+        t("请在 Windows 设置里打开蓝牙")
+    } else if cfg!(target_os = "macos") {
+        t("请在系统设置里打开蓝牙，并允许 QCCOM 使用蓝牙")
+    } else {
+        t("需要 BlueZ：确认 bluetooth 服务在运行（systemctl status bluetooth）")
+    }
+}
+
 impl App {
+    pub(super) fn ble_empty_hint(&self) -> (&'static str, String) {
+        let device = &self.s.net.ble;
+        let name = if device.name.is_empty() { &device.id } else { &device.name };
+        if self.connected.is_some() {
+            return (t("已连接，等待数据"), t("设备有输出时会实时显示在这里").into());
+        }
+        let state = self.ble.as_ref().map(|hub| hub.st.lock().unwrap());
+        if self.conn.is_some() {
+            let progress = state.as_ref().and_then(|s| s.busy.clone()).unwrap_or_else(|| t("正在连接…").into());
+            return (t("低功耗蓝牙"), progress);
+        }
+        if state.as_ref().is_some_and(|s| s.err.is_some()) {
+            return (t("蓝牙不可用"), adapter_hint().into());
+        }
+        if self.reconnect.is_some() {
+            return (t("等待自动重连…"), name.clone());
+        }
+        if !device.id.is_empty() {
+            return (t("低功耗蓝牙"), tf("点「连接」连接到 {}", &[name]));
+        }
+        if let Some(s) = state {
+            if !s.devices.is_empty() {
+                let filter = self.ble_filter.trim().to_lowercase();
+                if ble::visible_devices(&s.devices, &filter, device.named_only).next().is_none() {
+                    return (t("没有符合条件的设备"), t("调整设备过滤条件").into());
+                }
+                return (t("附近设备"), t("双击连接").into());
+            }
+            if s.scanning {
+                return (t("附近设备"), t("正在扫描…").into());
+            }
+        }
+        (t("附近设备"), t("点「扫描」查找附近的蓝牙设备").into())
+    }
+
     fn ble_hub(&mut self) -> &ble::Hub {
         let ctx = self.ctx.clone();
         self.ble.get_or_insert_with(|| ble::Hub::start(ctx))
@@ -23,38 +68,28 @@ impl App {
 
     /// BLE 标签下的侧边栏：没连接时是设备列表，连上后是特征表
     pub(super) fn ble_sidebar(&mut self, ui: &mut egui::Ui) {
-        self.ble_hub();
-        let hub = self.ble.as_ref().unwrap();
-        let st = hub.st.clone();
-        let live = self.conn.is_some();
-        if !live {
-            self.ble_devices(ui, &st);
-            ui.add_space(10.0);
+        let shared = self.ble_hub().st.clone();
+        let device = &self.s.net.ble;
+        if !device.id.is_empty() {
+            let name = if device.name.is_empty() { &device.id } else { &device.name };
+            ui.add(egui::Label::new(RichText::new(name).strong()).truncate()).on_hover_text(&device.id);
         }
-        let busy = st.lock().unwrap().busy.clone();
-        match busy {
-            Some(b) if self.conn.is_some() && self.connected.is_none() => {
-                self.connect_button(ui);
-                ui.add_space(4.0);
-                ui.label(RichText::new(b).small().color(TEXT3()));
-            }
-            _ => self.connect_button(ui),
-        }
-        ui.add_space(16.0);
-        eyebrow(ui, t("链路"), &self.uptime());
-        self.link_card(ui);
-        ui.add_space(16.0);
+        self.connect_button(ui);
+        ui.add_space(6.0);
         if self.connected.is_some() {
-            self.ble_chars(ui, &st);
-            ui.add_space(16.0);
+            self.ble_chars(ui, &shared);
+        } else if self.conn.is_none() {
+            self.ble_devices(ui, &shared);
+        } else if let Some(progress) = &shared.lock().unwrap().busy {
+            ui.label(RichText::new(progress).small().color(TEXT3()));
         }
+        ui.add_space(8.0);
     }
 
     fn ble_devices(&mut self, ui: &mut egui::Ui, shared: &Arc<Mutex<ble::Shared>>) {
-        let (scanning, err, n, saved_missing) = {
+        let (scanning, err, n) = {
             let s = shared.lock().unwrap();
-            let id = &self.s.net.ble.id;
-            (s.scanning, s.err.clone(), s.devices.len(), !id.is_empty() && !s.devices.iter().any(|d| &d.id == id))
+            (s.scanning, s.err.clone(), s.devices.len())
         };
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("附近设备")).font(FontId::new(11.0, bold())).color(TEXT3()).extra_letter_spacing(1.5));
@@ -78,32 +113,12 @@ impl App {
         ui.add_space(4.0);
         if let Some(e) = &err {
             card(ui, |ui| {
-                ui.label(RichText::new(e).small().color(ERR()));
-                ui.add_space(2.0);
-                let tip = if cfg!(windows) {
-                    t("请在 Windows 设置里打开蓝牙")
-                } else if cfg!(target_os = "macos") {
-                    t("请在系统设置里打开蓝牙，并允许 QCCOM 使用蓝牙")
-                } else {
-                    t("需要 BlueZ：确认 bluetooth 服务在运行（systemctl status bluetooth）")
-                };
-                ui.label(RichText::new(tip).small().color(TEXT3()));
+                ui.label(RichText::new(t("蓝牙不可用")).small().color(ERR()));
+                ui.label(RichText::new(adapter_hint()).small().color(TEXT2()));
+                egui::CollapsingHeader::new(t("详情")).id_salt("ble_error").show(ui, |ui| {
+                    ui.label(RichText::new(e).small().color(TEXT3()));
+                });
             });
-            ui.add_space(6.0);
-        }
-        if saved_missing && !scanning {
-            let device = &self.s.net.ble;
-            let name = if device.name.is_empty() { &device.id } else { &device.name };
-            let mut reconnect = false;
-            card(ui, |ui| {
-                ui.label(RichText::new(t("已保存设备")).small().color(TEXT3()));
-                ui.label(RichText::new(truncate(name, 26)).color(TEXT())).on_hover_text(&device.id);
-                reconnect = ui.add_enabled(err.is_none(), egui::Button::new(t("重新连接"))).clicked();
-            });
-            if reconnect {
-                self.connect();
-                return;
-            }
             ui.add_space(6.0);
         }
         // 过滤
@@ -171,13 +186,30 @@ impl App {
             (s.chars.clone(), s.target, s.mtu)
         };
         eyebrow(ui, t("服务与特征"), &format!("MTU {mtu}"));
+        let selected = chars.iter().find(|c| Some(c.id()) == target);
+        let mut cmds = Vec::new();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("写入目标")).small().color(TEXT2()));
+            let label = selected.map(|c| ble::char_name(&c.uuid)).unwrap_or_else(|| t("无").into());
+            let width = ui.available_width();
+            egui::ComboBox::from_id_salt("ble_write_target").width(width).truncate().selected_text(label).show_ui(ui, |ui| {
+                for c in chars.iter().filter(|c| c.can_write()) {
+                    let label = format!("{} · {}", ble::char_name(&c.uuid), ble::uuid_short_str(&c.service));
+                    if ui.selectable_label(Some(c.id()) == target, label).on_hover_text(format!("{}\n{}", c.service, c.uuid)).clicked() {
+                        cmds.push(HubCmd::Target(gen, c.id()));
+                    }
+                }
+                if !chars.iter().any(Chr::can_write) {
+                    ui.label(t("没有可写特征"));
+                }
+            });
+        });
         let mut with_resp = self.s.net.ble.with_resp;
         if switch_row(ui, &mut with_resp, t("写入要求应答"), t("Write Request：设备确认收到才算成功，慢但可靠；关闭时用 Write Command")) {
             self.s.net.ble.with_resp = with_resp;
             self.ble_hub().send(HubCmd::WithResp(gen, with_resp));
         }
         ui.add_space(6.0);
-        let mut cmds = Vec::new();
         let mut svc = None;
         for c in &chars {
             if svc != Some(c.service) {
@@ -224,7 +256,9 @@ fn ble_card(ui: &mut egui::Ui, d: &ble::Dev, selected: bool) -> egui::Response {
     let dim = |c: Color32| if stale { c.gamma_multiply(0.5) } else { c };
     let x = rect.left() + 12.0;
     let name = if d.name.is_empty() { t("（未命名）") } else { d.name.as_str() };
-    p.text(
+    let signal_column = Rect::from_min_max(pos2(rect.right() - 65.0, rect.top() + 4.0), rect.right_bottom() - vec2(4.0, 4.0));
+    let text_painter = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(signal_column.left() - 4.0, rect.bottom())));
+    text_painter.text(
         pos2(x, rect.top() + 14.0),
         Align2::LEFT_CENTER,
         truncate(name, 22),
@@ -245,7 +279,7 @@ fn ble_card(ui: &mut egui::Ui, d: &ble::Dev, selected: bool) -> egui::Response {
     }
     // 右边留给「-60 dBm」，按宽度截断
     let max = ((rect.width() - 24.0 - 52.0) / 6.4).max(8.0) as usize;
-    p.text(
+    text_painter.text(
         pos2(x, rect.top() + 31.0),
         Align2::LEFT_CENTER,
         truncate(&sub, max),
@@ -304,13 +338,6 @@ fn char_row(ui: &mut egui::Ui, gen: u64, c: &Chr, target: bool, cmds: &mut Vec<H
     );
     let x = rect.left() + 8.0;
     let name = ble::char_name(&c.uuid);
-    p.text(
-        pos2(x, rect.top() + 16.0),
-        Align2::LEFT_CENTER,
-        truncate(&name, 16),
-        FontId::new(12.0, FontFamily::Monospace),
-        if target { ACCENT() } else { TEXT() },
-    );
     if let Some(v) = &c.last {
         let hex: String = v.iter().take(12).map(|b| format!("{b:02X} ")).collect();
         let txt = if v.len() > 12 { format!("{hex}…") } else { hex };
@@ -341,6 +368,7 @@ fn char_row(ui: &mut egui::Ui, gen: u64, c: &Chr, target: bool, cmds: &mut Vec<H
         }
         right -= bw + 8.0;
     }
+    let write_area_right = right;
     // 可写的特征：右边一个小标记（读 / 通知已经由按钮和开关表示）
     if c.can_write() {
         let label = if target { t("写入") } else { "W" };
@@ -352,8 +380,17 @@ fn char_row(ui: &mut egui::Ui, gen: u64, c: &Chr, target: bool, cmds: &mut Vec<H
         let p = ui.painter();
         p.rect(r, 3.0, fill, st(1.0, col.gamma_multiply(0.4)), egui::StrokeKind::Inside);
         p.text(r.center(), Align2::CENTER_CENTER, label, font, col);
+        right = r.left() - 3.0;
     }
-    if resp.clicked() && !target && resp.interact_pointer_pos().is_none_or(|pos| pos.x < right) {
+    let label_rect = Rect::from_min_max(rect.min, pos2(right.max(rect.left()), rect.bottom()));
+    ui.painter().with_clip_rect(label_rect).text(
+        pos2(x, rect.top() + 16.0),
+        Align2::LEFT_CENTER,
+        truncate(&name, 16),
+        FontId::new(12.0, FontFamily::Monospace),
+        if target { ACCENT() } else { TEXT() },
+    );
+    if resp.clicked() && !target && resp.interact_pointer_pos().is_none_or(|pos| pos.x < write_area_right) {
         cmds.push(HubCmd::Target(gen, c.id()));
     }
     if hov {

@@ -275,7 +275,11 @@ pub(super) struct Shading {
 
 impl Shading {
     pub(super) fn ranges_for(&self, version: u64) -> &[(usize, usize)] {
-        if self.displayed.is_some() && self.source_ver == version { &self.result.ranges } else { &[] }
+        if self.displayed.is_some() && self.source_ver == version {
+            &self.result.ranges
+        } else {
+            &[]
+        }
     }
 }
 

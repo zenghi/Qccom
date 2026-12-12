@@ -19,12 +19,13 @@ use crate::editor::{Buf, Editor, View};
 mod changes;
 mod editx;
 mod fileops;
+mod finder;
 mod gen;
 mod insight;
 mod locals;
-mod watch;
-mod regs;
 mod preprocess;
+mod regs;
+mod watch;
 use crate::git;
 use crate::highlight::{self, is_ident, Lang};
 use crate::i18n::{t, tf};
@@ -45,6 +46,7 @@ enum RRow {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct CodeSettings {
+    pub colors: highlight::pal::CodeColors,
     pub root: String,
     pub recent: Vec<String>,
     pub font_size: f32,
@@ -113,6 +115,7 @@ impl Default for CodeSettings {
             root: String::new(),
             recent: vec![],
             font_size: 13.5,
+            colors: Default::default(),
             tabs: vec![],
             side_width: 260.0,
             minimap: true,
@@ -547,6 +550,8 @@ pub struct CodeView {
     git_branch: String,
 
     quick: Option<Quick>,
+    finder: Option<finder::Finder>,
+    finder_restore: Option<egui::Id>,
     find: Option<Find>,
     search_q: String,
     search_case: bool,
@@ -659,6 +664,8 @@ impl CodeView {
             git_rx: None,
             git_branch: String::new(),
             quick: None,
+            finder: None,
+            finder_restore: None,
             find: None,
             search_q: String::new(),
             search_case: false,
@@ -757,9 +764,11 @@ impl CodeView {
 
     fn open_completion_words(&self, i: usize) -> Vec<Arc<[String]>> {
         let lang = self.tabs[i].lang;
-        self.tabs.iter().filter(|d| {
-            !d.defined_words.is_empty() && (d.lang == lang || matches!((d.lang,lang), (Lang::Asm,Lang::C) | (Lang::C,Lang::Asm)))
-        }).map(|d| d.defined_words.clone()).collect()
+        self.tabs
+            .iter()
+            .filter(|d| !d.defined_words.is_empty() && (d.lang == lang || matches!((d.lang, lang), (Lang::Asm, Lang::C) | (Lang::C, Lang::Asm))))
+            .map(|d| d.defined_words.clone())
+            .collect()
     }
 
     pub fn root(&self) -> Option<&Path> {
@@ -767,7 +776,10 @@ impl CodeView {
     }
 
     pub(crate) fn save_for_mcu_build(&mut self, workspace: &Path) -> Result<(), String> {
-        let pending: Vec<_> = self.tabs.iter().enumerate()
+        let pending: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
             .filter(|(_, doc)| doc.textual() && doc.dirty() && doc.path.starts_with(workspace))
             .map(|(index, _)| index)
             .collect();
@@ -777,9 +789,7 @@ impl CodeView {
             let doc = &mut self.tabs[index];
             let unchanged = std::fs::read(&doc.path).ok().is_some_and(|bytes| {
                 doc.bom == bytes.starts_with(b"\xef\xbb\xbf")
-                    && cindex::decode(&bytes).is_some_and(|(text, gbk)| {
-                        doc.gbk == gbk && doc.crlf == text.contains("\r\n") && doc.saved == text.replace("\r\n", "\n")
-                    })
+                    && cindex::decode(&bytes).is_some_and(|(text, gbk)| doc.gbk == gbk && doc.crlf == text.contains("\r\n") && doc.saved == text.replace("\r\n", "\n"))
             });
             if doc.ext_changed || !unchanged {
                 doc.ext_changed = true;
@@ -818,6 +828,7 @@ impl CodeView {
         if self.root.as_deref() == Some(p.as_path()) {
             return;
         }
+        self.close_finder();
         // 先记下当前工程的状态，换回来时恢复
         self.snapshot();
         for i in (0..self.tabs.len()).rev() {
@@ -958,8 +969,19 @@ impl CodeView {
     // A file opened from Explorer should use its firmware project for symbol lookup too.
     fn enclosing_project(file: &Path) -> Option<&Path> {
         let dirs: Vec<_> = file.parent()?.ancestors().take(8).take_while(|p| p.parent().is_some()).collect();
-        let markers = ["Cargo.toml", "compile_commands.json", "build/compile_commands.json", "platformio.ini", "CMakePresets.json", "sdkconfig", ".project", ".git"];
-        dirs.iter().copied().find(|dir| markers.iter().any(|m| dir.join(m).exists()))
+        let markers = [
+            "Cargo.toml",
+            "compile_commands.json",
+            "build/compile_commands.json",
+            "platformio.ini",
+            "CMakePresets.json",
+            "sdkconfig",
+            ".project",
+            ".git",
+        ];
+        dirs.iter()
+            .copied()
+            .find(|dir| markers.iter().any(|m| dir.join(m).exists()))
             .or_else(|| dirs.into_iter().find(|dir| ["Makefile", "CMakeLists.txt"].iter().any(|m| dir.join(m).is_file())))
     }
 
@@ -980,7 +1002,9 @@ impl CodeView {
             return;
         }
         if self.root.is_none() && self.tabs.is_empty() && p.is_file() {
-            if let Some(root) = Self::enclosing_project(p) { self.open_root(root.to_path_buf()); }
+            if let Some(root) = Self::enclosing_project(p) {
+                self.open_root(root.to_path_buf());
+            }
         }
         // 记录跳转前的位置，给"后退"用
         if let Some(d) = self.tabs.get(self.active) {
@@ -1879,8 +1903,11 @@ impl CodeView {
         let now = ctx.input(|i| i.time);
         for d in &mut self.tabs {
             if let Some(t) = d.syms_stale {
-                if now - t >= 0.4 { d.reparse(); }
-                else { ctx.request_repaint_after(std::time::Duration::from_secs_f64((t + 0.4 - now).max(0.0))); }
+                if now - t >= 0.4 {
+                    d.reparse();
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((t + 0.4 - now).max(0.0)));
+                }
             }
         }
         if self.disk_watch.is_none() {
@@ -1975,13 +2002,33 @@ impl CodeView {
     pub fn ui_in(&mut self, ui: &mut egui::Ui, acts: &[Act], km: &crate::keymap::Keymap, compact: bool) {
         let ctx = &ui.ctx().clone();
         self.poll(ctx);
-        self.tree_keys(ctx);
+        if acts.contains(&Act::SearchFilesAndText) {
+            self.open_finder(ctx);
+        } else if acts.contains(&Act::SearchAll) || acts.contains(&Act::QuickOpen) {
+            self.close_finder();
+        }
+        if let Some(id) = self.finder_restore {
+            if ctx.memory(|m| m.top_modal_layer().is_none()) {
+                ctx.memory_mut(|m| m.request_focus(id));
+                self.finder_restore = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        let finding = self.finder.is_some();
+        if !finding {
+            self.tree_keys(ctx);
+        }
         if self.key_labels.is_empty() || ctx.input(|i| i.pointer.secondary_pressed()) {
             self.key_labels = crate::keymap::ACTIONS.iter().map(|d| (d.act, km.label(d.act))).collect();
         }
-        let mut all = self.gen_frame(ctx, acts);
-        all.extend_from_slice(acts);
-        self.shortcuts(ctx, &all);
+        if finding {
+            self.finder_ui(ctx);
+        } else {
+            let mut all = self.gen_frame(ctx, acts);
+            all.extend_from_slice(acts);
+            self.shortcuts(ctx, &all);
+        }
 
         // 副页面够宽时也带资源管理器
         let wide = !compact || ui.available_width() > 1000.0;
@@ -2862,34 +2909,37 @@ impl CodeView {
 
     fn search_panel(&mut self, ui: &mut Ui) {
         let now = ui.input(|i| i.time);
-        ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let (r, resp) = ui.allocate_exact_size(vec2(16.0, 26.0), Sense::click());
-            chevron(ui.painter(), r.center(), self.search_replace, if resp.hovered() { TEXT() } else { TEXT3() });
-            if resp.on_hover_text(t("切换替换")).clicked() {
-                self.search_replace = !self.search_replace;
-            }
-            let w = ui.available_width() - 6.0;
-            let r = ui.add_sized(
-                vec2(w, 26.0),
-                egui::TextEdit::singleline(&mut self.search_q)
-                    .hint_text(t("在工作区中搜索"))
-                    .margin(vec2(6.0, 4.0))
-                    .text_color(if self.search_err.is_some() { ERR() } else { TEXT() }),
-            );
-            if self.focus_search {
-                r.request_focus();
-                self.focus_search = false;
-            }
-            // 停止输入 0.25 秒自动搜，回车立即搜
-            if r.changed() {
-                self.search_due = Some(now + 0.25);
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                self.run_search();
-            }
-        });
+        let query_id = ui
+            .horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let (r, resp) = ui.allocate_exact_size(vec2(16.0, 26.0), Sense::click());
+                chevron(ui.painter(), r.center(), self.search_replace, if resp.hovered() { TEXT() } else { TEXT3() });
+                if resp.on_hover_text(t("切换替换")).clicked() {
+                    self.search_replace = !self.search_replace;
+                }
+                let w = ui.available_width() - 6.0;
+                let r = ui.add_sized(
+                    vec2(w, 26.0),
+                    egui::TextEdit::singleline(&mut self.search_q)
+                        .hint_text(t("在工作区中搜索"))
+                        .margin(vec2(6.0, 4.0))
+                        .text_color(if self.search_err.is_some() { ERR() } else { TEXT() }),
+                );
+                if self.focus_search {
+                    r.request_focus();
+                    self.focus_search = false;
+                }
+                // 停止输入 0.25 秒自动搜，回车立即搜
+                if r.changed() {
+                    self.search_due = Some(now + 0.25);
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    self.run_search();
+                }
+                r.id
+            })
+            .inner;
         if self.search_replace {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -2996,8 +3046,7 @@ impl CodeView {
         let mut only_in: Option<String> = None;
         let rows = std::mem::take(&mut self.result_rows);
         // 只画看得见的行，结果再多也不卡
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 22.0, rows.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+        search_result_list(ui, rows.len(), query_id, |ui, range| {
             for row in &rows[range] {
                 let h = match *row {
                     RRow::File(i, n) => {
@@ -3548,6 +3597,7 @@ impl CodeView {
         } else {
             egui::Grid::new("code-keys").num_columns(2).spacing([18.0, 6.0]).show(ui, |ui| {
                 for (k, v) in [
+                    (self.key_labels.get(&Act::SearchFilesAndText).map_or("F1", String::as_str), t("搜索文件和文本")),
                     ("Ctrl+P", t("按文件名快速打开")),
                     ("Ctrl+T", t("搜索整个工作区的函数 / 宏")),
                     ("Ctrl+Shift+O", t("跳到当前文件里的符号")),
@@ -3683,7 +3733,11 @@ impl CodeView {
             find_cur: None,
             sem: sem.as_deref().filter(|_| d.lang == Lang::C || d.lang == Lang::Asm),
             live_words: &live_words,
-            words: if d.lang == Lang::Json { &d.json_keys } else { self.index.as_ref().map_or(&[], |idx| idx.completion_words(d.lang)) },
+            words: if d.lang == Lang::Json {
+                &d.json_keys
+            } else {
+                self.index.as_ref().map_or(&[], |idx| idx.completion_words(d.lang))
+            },
             git: &d.git_lines,
             big: d.buf.text.len() > 1_500_000,
             ghost: None,
@@ -4144,7 +4198,11 @@ impl CodeView {
             find_cur,
             sem: sem.as_deref().filter(|_| d.lang == Lang::C || d.lang == Lang::Asm),
             live_words: &live_words,
-            words: if d.lang == Lang::Json { &d.json_keys } else { self.index.as_ref().map_or(&[], |idx| idx.completion_words(d.lang)) },
+            words: if d.lang == Lang::Json {
+                &d.json_keys
+            } else {
+                self.index.as_ref().map_or(&[], |idx| idx.completion_words(d.lang))
+            },
             git: &d.git_lines,
             big: d.buf.text.len() > 1_500_000,
             ghost: ghost.as_deref().map(|g| (d.cursor.0, g)),
@@ -4988,6 +5046,34 @@ pub(crate) fn tree_row(ui: &mut Ui, depth: usize, name: &str, note: Option<&str>
     resp
 }
 
+fn search_result_list(ui: &mut Ui, count: usize, query_id: egui::Id, render: impl FnOnce(&mut Ui, std::ops::Range<usize>)) {
+    const ROW: f32 = 22.0;
+    ui.scope(|ui| {
+        // show_rows measures its stride before calling render.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let height = (ui.available_rect_before_wrap().bottom().min(ui.clip_rect().bottom()) - ui.cursor().top()).max(0.0);
+        let footer = ui.spacing().interact_size.y.max(24.0);
+        let show_footer = count as f32 * ROW > height && height >= ROW + footer;
+        let max_height = if show_footer { height - footer } else { height };
+        let mut list = egui::ScrollArea::vertical()
+            .id_salt("workspace-search-results")
+            .auto_shrink([false, false])
+            .min_scrolled_height(0.0)
+            .max_height(max_height)
+            .show_rows(ui, ROW, count, render);
+        let bottom = list.content_size.y - list.inner_rect.height();
+        if show_footer && bottom - list.state.offset.y > 0.5 / ui.ctx().pixels_per_point() {
+            let more = egui::Button::new(RichText::new(t("↓ 更多结果")).color(ACCENT())).truncate();
+            if ui.add_sized(vec2(ui.available_width(), footer), more).clicked() {
+                list.state.offset.y = (list.state.offset.y + (list.inner_rect.height() - ROW).max(ROW)).min(bottom);
+                list.state.store(ui.ctx(), list.id);
+                ui.memory_mut(|m| m.request_focus(query_id));
+                ui.ctx().request_repaint();
+            }
+        }
+    });
+}
+
 pub(crate) fn chevron(p: &egui::Painter, c: egui::Pos2, open: bool, col: Color32) {
     let pts = if open {
         vec![c + vec2(-3.5, -1.5), c + vec2(0.0, 2.0), c + vec2(3.5, -1.5)]
@@ -5364,5 +5450,108 @@ mod close_tests {
         code.shortcuts(&ctx, &[Act::CloseTab, Act::NextTab]);
         assert!(code.tabs.is_empty());
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod search_scroll_tests {
+    use super::*;
+
+    fn frame(view: &mut CodeView, ctx: &egui::Context, events: Vec<egui::Event>) -> (Option<egui::Pos2>, Vec<String>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(290.0, 360.0))),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| view.search_panel(ui));
+        });
+        let mut more = None;
+        let mut hits = Vec::new();
+        for shape in output.shapes {
+            if let Shape::Text(text) = shape.shape {
+                let label = &text.galley.job.text;
+                if label == t("↓ 更多结果") {
+                    more = Some(text.pos + text.galley.size() * 0.5);
+                }
+                if label.starts_with("hit ") {
+                    hits.push(label.clone());
+                }
+            }
+        }
+        (more, hits)
+    }
+
+    #[test]
+    fn workspace_search_footer_respects_exact_fit_clipping_and_short_windows() {
+        for (count, clipped_height, expected) in [(0, 132.0, false), (6, 132.0, false), (7, 132.0, true), (6, 88.0, true), (6, 18.0, false)] {
+            let ctx = egui::Context::default();
+            let mut first_row_visible = false;
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    let bounds = Rect::from_min_size(ui.cursor().min, vec2(190.0, clipped_height));
+                    ui.set_clip_rect(bounds);
+                    search_result_list(ui, count, egui::Id::new("query"), |ui, range| {
+                        for row in range {
+                            let (rect, _) = ui.allocate_exact_size(vec2(140.0, 22.0), Sense::hover());
+                            if row == 0 {
+                                first_row_visible = rect.intersect(ui.clip_rect()).height() >= 17.0;
+                            }
+                        }
+                    });
+                });
+            });
+            let more = output.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(text) if text.galley.job.text == t("↓ 更多结果")));
+            assert_eq!(more, expected, "{count} rows at height {clipped_height}");
+            assert_eq!(first_row_visible, count > 0);
+        }
+    }
+
+    #[test]
+    fn workspace_search_more_results_pages_to_bottom_and_keeps_query_focus() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let mut view = CodeView::new(CodeSettings::default());
+        view.focus_search = true;
+        assert!(frame(&mut view, &ctx, vec![]).0.is_none());
+        let query = ctx.memory(|m| m.focused()).unwrap();
+        view.results_for = "hit".into();
+        view.search_q = "hit".into();
+        view.results = (0..32)
+            .map(|line| Hit {
+                path: "main.c".into(),
+                line,
+                text: format!("hit {line}"),
+                m: (0, 3),
+            })
+            .collect();
+        view.rebuild_rows();
+        let (mut more, initial) = frame(&mut view, &ctx, vec![]);
+        assert!(more.is_some());
+        let mut hits = initial.clone();
+        for _ in 0..16 {
+            let Some(pos) = more else { break };
+            for pressed in [true, false] {
+                let click = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                frame(&mut view, &ctx, vec![egui::Event::PointerMoved(pos), click]);
+            }
+            (more, hits) = frame(&mut view, &ctx, vec![]);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(query));
+        }
+        assert_ne!(hits, initial);
+        assert!(hits.iter().any(|line| line == "hit 31"));
+        assert!(more.is_none());
+        view.results.truncate(1);
+        view.rebuild_rows();
+        let (more, hits) = frame(&mut view, &ctx, vec![]);
+        assert!(more.is_none());
+        // ScrollArea clamps its persisted offset as the result set shrinks.
+        let (_, settled) = frame(&mut view, &ctx, vec![]);
+        assert!(hits.contains(&"hit 0".to_owned()) || settled.contains(&"hit 0".to_owned()));
     }
 }

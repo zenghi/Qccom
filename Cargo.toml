@@ -1,6 +1,6 @@
 [package]
 name = "qccom"
-version = "1.9.32"
+version = "2.1.0"
 edition = "2021"
 description = "Lightweight serial / TCP / UDP / MQTT / BLE / HTTP debug tool with a VT100 terminal, C code viewer and Git browser"
 authors = ["zenghi <https://github.com/zenghi>"]
@@ -62,12 +62,10 @@ ureq = { version = "2", default-features = false, features = ["native-tls"] }
 native-tls = "0.2"
 raw-window-handle = "0.6"
 winreg = "0.10"
-qccom-tunnel = { path = "remote-com", features = ["endpoint"] }
-windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_Security", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
+windows = { version = "0.62.2", features = ["Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [target.'cfg(not(windows))'.dependencies]
-# 虚拟串口（openpty）：已经被其他依赖带进来了
-libc = "0.2"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
@@ -90,8 +88,3 @@ winresource = "0.1.34"
 # eframe uses winit 0.30, which has not released the Windows 11 mixed-DPI drag fix.
 # See vendor/winit/QCCOM-PATCH.md; remove this override when a fixed release is available.
 winit = { path = "vendor/winit" }
-
-[workspace]
-members = ["remote-com"]
-default-members = ["."]
-resolver = "2"

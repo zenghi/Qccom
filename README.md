@@ -28,10 +28,6 @@ QCCOM is a single portable executable written in Rust with [egui](https://github
 
 Open **Debug → More → Acquisition** on the device connection to plot VOFA+ FireWater or JustFloat samples, tune parameters, capture threshold events and compare recordings. SLCAN frames and DBC signals share the timeline. The file menu supports CSV export, MDF4 numeric groups, snapshots and continuous disk recording. **More → AI connection** shares the selected session with a local stdio MCP client. Each double-click on the executable starts an independent QCCOM process. [Workbench guide](README.zh-CN.md)
 
-## Port mappings on Windows
-
-Click the mapping button beside a physical COM port to create a share address. Paste the address into QCCOM on the other PC to connect without importing credentials. Flash the remote UART device through the virtual COM port shown in the device list, or use a local loopback port for MQTT and passive FTP. QCCOM attempts a direct connection first and uses the Rust relay when needed. Address sharing requires a rendezvous server with a publicly trusted TLS certificate. [Deployment and flashing guide (Chinese)](deploy/remote-com/README.md)
-
 ## Highlights
 
 - **Serial ports that just work.** Ports are rescanned every second and shown with their chip name and VID:PID (`COM5 · CH340 (1a86:7523)`). A newly plugged device is selected for you, and an unplugged one is reconnected automatically when it comes back.
@@ -44,9 +40,9 @@ Click the mapping button beside a physical COM port to create a share address. P
 - **HTTP API testing.** A Postman-style **API** tab for the REST endpoints on your board: methods, params, headers, JSON / form / text bodies, Bearer / Basic auth, `{{variables}}`, saved requests and history, colored JSON responses, and cURL import / export (paste a "Copy as cURL" straight into the URL bar).
 - **Quick commands.** Groups of one-click commands (text or HEX) with per-command line endings, `Alt+1…9` hotkeys and "send the whole group" sequencing. Import LLCOM lists or SSCOM command INI files into a selected group. For XCOM CSV exports, select the command and description columns, review the outgoing data, then confirm.
 - **Debugging tools.** Live plots of numbers in the log, filter / highlight rules, binary protocol framing with checksum checks, auto-replies, [Rhai](https://rhai.rs) test scripts, a Modbus RTU / TCP master, XMODEM / YMODEM file sending and receiving, CRC on send, an AT command assistant, multi-line sending, log replay with the original timing, statistics, markers and bookmarks.
-- **Serial extras.** DTR / RTS / Break and live CTS / DSR / RI / CD, one-click reset (including the ESP32 bootloader sequence), sharing a port over TCP or with other apps through a virtual port (a flasher and QCCOM on the same device at once), a second sniffing port, port aliases, profiles and multiple windows.
+- **Serial extras.** DTR / RTS / Break and live CTS / DSR / RI / CD, one-click reset (including the ESP32 bootloader sequence), sharing a port over LAN TCP, a second sniffing port, port aliases, profiles and multiple windows.
 - **Two pages side by side.** Put the serial log next to the code, the simulated port next to the circuit, Compare next to the file: middle-click or drag any page or tool to the right or bottom. It opens by itself the first time it helps (after flashing, on power-up, for a HardFault in the log), suggests pairing pages you keep switching between, saves layouts per project and pops out to a second screen.
-- **Code viewer.** Open your firmware folder next to the log: file tree, tabs, syntax highlighting for 12 language families, quick open, workspace-wide search, and for C / C++ go to definition, find references and macro expansion with the computed value.
+- **Code viewer.** Open your firmware folder next to the log: file tree, tabs, syntax highlighting for 12 language families, quick open, `F1` search across file names, paths and project text, and for C / C++ go to definition, find references and macro expansion with the computed value.
 - **A real code editor.** Multiple cursors, column selection, folding, bracket matching, sticky scroll, line commands, and Source Insight-style context window, call hierarchy, bookmarks and semantic colors. Uses clangd automatically when it is installed and the project has a `compile_commands.json`.
 - **Code generation.** F8 multi-color highlights, greyed-out `#if 0` / undefined `#ifdef` code, `#ifdef` and `#if 0` wrapping, printf of a variable with the right format, Doxygen and file headers, 16 customizable macro actions, key recording, navigation history and VS Code / Source Insight / Keil key schemes. Code, Git, terminal and file servers share one project folder.
 - **Built-in terminal, find / replace, split view.** A terminal panel (PowerShell, cmd, Git Bash, bash…) with MCU toolchain detection and build / flash tasks for ESP-IDF, STM32, WCH / MounRiver Studio, PlatformIO, Zephyr, Pico SDK, Arduino CLI, Make and CMake. MCU actions follow the serial device selected in Debug, and saved custom commands get their own buttons. Includes a Problems list of compiler errors, command blocks you can copy or jump between, find, colored and split tabs, clickable `file:line`, regex find and replace in a file or across the project with preview, split editor, Git change bars and inline blame, auto-reload, crash recovery and portable mode.
@@ -56,9 +52,8 @@ Click the mapping button beside a physical COM port to create a share address. P
 - **Viewers.** Images (GIF playback, frame stepping, C arrays, side-by-side / overlay / difference compare), raw RGB565 frame buffers, Markdown preview with synced split view, JSON / YAML / TOML trees, CSV tables with plots.
 - **Register preview.** The chip's SVD is found from the Keil / IAR / CubeMX / ESP-IDF / PlatformIO project; hover registers and values to see their bit fields, plus a register panel and dump compare.
 - **Git.** Branches, tags and remotes, a commit graph across all branches, commit details and line-numbered diffs; commit, push, stage by file or hunk, pre-commit checks, undo last commit, stash, tags with a suggested version, submodules, firmware size per commit, and the branch in the status bar.
-- **SSH and Telnet.** Log in to boards and gateways with several sessions open at once, using the system OpenSSH (keys, agent and `~/.ssh/config` work); drop files on the terminal to upload them. Open **Remote files** to upload or download directory trees over SFTP. Preview a transfer into an existing directory to copy only missing files.
+- **SSH and Telnet.** Log in to boards and gateways with several sessions open at once, using the system OpenSSH (keys, agent and `~/.ssh/config` work). Use the session picker in a narrow pane. Open **Remote files** to upload or download directory trees over SFTP. Preview a transfer into an existing directory to copy only missing files.
 - **Circuit simulation and wiring log.** Build circuits on a breadboard and power them up: a real solver, smoke when wired wrong, a multimeter, oscilloscope and logic analyzer, MCU pins that work without code (and generate Arduino / STM32 HAL / ESP-IDF / 8051 code), AT modules that reach the real network, and 72 guided examples. Keep a wiring table with photos and numbered marks in the project's `.qccom/wiring/`.
-- **Virtual port.** Flashers and other serial monitors can use the device together with QCCOM without locking the COM port (Windows uses an externally installed com0com pair).
 - **Toolbox** (`Ctrl+Shift+B`). All the communication tools (TCP, UDP, MQTT, BLE, WebSocket, SSH / Telnet, HTTP API, Modbus slave) plus TFTP / HTTP file servers, a local MQTT broker, a Syslog receiver, LAN device discovery, ping and port check, a subnet calculator, a data converter, checksums with custom CRC, timestamps, a regex tester, font / image to C arrays, a color converter, an ASCII table, a UART baud-rate calculator, CAN over SLCAN adapters and USB HID. Searchable, with favorites and recently used tools, and every tool is in the command palette; the checksum tool also hashes files (MD5 / SHA1 / SHA256).
 - **Cortex-M crash lookup.** Open **Crash address lookup** in the toolbox, select the ELF that ran on the device and paste the PC/LR dump or load recent serial output. Source lines require debug information and a compatible `addr2line` on your PATH.
 - **Embedded tools.** Firmware convert / merge (HEX, BIN, S-record, ELF), update-package headers with CRC, size diff between two builds (GCC, Keil and LLVM map files), worst-case stack usage, the vector table with unimplemented IRQs, an SVD register browser (also on hover in the editor), Keil / IAR project import to `compile_commands.json`, CubeMX pin tables, resistor / divider / NTC / PWM / I2C pull-up calculators, a C struct parser, CBOR / MessagePack / Protobuf decoding, a VCD waveform viewer and QR codes.
@@ -122,11 +117,11 @@ Each release ships a `SHA256SUMS.txt` so you can verify the download. The Window
 
 ## Quick start
 
-1. Pick a port in the left sidebar.
-2. Click **Connect** or press **F5**. If you do not know the baud rate, click **⚡ Auto** while the device is printing.
-3. Read the log. Type a command at the bottom and press **Enter** to send it.
+1. In **Debug**, pick a port below the receive log. Set the baud rate at the lower left. Narrow windows put these settings under **Port settings**.
+2. Click **Open port** or press **F5**. Enter a command in the bottom send field and press **Enter**. **HEX send** and **HEX display** control outgoing and incoming data separately.
+3. Click **Multi-string send** for saved commands, or **Full Workbench** for advanced debugging. QCCOM remembers the layout you choose.
 
-To talk to a shell interactively (like PuTTY or minicom), switch to **Terminal** in the top bar or press **Ctrl+\`**. For TCP, UDP, MQTT or BLE, pick the tab above the device list; **API** opens the HTTP request editor.
+For an interactive shell, choose **More → Terminal**. Open **MQTT**, **BLE**, **TCP**, or **SSH** from the activity bar. UDP, WebSocket, and HTTP API are in the toolbox. In a split MQTT, BLE, or TCP pane, use **Configure** to change connection settings.
 
 The full manual is in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
@@ -163,7 +158,6 @@ Cross-compiling the Windows build from Linux, release profiles, CI and other det
 | `src/api.rs`, `src/app/apiview.rs` | HTTP requests, variables, cURL import / export, JSON formatting; API tab |
 | `src/toolbox/`, `src/app/toolbox.rs`, `src/app/toolbox2.rs` | TFTP / HTTP servers, discovery, converter, baud calculator, SLCAN, HID, CRC, subnet, Syslog, ping, MQTT broker, Modbus slave, bitmap encoding; Toolbox page |
 | `src/circuit/`, `src/circuitview.rs`, `src/circuitview/` | Circuit model, netlist, solver, simulation, AT-module firmware, examples, code generation; circuit page and wiring log |
-| `src/vcom.rs` | Virtual port (pseudo-terminal on Linux / macOS, com0com pair discovery on Windows) |
 | `src/app/sess.rs`, `src/ws.rs` | Simultaneous connections (one session per transport); WebSocket client |
 | `src/logbuf.rs` | Line splitting, decoding, ANSI parsing, log-level detection |
 | `src/term.rs` | VT100 / xterm terminal emulator |

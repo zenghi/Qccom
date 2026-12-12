@@ -379,7 +379,7 @@ impl App {
             }
         }
         if commands {
-            self.s.cmd_panel = true;
+            self.s.show_commands(true);
             self.s.dock_tab = 0;
             self.debug_drawer = Some(DebugDrawer::Commands);
         }

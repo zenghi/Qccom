@@ -194,9 +194,6 @@ pub(super) struct SerialUi {
     pub alias_edit: Option<(String, String)>,
     profile_new: Option<ProfileDraft>,
     pub bridge_err: Option<String>,
-    /// Windows：没有可用的 com0com 串口对，显示安装和检测入口
-    vc_need_pair: bool,
-    pub vc_err: Option<String>,
 }
 
 impl App {
@@ -409,7 +406,7 @@ impl App {
         }
         match Bridge::start(self.s.bridge_port, self.ctx.clone()) {
             Ok(b) => {
-                self.buf.sys(tf("串口已共享到网络：{}:{}", &[&local_ip(), &b.port]));
+                self.buf.sys(tf("串口已共享到网络：{}:{}", &[&local_ip(&self.ctx), &b.port]));
                 self.serial_ui.bridge_err = None;
                 self.bridge = Some(b);
             }
@@ -465,10 +462,6 @@ impl App {
         self.show_mcu_serial(slot);
         if self.serial_port_for(slot).is_empty() {
             self.toast(t("请先在「设备」中选择串口"), WARN());
-            return;
-        }
-        let port = self.serial_port_for(slot).to_owned();
-        if self.is_mapping_monitor(&port) {
             return;
         }
         self.with_session(slot, |app| {
@@ -555,132 +548,7 @@ impl App {
         }
     }
 
-    // ------------------------------------------------------------ 串口共享给其他软件（虚拟串口）
-
-    pub(super) fn toggle_vcom(&mut self) {
-        if self.vcom.take().is_some() {
-            self.buf.sys(t("虚拟串口已关闭"));
-            return;
-        }
-        if self.conn.is_none() {
-            return;
-        }
-        self.serial_ui.vc_err = None;
-        #[cfg(unix)]
-        let r = crate::vcom::Vcom::start_pty(1, self.session_slot, self.ctx.clone());
-        #[cfg(not(unix))]
-        let r = {
-            let pairs = crate::vcom::pairs();
-            if pairs.is_empty() {
-                self.serial_ui.vc_need_pair = true;
-                #[cfg(windows)]
-                {
-                    self.serial_ui.vc_err = crate::vcom::check_com0com_signature().err();
-                }
-                return;
-            }
-            let busy = |port: &str| {
-                #[cfg(windows)]
-                let mapped = self.mappings.serial_view_port(port).is_some();
-                #[cfg(not(windows))]
-                let mapped = false;
-                mapped || self.serial_port_busy(port) || self.local_vcom_owner(port).is_some()
-            };
-            let available = |pair: &crate::vcom::Pair| !busy(&pair.mine) && !busy(&pair.other);
-            // 优先用上次的串口对，也可以用其他空闲的串口对。
-            let Some(pair) = pairs
-                .iter()
-                .find(|pair| pair.mine == self.s.vcom_port && available(pair))
-                .or_else(|| pairs.iter().find(|pair| available(pair)))
-            else {
-                self.serial_ui.vc_need_pair = false;
-                self.serial_ui.vc_err = Some(tf("虚拟串口打不开：{}", &[&t("该串口正在使用")]));
-                return;
-            };
-            self.s.vcom_port = pair.mine.clone();
-            crate::vcom::Vcom::start_port(&pair.mine, &pair.other, self.s.cfg.baud, self.ctx.clone())
-        };
-        match r {
-            Ok(v) => {
-                self.serial_ui.vc_need_pair = false;
-                for n in &v.names {
-                    self.buf.sys(tf("虚拟串口已打开，其他软件请打开：{}（和 QCCOM 同时收发，不占用真实 COM 口）", &[n]));
-                }
-                self.vcom = Some(v);
-            }
-            Err(e) => self.serial_ui.vc_err = Some(tf("虚拟串口打不开：{}", &[&e])),
-        }
-    }
-
-    pub(super) fn poll_vcom(&mut self) {
-        let Some(v) = &mut self.vcom else { return };
-        let mut evts = vec![];
-        while let Ok(e) = v.rx.try_recv() {
-            evts.push(e);
-        }
-        for e in evts {
-            match e {
-                crate::vcom::VcomEvt::Data(d) => {
-                    if self.conn.is_some() {
-                        self.send_bytes(d);
-                    }
-                }
-                crate::vcom::VcomEvt::Error(e) => {
-                    self.buf.sys(tf("✗ 共享出错：{}", &[&e]));
-                    self.vcom = None;
-                }
-            }
-        }
-    }
-
-    fn vcom_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let mut on = self.vcom.is_some();
-            let tip = t("再给其他软件（烧录工具、别的串口助手）一个虚拟串口：大家同时收发同一个设备，不占用 COM 口，不用来回断开");
-            if ui.add_enabled_ui(self.conn.is_some() || on, |ui| toggle_chip(ui, &mut on, t("共享给本机软件"), tip)).inner {
-                self.toggle_vcom();
-            }
-        });
-        let names: Vec<String> = self.vcom.as_ref().map(|v| v.names.clone()).unwrap_or_default();
-        for n in names {
-            // Linux「/dev/pts/5  →  …/vcom/ttyQCCOM0」：固定名字的链接更好记，显示短一点，复制完整路径
-            let path = n.split("  →  ").last().unwrap_or(&n).to_string();
-            let short = match n.split_once("  →  ") {
-                Some((dev, link)) => format!("{} · {dev}", link.rsplit(['/', '\\']).next().unwrap_or(link)),
-                None => n.clone(),
-            };
-            ui.horizontal(|ui| {
-                if icon_button(ui, Icon::Copy, &tf("复制：{}", &[&path]), false).clicked() {
-                    ui.ctx().copy_text(path.clone());
-                }
-                ui.label(RichText::new(t("其他软件打开")).size(11.5).color(TEXT3()));
-                ui.add(egui::Label::new(RichText::new(&short).font(FontId::new(12.0, FontFamily::Monospace)).strong().color(OK())).truncate())
-                    .on_hover_text(tf("在烧录工具或别的串口助手里打开 {}，和 QCCOM 同时用，不用断开", &[&path]));
-            });
-        }
-        #[cfg(windows)]
-        if self.vcom.is_none() && self.conn.is_some() && self.serial_ui.vc_need_pair {
-            egui::Frame::new()
-                .fill(BG2())
-                .stroke(st(1.0, LINE()))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(t("未检测到虚拟串口对")).strong().color(TEXT()));
-                    if crate::vcom::com0com_setup_ui(ui) {
-                        self.toggle_vcom();
-                    }
-                });
-        }
-        if let Some(error) = &self.serial_ui.vc_err {
-            ui.colored_label(ERR(), error);
-        }
-    }
-
     pub(super) fn bridge_ui(&mut self, ui: &mut egui::Ui) {
-        self.vcom_ui(ui);
-        ui.add_space(6.0);
         ui.horizontal(|ui| {
             let mut on = self.bridge.is_some();
             if ui

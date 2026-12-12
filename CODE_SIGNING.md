@@ -7,7 +7,7 @@ The Windows release workflow uses [SignPath.io](https://about.signpath.io/) with
 ## What is signed
 
 - Only `qccom-windows-x64.exe`, built by the public GitHub Actions workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) on GitHub-hosted runners from a `v*` tag of this repository.
-- Every executable that is signed is compiled from the source code in this repository. The Windows executable includes Rust port mapping. Users install the optional com0com driver from its own distribution in their browser. QCCOM detects existing port pairs. The signing workflow receives the original Windows build without executable packing.
+- Every executable that is signed is compiled from the source code in this repository. The signing workflow receives the original Windows build without executable packing.
 - Linux binaries are not signed.
 - Builds made on a developer's machine are never submitted for signing.
 
@@ -33,7 +33,7 @@ Get-FileHash .\qccom-windows-x64.exe -Algorithm SHA256
 
 ## Privacy
 
-This program sends anonymous usage statistics (a random device ID, version, OS, language, usage time and page-open counts) to www.zenghi.com. Users are told on first run and can turn it off at any time in *Settings → General*. It also checks www.zenghi.com for updates and contacts the community server only when the user opens the community page. When a user enables remote COM, serial data and control signals are sent to the paired computer over an encrypted connection. Full details: [Privacy policy](https://www.zenghi.com/privacy/) ([English](https://www.zenghi.com/en/privacy/)).
+This program sends anonymous usage statistics (a random device ID, version, OS, language, usage time and page-open counts) to www.zenghi.com. Users are told on first run and can turn it off at any time in *Settings → General*. It also checks www.zenghi.com for updates and contacts the community server only when the user opens the community page. Full details: [Privacy policy](https://www.zenghi.com/privacy/) ([English](https://www.zenghi.com/en/privacy/)).
 
 ## Reporting
 
@@ -48,7 +48,7 @@ If you find a signed file that you believe violates this policy, please open an 
 ## 签名范围
 
 - 只签 `qccom-windows-x64.exe`：由本仓库公开的 GitHub Actions 工作流 [`.github/workflows/build.yml`](.github/workflows/build.yml) 在 GitHub 托管的构建机上、从本仓库的 `v*` 标签构建。
-- 被签名的程序全部由本仓库源码编译。Windows 可执行文件内置 Rust 端口映射。用户通过浏览器从发布方下载并在软件外安装可选的 com0com 驱动。QCCOM 识别已创建的虚拟串口对。签名工作流使用未加壳的 Windows 构建。
+- 被签名的程序全部由本仓库源码编译。签名工作流使用未加壳的 Windows 构建。
 - Linux 版本不签名。
 - 开发者本机编译的文件不会提交签名。
 
@@ -74,7 +74,7 @@ Get-FileHash .\qccom-windows-x64.exe -Algorithm SHA256
 
 ## 隐私
 
-本程序会向 www.zenghi.com 发送匿名使用统计（随机设备 ID、版本、系统、语言、使用时长、页面打开次数），首次运行时会提示，可随时在「设置 → 常规」关闭。程序还会访问 www.zenghi.com 检查更新，只在用户打开社区页面时连接社区服务器。用户开启远程 COM 时，串口数据和控制信号会通过加密连接发送给配对电脑。详见[隐私政策](https://www.zenghi.com/privacy/)。
+本程序会向 www.zenghi.com 发送匿名使用统计（随机设备 ID、版本、系统、语言、使用时长、页面打开次数），首次运行时会提示，可随时在「设置 → 常规」关闭。程序还会访问 www.zenghi.com 检查更新，只在用户打开社区页面时连接社区服务器。详见[隐私政策](https://www.zenghi.com/privacy/)。
 
 ## 举报
 

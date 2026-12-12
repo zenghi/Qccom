@@ -94,7 +94,7 @@ struct FinalAck {
 
 pub(super) struct Xf {
     pub open: bool,
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     kind: XKind,
     chunk: usize,
     delay_ms: u32,
@@ -688,82 +688,85 @@ impl App {
 
     fn xfer_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
+        tool_window(ctx, t("发送文件"), "xfer", &mut open, 420.0, |ui| self.file_send_controls(ui));
+        self.xf.open = open;
+    }
+
+    pub(super) fn file_send_controls(&mut self, ui: &mut egui::Ui) {
         let mut start = false;
         let mut cancel = false;
-        tool_window(ctx, t("发送文件"), "xfer", &mut open, 420.0, |ui| {
-            let busy = self.xf.run.is_some();
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal(|ui| {
-                    let name = self.xf.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-                    ui.add(egui::Label::new(RichText::new(name.unwrap_or_else(|| t("未选择文件").into())).color(TEXT())).truncate());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(t("选择文件…")).clicked() {
-                            if let Some(p) = crate::diagnostics::file_dialog().pick_file() {
-                                self.xf.path = Some(p);
-                            }
+        let busy = self.xf.run.is_some();
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                let name = self.xf.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+                ui.add(egui::Label::new(RichText::new(name.unwrap_or_else(|| t("未选择文件").into())).color(TEXT())).truncate());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(t("选择文件…")).clicked() {
+                        if let Some(p) = crate::diagnostics::file_dialog().pick_file() {
+                            self.xf.path = Some(p);
                         }
-                    });
-                });
-                if let Some(sz) = self.xf.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()) {
-                    ui.label(RichText::new(human_bytes(sz)).small().color(TEXT3()));
-                }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(t("协议")).color(TEXT2()));
-                    for (k, n) in [
-                        (XKind::P(Proto::Ymodem), "YMODEM"),
-                        (XKind::P(Proto::Xmodem1k), "XMODEM-1K"),
-                        (XKind::P(Proto::Xmodem), "XMODEM"),
-                        (XKind::Raw, t("原始数据")),
-                    ] {
-                        ui.selectable_value(&mut self.xf.kind, k, n);
                     }
                 });
-                if self.xf.kind == XKind::Raw {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(t("每包")).color(TEXT2()));
-                        ui.add(egui::DragValue::new(&mut self.xf.chunk).range(1..=65536).suffix(" B"));
-                        ui.label(RichText::new(t("间隔")).color(TEXT2()));
-                        ui.add(egui::DragValue::new(&mut self.xf.delay_ms).range(0..=10_000).suffix(" ms"));
-                    });
-                } else {
-                    ui.label(
-                        RichText::new(t("先在设备上开始接收（如 U-Boot 的 loady / loadx），再点发送；也可以先点发送，60 秒内设备开始都行。"))
-                            .small()
-                            .color(TEXT3()),
-                    );
+            });
+            if let Some(sz) = self.xf.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()) {
+                ui.label(RichText::new(human_bytes(sz)).small().color(TEXT3()));
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("协议")).color(TEXT2()));
+                for (k, n) in [
+                    (XKind::P(Proto::Ymodem), "YMODEM"),
+                    (XKind::P(Proto::Xmodem1k), "XMODEM-1K"),
+                    (XKind::P(Proto::Xmodem), "XMODEM"),
+                    (XKind::Raw, t("原始数据")),
+                ] {
+                    ui.selectable_value(&mut self.xf.kind, k, n);
                 }
             });
-            ui.add_space(4.0);
-            match &self.xf.run {
-                Some(r) => {
-                    let (done, total, waiting) = match r {
-                        XRun::Proto(s) => (s.sent(), s.total(), s.waiting()),
-                        XRun::Raw { data, pos, .. } => (*pos, data.len(), false),
-                    };
-                    let frac = done as f32 / total.max(1) as f32;
-                    ui.add(egui::ProgressBar::new(frac).text(if waiting {
-                        t("等待接收方…").to_string()
-                    } else {
-                        format!("{} / {}", human_bytes(done as u64), human_bytes(total as u64))
-                    }));
-                    if ui.button(RichText::new(t("取消")).color(ERR())).clicked() {
-                        cancel = true;
-                    }
-                }
-                None => {
-                    let can = self.xf.path.is_some() && self.conn.is_some() && self.xf.receiver.is_none();
-                    if ui
-                        .add_enabled(can, egui::Button::new(RichText::new(t("发送")).color(ON_ACCENT())).fill(ACCENT()).min_size(vec2(80.0, 28.0)))
-                        .clicked()
-                    {
-                        start = true;
-                    }
-                    if self.conn.is_none() {
-                        ui.label(RichText::new(t("先连接设备")).small().color(TEXT3()));
-                    }
-                }
+            if self.xf.kind == XKind::Raw {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t("每包")).color(TEXT2()));
+                    ui.add(egui::DragValue::new(&mut self.xf.chunk).range(1..=65536).suffix(" B"));
+                    ui.label(RichText::new(t("间隔")).color(TEXT2()));
+                    ui.add(egui::DragValue::new(&mut self.xf.delay_ms).range(0..=10_000).suffix(" ms"));
+                });
+            } else {
+                ui.label(
+                    RichText::new(t("先在设备上开始接收（如 U-Boot 的 loady / loadx），再点发送；也可以先点发送，60 秒内设备开始都行。"))
+                        .small()
+                        .color(TEXT3()),
+                );
             }
         });
+        ui.add_space(4.0);
+        match &self.xf.run {
+            Some(r) => {
+                let (done, total, waiting) = match r {
+                    XRun::Proto(s) => (s.sent(), s.total(), s.waiting()),
+                    XRun::Raw { data, pos, .. } => (*pos, data.len(), false),
+                };
+                let frac = done as f32 / total.max(1) as f32;
+                ui.add(egui::ProgressBar::new(frac).text(if waiting {
+                    t("等待接收方…").to_string()
+                } else {
+                    format!("{} / {}", human_bytes(done as u64), human_bytes(total as u64))
+                }));
+                if ui.button(RichText::new(t("取消")).color(ERR())).clicked() {
+                    cancel = true;
+                }
+            }
+            None => {
+                let can = self.xf.path.is_some() && self.conn.is_some() && self.xf.receiver.is_none();
+                if ui
+                    .add_enabled(can, egui::Button::new(RichText::new(t("发送")).color(ON_ACCENT())).fill(ACCENT()).min_size(vec2(80.0, 28.0)))
+                    .clicked()
+                {
+                    start = true;
+                }
+                if self.conn.is_none() {
+                    ui.label(RichText::new(t("先连接设备")).small().color(TEXT3()));
+                }
+            }
+        }
         if start {
             self.xfer_start();
         }
@@ -775,7 +778,6 @@ impl App {
             self.xf.run = None;
             self.buf.sys(t("文件发送已取消"));
         }
-        self.xf.open = open;
     }
 
     // ------------------------------------------------------------ 校验计算器

@@ -34,6 +34,7 @@ pub struct Palette {
 
 impl App {
     pub(super) fn open_palette(&mut self) {
+        self.code.close_finder();
         self.palette = Some(Palette { focus: true, ..Default::default() });
     }
 

@@ -78,7 +78,7 @@ pub struct PortEntry {
 
 pub enum Cmd {
     Send(Vec<u8>),
-    /// Send once, then publish the actual write to the shared serial log.
+    /// Log this transmission after the transport confirms the write.
     SendObserved(Vec<u8>),
     SetDtr(bool),
     SetRts(bool),

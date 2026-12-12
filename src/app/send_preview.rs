@@ -110,6 +110,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn background_repeat_and_targeted_commands_keep_their_send_settings() {
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            hex_send: true,
+            send_check: crate::checksum::Check::Sum8,
+            line_ending: LineEnding::Cr,
+            repeat_ms: 10,
+            multiline: true,
+            line_by_line: true,
+            line_gap_ms: 750,
+            ..Default::default()
+        };
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        let (uart_cmd, uart) = std::sync::mpsc::channel();
+        app.conn = Some(Connection { cmd: uart_cmd });
+        app.connected = Some("serial fixture".into());
+        app.send_text = "01 02".into();
+        app.repeat = true;
+        app.last_repeat = Instant::now() - Duration::from_secs(1);
+
+        app.use_slot(1);
+        assert!(!app.s.hex_send && !app.s.multiline && !app.s.line_by_line && !app.repeat);
+        assert_eq!(app.s.send_check, crate::checksum::Check::None);
+        let (tcp_cmd, tcp) = std::sync::mpsc::channel();
+        app.conn = Some(Connection { cmd: tcp_cmd });
+        app.connected = Some("tcp fixture".into());
+        app.s.line_ending = LineEnding::Lf;
+        app.s.repeat_ms = 60000;
+        app.s.line_gap_ms = 2000;
+        app.send_text = "tcp".into();
+        app.tick_background();
+        assert!(matches!(uart.try_recv(), Ok(Cmd::Send(bytes)) if bytes == [1, 2, 3]));
+        assert!(tcp.try_recv().is_err());
+        assert!(app.send_preview_text().unwrap().contains("#1  74 63 70 0A"));
+
+        let command = |slot| QuickCmd {
+            payload: "AT".into(),
+            target: Some(slot),
+            ..Default::default()
+        };
+        app.send_quick(&command(0));
+        assert!(matches!(uart.try_recv(), Ok(Cmd::Send(bytes)) if bytes == b"AT\r"));
+        app.use_slot(0);
+        assert!(app.s.hex_send && app.s.multiline && app.s.line_by_line && app.repeat);
+        assert_eq!(app.s.line_gap_ms, 750);
+        assert_eq!(app.s.repeat_ms, 10);
+        app.send_quick(&command(1));
+        assert!(matches!(tcp.try_recv(), Ok(Cmd::SendObserved(bytes)) if bytes == b"AT\n"));
+    }
+
+    #[test]
     fn preview_and_send_share_packet_boundaries_and_encoding() {
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
         let settings = Settings {

@@ -33,8 +33,6 @@ mod ime;
 mod keymap;
 mod logbuf;
 mod lsp;
-#[cfg(windows)]
-mod mappings;
 mod mcp;
 mod modbus;
 mod net;
@@ -56,7 +54,6 @@ mod titlebar;
 mod toolbox;
 mod tools;
 mod update;
-mod vcom;
 mod viewer;
 mod vim;
 mod window;

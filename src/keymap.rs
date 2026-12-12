@@ -335,6 +335,7 @@ pub enum Act {
     Quick(u8),
     // 代码页
     QuickOpen,
+    SearchFilesAndText,
     GotoSymbolWs,
     GotoSymbol,
     GotoLine,
@@ -501,6 +502,7 @@ acts! {
     Act::GotoSymbol, "code.symbol", "跳到文件内符号", Code, ["Ctrl+Shift+O"];
     Act::GotoLine, "code.line", "跳到行", Code, ["Ctrl+G"];
     Act::OpenFile, "code.open_file", "打开文件", Code, ["Ctrl+O"];
+    Act::SearchFilesAndText, "code.search_files_text", "搜索文件和文本", Code, ["F1"];
     Act::SearchAll, "code.search", "全局搜索", Code, ["Ctrl+Shift+F"];
     Act::FindInFile, "code.find", "文件内查找", Code, ["Ctrl+F"];
     Act::ReplaceInFile, "code.replace", "文件内替换", Code, ["Ctrl+H"];
@@ -792,6 +794,10 @@ impl Keymap {
                     return true;
                 }
                 let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
+                // Single keys belong to a focused remote terminal, including F1–F12.
+                if term && scope == Scope::Global && modifiers.is_none() && pending.is_none() {
+                    return true;
+                }
                 if matches!(key, Key::Escape) && pending.is_some() {
                     *pending = None;
                     return false;
@@ -842,6 +848,29 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_focused_remote_terminal_receives_unmodified_function_keys() {
+        let ctx = egui::Context::default();
+        let mut km = Keymap::with_scheme(&Overrides::new(), Scheme::Qccom);
+        let events = [Key::F1, Key::F5].map(|key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
+        let _ = ctx.run(
+            egui::RawInput {
+                events: events.into(),
+                ..Default::default()
+            },
+            |ctx| {
+                assert!(km.poll(ctx, Scope::Global, true).is_empty());
+                assert!(ctx.input(|i| i.key_pressed(Key::F1) && i.key_pressed(Key::F5)));
+            },
+        );
+    }
 
     #[test]
     fn command_shortcut_requires_a_focused_application_and_ignores_repeat() {

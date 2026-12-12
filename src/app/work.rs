@@ -73,6 +73,11 @@ impl Pane {
         }
     }
 
+    /// A concrete session for shortcuts, including serial tabs beyond the primary slot.
+    pub(super) fn debug_session(self, selected_serial: usize) -> Option<usize> {
+        self.serial_slot(selected_serial).or_else(|| self.slot())
+    }
+
     /// 用到串口 / 网络会话的页面：画之前要把对应的会话换进来
     pub(super) fn slot(self) -> Option<usize> {
         match self {
@@ -188,9 +193,19 @@ pub(super) struct Scheme {
     pub lay: Layout,
 }
 
-/// 内置的三个方案（名字按当前语言翻译）
-pub(super) fn builtin_schemes() -> Vec<Scheme> {
+/// 内置布局方案（名字按当前语言翻译）
+pub(super) fn builtin_schemes(terminal_open: bool) -> Vec<Scheme> {
     vec![
+        Scheme {
+            name: format!("{} + MQTT / BLE / TCP / SSH", t("串口")),
+            lay: Layout {
+                main: Some(Pane::Debug),
+                tabs: toolbox::MAIN_TOOLS.iter().copied().map(SavedPane::Tool).collect(),
+                frac: 0.46,
+                term: terminal_open,
+                ..Default::default()
+            },
+        },
         Scheme {
             name: t("调固件").into(),
             lay: Layout {
@@ -336,6 +351,7 @@ pub(super) struct Work {
     pub manual: bool,
     /// 键盘焦点在副页面
     pub focus_side: bool,
+    pub side_maximized: bool,
     pub rect: Option<Rect>,
     pub main_rect: Option<Rect>,
     pub serial_tab_rect: Option<Rect>,
@@ -385,6 +401,7 @@ impl Default for Work {
             auto: None,
             manual: false,
             focus_side: false,
+            side_maximized: false,
             rect: None,
             main_rect: None,
             serial_tab_rect: None,
@@ -630,11 +647,6 @@ impl App {
             }
             self.work.cur = i;
         } else {
-            // 最多 3 个标签：挤掉最早的（不是当前的）
-            if self.work.tabs.len() >= 3 {
-                let drop = (0..self.work.tabs.len()).find(|i| *i != self.work.cur).unwrap_or(0);
-                self.work.tabs.remove(drop);
-            }
             self.work.tabs.push(p);
             self.work.cur = self.work.tabs.len() - 1;
         }
@@ -670,7 +682,16 @@ impl App {
     }
 
     /// 收起副页面。自动弹出的被收起：这种触发在这个工程里以后只提示
+    pub(super) fn toggle_side_size(&mut self) {
+        if !self.work.detached && self.side_pane().is_some() {
+            self.work.side_maximized = !self.work.side_maximized;
+            self.work.focus_side = true;
+            self.work.pending = None;
+        }
+    }
+
     pub(super) fn close_side(&mut self) {
+        self.work.side_maximized = false;
         if self.work.tabs.is_empty() {
             return;
         }
@@ -778,6 +799,7 @@ impl App {
 
     /// 把某个页面放到主区域
     pub(super) fn goto_pane(&mut self, p: Pane) {
+        self.work.side_maximized = false;
         if let Pane::Serial(slot) = p {
             if !self.serial_tabs.contains(&slot) {
                 return;
@@ -810,7 +832,10 @@ impl App {
             }
         }
         match p {
-            Pane::Debug => self.set_page(Page::Debug),
+            Pane::Debug => {
+                self.use_slot(0);
+                self.set_page(Page::Debug);
+            }
             Pane::Serial(_) => unreachable!(),
             Pane::Code | Pane::Files => self.set_page(Page::Code),
             Pane::Git => self.set_page(Page::Git),
@@ -832,6 +857,7 @@ impl App {
     }
 
     pub(super) fn set_dock_pos(&mut self, pos: DockPos) {
+        self.work.side_maximized = false;
         self.work.pos = pos;
         if self.work.tabs.is_empty() {
             self.toggle_side();
@@ -860,7 +886,8 @@ impl App {
             self.open_side(p, self.fit_pos(None), false);
             return true;
         }
-        let blocked = strength == Strength::Weak || !self.s.work.auto || self.work.focus || narrow || self.s.work.no_auto.contains(&self.no_auto_key(trig)) || self.work.detached;
+        let blocked =
+            strength == Strength::Weak || !self.s.work.auto || self.work.focus || self.work.side_maximized || narrow || self.s.work.no_auto.contains(&self.no_auto_key(trig)) || self.work.detached;
         if blocked {
             self.side_hint(p, trig, hint, None);
             return false;
@@ -961,6 +988,7 @@ impl App {
             }
         }
         if self.work.tabs.is_empty() {
+            self.work.side_maximized = false;
             self.work.focus_side = false;
             self.work.serial_devices_side = false;
             self.work.rect = None;
@@ -971,7 +999,7 @@ impl App {
         self.work.window_layout = crate::window::Placement::load(storage).map(|placement| WindowLayout {
             placement,
             devices: self.s.sidebar,
-            commands: self.s.cmd_panel,
+            commands: self.s.commands_open(),
         });
     }
 
@@ -1007,7 +1035,7 @@ impl App {
         let window = ctx.input(|input| crate::window::Placement::observe(input, previous)).map(|placement| WindowLayout {
             placement,
             devices: self.s.sidebar,
-            commands: self.s.cmd_panel,
+            commands: self.s.commands_open(),
         });
         let window_changed = window.is_some() && window != self.work.window_layout;
         if window_changed {
@@ -1151,6 +1179,7 @@ impl App {
     }
 
     fn restore_dock_layout(&mut self, layout: &Layout, default_visible: bool) {
+        self.work.side_maximized = false;
         let visible = layout.visible.unwrap_or(default_visible);
         let mut tabs = Vec::new();
         let mut cur = 0;
@@ -1217,13 +1246,14 @@ impl App {
     }
 
     pub(super) fn all_schemes(&self) -> Vec<Scheme> {
-        let mut v = builtin_schemes();
+        let mut v = builtin_schemes(self.shells.s.open);
         v.extend(self.s.work.schemes.iter().cloned());
         v
     }
 
     pub(super) fn apply_scheme(&mut self, name: &str) {
         if let Some(sc) = self.all_schemes().into_iter().find(|s| s.name == name) {
+            self.nav_manual();
             self.apply_layout(&sc.lay);
             self.toast(tf("布局：{}", &[&sc.name]), ACCENT());
         }
@@ -1587,6 +1617,94 @@ mod tests {
     }
 
     #[test]
+    fn focused_protocol_handles_find_and_connect_without_touching_the_primary_serial_session() {
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&creation, settings, vec![], vec![]);
+        let (serial, serial_commands) = mpsc::channel();
+        app.conn = Some(Connection { cmd: serial });
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            modifiers,
+            repeat: false,
+        };
+        for tool in [Tool::Tcp, Tool::Mqtt, Tool::Ble] {
+            let slot = toolbox::comm_slot(tool).unwrap();
+            let (sender, commands) = mpsc::channel();
+            app.with_session(slot, |app| app.conn = Some(Connection { cmd: sender }));
+            let input = egui::RawInput {
+                events: vec![key(Key::F, Modifiers::CTRL), key(Key::F5, Modifiers::NONE)],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.pane_shortcuts(ctx, Some(Pane::Tool(tool)), vec![]);
+            });
+            assert!(matches!(commands.try_recv(), Ok(Cmd::Close)));
+            assert!(app.with_session(slot, |app| app.conn.is_none() && app.focus_search));
+            assert!(app.conn.is_some() && !app.focus_search);
+            assert_eq!(app.session_slot, 0);
+            assert!(serial_commands.try_recv().is_err());
+        }
+
+        let input = egui::RawInput {
+            events: vec![key(Key::F5, Modifiers::NONE)],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.pane_shortcuts(ctx, Some(Pane::Tool(Tool::Ssh)), vec![]);
+            assert!(ctx.input(|i| i.key_pressed(Key::F5)));
+        });
+        assert!(serial_commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn protocol_workspace_keeps_all_tabs_selection_and_split_when_zooming_or_restoring() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&ctx, settings, Vec::new(), Vec::new());
+        app.shells.s.open = true;
+        let protocol = builtin_schemes(app.shells.s.open).remove(0);
+        app.apply_layout(&protocol.lay);
+        assert!(app.shells.s.open);
+        let panes: Vec<_> = toolbox::MAIN_TOOLS.iter().copied().map(Pane::Tool).collect();
+        assert_eq!(app.work.tabs, panes);
+        app.open_side(Pane::Compare, Some(DockPos::Bottom), true);
+        assert_eq!(app.work.tabs.len(), 5);
+        app.select_side_tab(2);
+        app.work.frac = 0.42;
+        let saved = app.current_layout();
+        app.toggle_side_size();
+        assert!(app.work.side_maximized);
+        assert_eq!(app.side_pane(), Some(Pane::Tool(Tool::Tcp)));
+        assert_eq!(app.current_layout(), saved);
+        app.toggle_side_size();
+        assert!(!app.work.side_maximized);
+        assert_eq!(app.current_layout(), saved);
+        app.close_side();
+        app.toggle_side();
+        assert_eq!(app.current_layout(), saved);
+        let encoded = serde_json::to_string(&saved).unwrap();
+        let restored: Layout = serde_json::from_str(&encoded).unwrap();
+        app.apply_layout(&restored);
+        assert_eq!(app.current_layout(), saved);
+        app.toggle_side_size();
+        app.goto_pane(Pane::Tool(Tool::Ssh));
+        assert!(!app.work.side_maximized);
+        assert_eq!(app.main_pane(), Some(Pane::Tool(Tool::Ssh)));
+    }
+
+    #[test]
     fn docking_a_serial_session_saves_its_port_name_and_cleans_up_after_close() {
         let settings = Settings {
             telemetry: false,
@@ -1736,7 +1854,9 @@ mod tests {
     #[test]
     fn legacy_layout_loads_and_cli_port_keeps_precedence() {
         let storage = TestStorage(Some(
-            r#"(port:"COM8",telemetry:false,auto_update:false,work:(last:(main:Some(Code),tabs:[Debug,Tool(Ssh)],cur:1,pos:Bottom,frac:0.47)))"#.into(),
+            r#"(port:"COM8", vcom_port:"COM20", mapping:(server:"old.example", shared:[(service:Com, number:7001, serial:"COM8")]),
+                telemetry:false,auto_update:false,work:(last:(main:Some(Code),tabs:[Debug,Tool(Ssh)],cur:1,pos:Bottom,frac:0.47)))"#
+                .into(),
         ));
         let settings: Settings = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
         let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());

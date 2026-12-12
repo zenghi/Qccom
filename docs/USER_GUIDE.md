@@ -24,11 +24,13 @@ The thin **activity bar** on the far left switches between the pages:
 
 | Icon | Page |
 |---|---|
-| Pulse | **Debug**: the serial port, log, terminal, quick commands. A green dot means a connection is open. |
+| Serial | Serial log and send controls. Connection state appears at the bottom. |
+| MQTT, BLE, TCP, SSH | Click a protocol to open its workspace. Right-click to choose where it docks. A dot shows connection or receive activity. |
 | `</>` | **Code**: browse source code next to the log. |
 | Branch | **Git**: branches, commit graph and diffs. |
 | Two panes | **Compare**: folder, text, hex, table compare and three-way merge. |
-| Toolbox | **Toolbox**: TCP, UDP, MQTT, BLE, WebSocket, HTTP API and Modbus slave, plus servers, network tools, calculators, CAN and HID. |
+| Toolbox | Search all tools, including UDP, WebSocket, HTTP API, Modbus, CAN and HID. |
+| Layout | Arrange panes side by side or vertically, and apply or save a layout. |
 
 The **gear** at the bottom of the activity bar holds everything you need less often: the command palette, settings, keyboard shortcuts, theme, language, update check and About. A **download arrow** appears above it only while an update needs your attention.
 
@@ -38,14 +40,14 @@ Drag a tool from the Toolbox list to the activity bar to pin it. Click its icon 
 
 ![Command palette](gif/demo-palette.gif)
 
-Press `Ctrl+Shift+P` (or `F1`) and type a few letters of what you want, for example *theme*, *clear* or *shortcut*. Arrow keys move, Enter runs, Esc closes. Every command, theme, language and settings page is listed, and the ones you used recently come first.
+Press `Ctrl+Shift+P` (or `F1` outside the Code page) and type a few letters of what you want, for example *theme*, *clear* or *shortcut*. Arrow keys move, Enter runs, Esc closes. Every command, theme, language and settings page is listed, and the ones you used recently come first.
 
 ### Getting back
 
 - **Back / forward** (`Alt+←` / `Alt+→`, or the mouse's back / forward buttons) work across pages: after *Compare with…* in the code page, opening a tool from the command palette or jumping from a log line, `Alt+←` returns to the file and line you came from. Inside the code page it first walks the editor's own jump history.
 - When something takes you to another page, a small **← Back to main.c** chip appears at the bottom left; it disappears once you switch pages yourself.
 - **`Ctrl+Tab`** shows the recently used pages, tools, comparisons and files in one list. Keep `Ctrl` held and press `Tab` (`Shift+Tab` goes back) to pick one, release to switch. `Ctrl+PgDn` still cycles the editor tabs.
-- In the toolbox, the tools you opened stay as **tabs** along the top (up to 8; a green dot means running). Click to switch, middle-click or × to close, drag to reorder. Hovering the toolbox icon lists the recent tools, and clicking it returns to the last one.
+- After opening several tools, click a tab to switch, drag it to reorder, or middle-click or use × to close it. Use ▾ to select any open tab in a narrow window.
 
 ### Side page
 
@@ -54,13 +56,13 @@ Press `Ctrl+Shift+P` (or `F1`) and type a few letters of what you want, for exam
 Any page can sit next to the current one: Debug, Code, Git, Compare, Community, any toolbox tool and the circuit.
 
 - **Open**: middle-click an activity-bar icon or toolbox tab, or right-click it → *Open on the right* / *Open at the bottom*. You can also drag the icon, a toolbox tab or an editor tab to the right or bottom edge of the window; a preview shows where it will land, and dropping in the middle swaps it with the main page. In the command palette, type *side*.
-- **The side page is compact**: the serial port shows a connection chip instead of the sidebar, the code page hides the explorer on narrow widths, the circuit hides its part library. Double-click its tab to make it the main page.
+- The side page adapts to its width. Click its maximize button or double-click the current tab to use the entire work area. Repeat to restore the same tabs, split direction and divider position.
 - **Title bar buttons**: ⇄ swap with the main page, ⬓ move between right and bottom, ↗ pop out into its own window (closing that window puts it back), × close. Several side pages become tabs; middle-click a tab to close it.
 - **Size**: drag the divider; double-click it to reset; drag it almost closed to close the side page.
 - **Opens by itself when it helps**, only the first time: the serial log after flashing, the simulated port when a circuit is powered, generated circuit code, Compare after *Compare with…* or for a Git conflict. Close one and next time it only shows a hint in the status bar. Nothing pops up while you are typing, and `F11` (focus mode) pauses all of it.
 - **Log hints**: a HardFault / assert or `file.c:123` in the log shows a status-bar hint. `file:line` references are underlined; `Ctrl+click` opens the file beside the log. Selecting a line in the code highlights matching log lines.
 - **View together**: switch between the same two pages 3 times within 2 minutes and a small hint offers to put them side by side. Accept it and that pair opens side by side from then on (listed in *Settings → Side page*, where you can remove it).
-- **Layouts**: the layout icon in the status bar (shown while a side page is open) offers single / side by side / stacked / three areas and the layouts *Firmware debug* (code + serial + terminal), *Simulation* (circuit + serial) and *Review* (compare + code + file tree). Save your own, and star one as the default for the current project. The last arrangement of each project is restored when you open it.
+- Open **Layout** on the left or use the layout icon in the status bar. Choose single, side by side, stacked or three areas. The *Serial + MQTT / BLE / TCP / SSH* preset opens the serial log with four protocol tabs in the side pane. The right pane moves below the main pane in a narrow window. Other presets include *Firmware debug*, *Simulation* and *Review*. Save a named layout and star it to make it the project default.
 - `Alt+←` restores the arrangement you came from, and `Ctrl+Tab` lists your pairs and layouts.
 
 ### Settings
@@ -69,29 +71,29 @@ Any page can sit next to the current one: Debug, Code, Git, Compare, Community, 
 
 The Debug page has three columns:
 
-- **Left sidebar** (`Ctrl+B` hides it): device list, baud rate, the Connect button, a live link monitor (RX / TX bytes and a 60-second rate graph), display settings and advanced settings. Click a group title to collapse it to a one-line summary; right-click a title to collapse or expand all.
+- **Left sidebar** (toggle with `Ctrl+B`). Select a device, set its baud rate and connect. **More** shows the RX/TX byte totals for an active connection. Expand it for link details, the 60-second rate graph and display settings.
 - **Center**: the top bar (Log / Terminal switch, search, level filter, pause, clear, copy, save, record), the log or terminal itself, and the command bar.
 - **Right**: the quick-command panel (`Ctrl+J` shows or hides it).
 
-The status bar at the bottom shows the current connection, RX / TX activity, other active network connections, encoding, line count, and version. Click **Shortcuts** for the full key list. Click the version pill at the top of the sidebar to open the About box.
+The status bar shows the current connection and log line count. Use **⋯** for other network connections, protocol details, keyboard shortcuts, encoding and version. Click the line count for statistics.
 
 ## Serial connection
 
-![Auto baud, colored log and search](gif/demo-connect.gif)
+Debug opens in the SSCOM32-style **Simple Serial** layout. Incoming data fills the top of the window. The port and file controls sit below it, with port settings at the lower left and the send field to their right. Short and narrow windows place settings under **Port settings** and file actions under **More**.
 
-1. **Choose a port** under **Devices**. The list shows each port's name, alias, and connection status. Hover over a port for device details. The **More** menu offers rename, copy, and secondary listening controls.
-2. **Choose a baud rate**, either by typing it or picking it from the list. If you don't know the rate, let the device print something and click **⚡ Auto**. QCCOM tries 18 common rates, scores the received data for readability and connects with the best one.
-3. Click **Connect** or press **F5**. Press F5 again to disconnect.
+1. Choose the port and set baud rate, data bits, stop bits, parity and flow control. The baud menu also accepts custom rates and offers **⚡ Auto** when the device is already transmitting.
+2. Click **Open port** or press **F5**. Enter a command and press **Enter**. Use **HEX send** for byte input, **HEX display** to inspect received bytes, and **Timed send** to repeat at a millisecond interval.
+3. **Multi-string send** opens saved command groups. Choose **Full Workbench** to access the full device list, terminal and diagnostics. Click **Simple Serial** to return. Both choices persist across restarts.
 
-If the device is unplugged while connected, QCCOM waits and reconnects when it comes back.
+If a connected device is unplugged, its port and log remain visible. With automatic reconnect enabled, QCCOM resumes the same session when the device returns.
 
-Choose and connect a second port to show port tabs above the log. Click a tab to switch logs, drag within the tab bar to reorder, or drag a tab to the right or bottom edge to dock its log in a split pane. Right-click a tab to open it in a separate window or manage its connection and log. **Network sharing** manages share addresses on Windows. **This PC and LAN** contains local virtual ports and LAN TCP forwarding.
+Choose and connect a second port to show port tabs above the log. Click a tab to switch logs, drag within the tab bar to reorder, or drag a tab to the right or bottom edge to dock its log in a split pane. Right-click a tab to open it in a separate window or manage its connection and log.
 
-While split, use the port picker in the split pane or the device row menu to choose which port appears in each pane. When a COM share is online, **View log** opens its serial session. Both ends show TX for bytes sent to the physical device and RX for bytes read from it. Select the local virtual port under **Devices** to see the same log as its physical port.
+While split, use the port picker in the split pane or the device row menu to choose which port appears in each pane.
 
 **Advanced settings** (bottom of the sidebar) cover data bits, parity, stop bits, flow control, DTR / RTS (many ESP32 and Arduino boards use these for reset), auto-reconnect, auto-select of new ports, the font size, the maximum number of lines kept, and the idle frame gap (for binary protocols, it starts a new line after N ms of silence).
 
-A port that the scanner cannot see, such as a virtual `/dev/pts/3`, can be passed on the command line: `qccom /dev/pts/3`.
+Pass an existing device path on the command line when the scanner cannot see it, for example `qccom /dev/pts/3`.
 
 ## Reading the log
 
@@ -107,7 +109,7 @@ A port that the scanner cannot see, such as a virtual `/dev/pts/3`, can be passe
 - **Moving fast.** `Alt+wheel` scrolls 10× faster, `PgUp / PgDn` and `Ctrl+Home / End` work when the command bar is not focused, and a middle-click starts auto-scrolling (move the mouse away from the anchor to set the speed, click again to stop). Marks next to the scrollbar show where errors, warnings, search hits and bookmarks are; click one to jump there. `Ctrl+G` jumps to a time such as `12:30` or `12:30:05.250`.
 - **Selecting.** Drag to select any text, double-click for a word, triple-click for a whole line. Click the line-number gutter to select whole lines (Shift+click for a range). Dragging past the top or bottom edge scrolls. `Ctrl+C` copies without timestamps by default; turn on *Include timestamps when copying* in Settings → Log, or right-click and pick **Copy with timestamps**.
 - **Save** (`Ctrl+S`) writes the current log to a file. **Record** writes new log lines to a local file, even when they exceed the display history. Set **Recording file size** (MiB) and **Recording file duration** (minutes) under **Settings → Log**; either limit can start the next file, and `0` disables that limit. The size starts at 64 MiB for new settings. Files are named `capture.log`, `capture_002.log`, and so on without overwriting existing files. Rotation keeps lines intact, so a single line larger than the selected limit gets its own file. Each part can be opened or replayed separately. Recording does not delete old parts, so check available disk space before a long capture. If the log display is paused, resume before stopping the recording so that queued incoming data is captured. *Copy entire log* is in the **⋯** menu.
-- **Time delta** (sidebar → Display) shows the time since the previous line in front of each line; gaps of a second or more turn yellow.
+- **Time delta** (sidebar → More → Display) shows the time since the previous line in front of each line; gaps of a second or more turn yellow.
 - **Bookmarks and markers.** `Ctrl+M` inserts a marker line (`Marker 1` with the time), right-click a line to bookmark it (`Ctrl+F2`), and `F2` / `Shift+F2` jump between them.
 - **Merged log.** With more than one connection online (for example serial plus TCP), **⋯ → Merged log (all connections)** shows the recent lines of all of them in one window, ordered by time, each with a colored source tag. *Copy all* copies it.
 - **Clear** with `Ctrl+L`.
@@ -146,7 +148,7 @@ Everything is saved automatically.
 
 Switch to **Terminal** in the top bar or press `Ctrl+\``. Click inside the terminal and your keyboard goes straight to the device, just like PuTTY or minicom.
 
-- Every key is sent through: Ctrl+C, Tab completion, arrow-key history, Ctrl+R, Ctrl+D, F1–F12, Home / End / PgUp / PgDn. The only exceptions are F5 and `Ctrl+\``.
+- Every key is sent through: Ctrl+C, Tab completion, arrow-key history, Ctrl+R, Ctrl+D, F2–F4, F6–F12, Home / End / PgUp / PgDn. QCCOM handles F1, F5 and `Ctrl+\``.
 - It supports VT100 / xterm sequences: cursor movement, erase, 16 / 256 / true color, scroll regions and the alternate screen. Full-screen programs such as vi, top, less and menuconfig work and restore the screen when they exit.
 - CJK characters take two cells. Box-drawing and block characters are drawn as vectors, so frames line up exactly.
 - Drag to select text, which is copied when you release the mouse. `Ctrl+Shift+C` copies and `Ctrl+V` pastes. Right-click to copy the screen, paste or reset.
@@ -158,29 +160,29 @@ The terminal always decodes UTF-8, which is what Linux boards use.
 
 ## TCP, UDP, MQTT and WebSocket
 
-Network connections live at the top of the **Toolbox** (`Ctrl+Shift+B`), in the *Communication* group. Click one and the page shows the same sidebar, log, terminal and quick commands as the Debug page, so every log, terminal, quick-command and recording feature works on network connections too.
+Open TCP, MQTT or BLE directly from the left navigation. UDP and WebSocket are available in the *Communication* group in **Toolbox** (`Ctrl+Shift+B`). Each connection has its own log, terminal and send controls. Use **Configure** in a split pane to change that connection. Each protocol has a quick-command button and remembers whether its command panel is docked open.
 
-**Several connections at once.** The serial port, TCP, UDP, MQTT, BLE and WebSocket each have their own connection and their own log, terminal, statistics and recording. Connect the serial port, then a TCP server, then MQTT: all of them stay connected and keep logging (and reconnecting) in the background while you look at another one. The status bar lists every live connection; click one to jump to it. In the toolbox list a green dot marks a connected tool and flashes when new data arrives.
+**Several connections at once.** The serial port, TCP, UDP, MQTT, BLE and WebSocket each have their own connection and their own log, terminal, statistics and recording. Connect the serial port, then a TCP server, then MQTT: all of them stay connected and keep logging (and reconnecting) in the background while you look at another one. Open the status bar’s **⋯** menu to switch to another running network connection. In the toolbox list a green dot marks a connected tool and flashes when new data arrives.
 
 | Mode | Settings | Notes |
 |---|---|---|
-| **TCP client** | host, port | Connects to a server such as a Wi-Fi module or a test rig. |
-| **TCP server** | listen port | Accepts any number of clients. Data you send goes to all of them, and the sidebar shows how many are connected. |
+| **TCP client** | host, port, optional source IP under **Advanced** | Connects to a server such as a Wi-Fi module or a test rig. |
+| **TCP server** | listen port | Accepts any number of clients. Data you send goes to all of them, and the sidebar shows the client count. Use **Copy address** to give a device the listening address and port. |
 | **UDP** | local port, remote host and port | If you leave the remote host empty, replies go to whoever sent the last packet. Broadcast addresses are allowed. Each received datagram becomes a log entry tagged with the sender's address. |
-| **MQTT** | broker host and port, TLS, client ID, user name, password, keep-alive, clean session | MQTT 3.1.1. Add any number of subscriptions (wildcards `+` and `#` are fine). Choose a publish topic, QoS 0 / 1 / 2 and retain, then type in the command bar to publish. Incoming messages are shown with their topic. |
+| **MQTT** | broker host, port and TLS. **Advanced** holds client ID, credentials, keep-alive and clean session. | Add subscriptions below **Connect**. Edit the publish topic beside the command bar, choose QoS 0 / 1 / 2 and retain in the QoS menu, and send a payload. Received messages carry their topic. |
 | **WebSocket** | URL (`ws://` or `wss://`), text or binary frames, ping interval, extra headers | Each received message is one log entry tagged `txt` or `bin`. What you send goes out as one message. Use the headers box for `Authorization: Bearer …` and similar. |
 
 TLS uses the operating system's certificate store on Windows and the Mozilla root store on Linux.
 
 ## Bluetooth LE
 
-Open **Bluetooth LE** in the toolbox and click **Scan**. Nearby devices appear with their name, address, a hint such as *Nordic UART* or the manufacturer, and signal bars with the RSSI. Type in the filter box to narrow the list, or use the filter button to hide devices without a name. Devices not seen for 30 seconds are dimmed.
+Open **BLE** from the activity bar and click **Scan**. Nearby devices appear with their name, address, a hint such as *Nordic UART* or the manufacturer, and signal bars with the RSSI. Type in the filter box to narrow the list, or use the filter button to hide devices without a name. Devices not seen for 30 seconds are dimmed.
 
 Select a device and click **Connect** (or double-click it). After connecting, the sidebar lists its services and characteristics:
 
 - **Notify** switch: subscribe to notifications and indications. Notifiable characteristics outside the standard GAP / GATT services are subscribed automatically. Each notification is one log line tagged with the characteristic, e.g. `[NUS TX] temp=24.1`.
 - **Read** button: read the value once. Text is shown as is; short binary values are shown as HEX with the little-endian number, e.g. `[Battery Level R] 57  (87)`.
-- **Write target**: click a writable characteristic (marked **W**) to make it the target; whatever you send from the command bar, quick commands, scripts or auto-replies is written there, split into MTU-sized chunks. The Nordic UART RX characteristic, `FFE1` and `FFF2` are chosen automatically.
+- **Write target**: choose a characteristic in the **Write target** list or click a row marked **W**; whatever you send from the command bar, quick commands, scripts or auto-replies is written there, split into MTU-sized chunks. The Nordic UART RX characteristic, `FFE1` and `FFF2` are chosen automatically.
 - **Write with response** switch: use Write Request (acknowledged) instead of Write Command.
 
 Requirements: Windows 10 or later with Bluetooth turned on; on Linux, BlueZ with the `bluetooth` service running (the binary links `libdbus-1`, which every desktop distribution ships). If Bluetooth is not available, the tab shows why. To try the tab without hardware, start QCCOM with the environment variable `QCCOM_BLE_DEMO=1`; it simulates a few devices, and `QC-Sensor` echoes what you write and sends a reading every second.
@@ -207,11 +209,11 @@ Requests to `localhost`, private and link-local addresses never go through the s
 
 The rarely used tools live in the **⋯** menu at the top right of the log and in the command palette, so the main window stays clean.
 
-**Plot** (chart icon, `Ctrl+Shift+W`). Numbers in the log are drawn as live curves above it. `temp=25.3`, `vbat: 3.71`, `x:1,y:2` and lines of comma-separated numbers are detected automatically; a value that never changes (a version number, an address) is listed but not drawn, so it doesn't flatten the scale. Click a legend chip to show or hide a curve, scroll to zoom the time window, hover to read values, pause the view while data keeps coming, or write your own regex (each group is a curve). Drag the divider to resize.
+**Plot** (log toolbar **⋯ → Plot**, `Ctrl+Shift+W`). Numbers in the log are drawn as live curves above it. `temp=25.3`, `vbat: 3.71`, `x:1,y:2` and lines of comma-separated numbers are detected automatically; a value that never changes (a version number, an address) is listed but not drawn, so it doesn't flatten the scale. Click a legend chip to show or hide a curve, scroll to zoom the time window, hover to read values, pause the view while data keeps coming, or write your own regex (each group is a curve). Drag the divider to resize.
 
-**Filter & highlight rules** (filter icon, `Ctrl+Shift+H`). Each rule is text or a regex with an action: *Highlight* in a color, *Show only* (rules are OR-ed) or *Hide* (wins over everything). Rules only change what you see; recordings keep every line. Right-click a line → *New auto-reply rule from this line* is the quickest way to start one.
+**Filter & highlight rules** (log toolbar **⋯**, `Ctrl+Shift+H`). Each rule is text or a regex with an action: *Highlight* in a color, *Show only* (rules are OR-ed) or *Hide* (wins over everything). Rules only change what you see; recordings keep every line. Right-click a line → *New auto-reply rule from this line* is the quickest way to start one.
 
-**Protocol framing** (sidebar → Display → Protocol framing). For binary protocols: give the header (`AA 55`), a fixed length or a length field (offset, size, endianness, adjustment) and a checksum. Each frame becomes one line in HEX with the header, length and checksum colored, and bad checksums turn red. The status bar shows when framing is on.
+**Protocol framing** (sidebar → More → Display → Protocol framing). For binary protocols: give the header (`AA 55`), a fixed length or a length field (offset, size, endianness, adjustment) and a checksum. Each frame becomes one line in HEX with the header, length and checksum colored, and bad checksums turn red. The status bar’s **⋯** menu shows when framing is on.
 
 **Auto-reply** (right panel → *Replies*). When a line matches, reply with text or HEX after a delay, show a notification, pause the log, or run a script. The hit count is shown on each rule. Replies are never sent while replaying a log.
 
@@ -225,7 +227,7 @@ for i in 0..3 {
 }
 ```
 
-Functions: `send(text)`, `sendln(text)`, `send_hex("AA 55")`, `wait(text, ms)`, `wait_re(regex, ms)` (returns the first group), `read_line(ms)`, `sleep(ms)`, `now()`, `log(text)`, `clear()`, `dtr(bool)`, `rts(bool)`. `Ctrl+Enter` in the editor runs the script; the status bar shows it while it runs, click to stop.
+Functions: `send(text)`, `sendln(text)`, `send_hex("AA 55")`, `wait(text, ms)`, `wait_re(regex, ms)` (returns the first group), `read_line(ms)`, `sleep(ms)`, `now()`, `log(text)`, `clear()`, `dtr(bool)`, `rts(bool)`. `Ctrl+Enter` in the editor runs the script; its entry in the status bar’s **⋯** menu lets you stop it.
 
 **Modbus master** (⋯ menu). Read coils / discrete inputs / holding / input registers and write single or multiple coils and registers. RTU with CRC on serial ports, Modbus TCP on TCP connections. Results are shown as UINT16, INT16, HEX, 32-bit integers or floats (with optional word swap); poll at an interval to watch values change.
 
@@ -237,13 +239,12 @@ Functions: `send(text)`, `sendln(text)`, `send_hex("AA 55")`, `wait(text, ms)`, 
 
 **Statistics** (⋯ menu, or click the line count in the status bar). Bytes and lines received and sent, current / peak / average rate, connection time, lines per level and an error histogram for the last minute.
 
-**Serial port extras**, shown in the link card while a serial port is connected:
+**Serial port extras** are under **More → Link** while a serial port is connected.
 
 - DTR and RTS toggles and the CTS / DSR / RI / CD input lines, updated live.
 - **Reset**: a DTR or RTS pulse, or the ESP32 sequences that reset into the app or into the bootloader. Pick the default with the arrow; right-click for the others.
 - **Break** sends a 250 ms break.
-- **Virtual port** gives other apps (a flasher, another serial monitor) their own port to the same device while QCCOM stays connected; everyone receives the data and can send, and the real COM port isn't locked. The port to open is shown under the switch (copy button next to it). On Linux and macOS QCCOM creates it directly (`ttyQCCOM0` in the QCCOM data folder links to it). On Windows, download com0com from its official page, install it and create a virtual COM pair with its setup utility. Click **Detect virtual ports again** in QCCOM to use the pair.
-- **Share on network** opens a TCP port; every client that connects is bridged to the serial port both ways, so a colleague or another tool can use the device remotely.
+- **LAN TCP bridge** opens a TCP port; every client that connects is bridged to the serial port both ways, so a colleague or another tool can use the device remotely.
 
 Right-click a port card to give it an alias (for example *Main board*) or to set it as **port B**. Port B is opened together with the main port and its data is shown in amber with a `B ›` prefix, which is handy for sniffing both directions of a link with two adapters.
 
@@ -277,6 +278,7 @@ Click `</>` in the activity bar, then **Open folder** to open your firmware proj
 - **Tabs**: `Ctrl+PgDn` switches tabs and `Ctrl+W` closes one. Middle-click also closes a tab. Drag tabs to reorder them. Right-click a tab to close others, close to the right, close saved tabs, split right, copy the path or reveal it in the file manager.
 - **Split editor** (`Ctrl+\`, or the button on the right of the breadcrumb bar): two files side by side; drag the divider to resize.
 - **Highlighting** for C / C++, Rust, Python, JavaScript / TypeScript, Go, Java / Kotlin, shell, JSON, Makefile / CMake, INI / TOML / YAML, Markdown and assembly.
+- **Find files and text** (`F1` with the Code pane focused) searches file names, paths and literal text together, including unsaved edits. Without a project folder it searches open files. Use ↑/↓ to select a result, Tab to switch between files and matching lines, and Enter to open it. Esc returns to the previous focus.
 - **Quick open** (`Ctrl+P`): type part of a file name. You can also prefix the query:
   - `#` searches symbols across the workspace (`Ctrl+T`).
   - `@` lists the symbols in the current file (`Ctrl+Shift+O`).
@@ -345,7 +347,7 @@ In **Settings → Keyboard shortcuts → App-wide command shortcuts**, record a 
 
 The local terminal accepts input while MCU detection runs. If you already typed in the tab, select the new **MCU** tab to use the discovered environment. In the MCP sharing dialog, copy the JSON or Codex TOML configuration and call `session_info` after reconnecting. Enable circuit sharing to use `circuit_inspect`. The circuit assistant offers local wiring checks and can plot a simulated pin voltage over 1–250 ms.
 
-The TCP client can bind to a source IP. Leave it blank for system routing. The connection log shows the actual local and remote endpoints. To match a script that sends raw ASCII, check the encoding and set the line ending to No line ending.
+The TCP client can bind to a source IP under **Advanced**. Leave it blank for system routing. The connection log shows the actual local and remote endpoints. To match a script that sends raw ASCII, check the encoding and set the line ending to No line ending.
 
 **Conditional shading** follows includes in source order, including unsaved changes in open headers. QCCOM reads the source file's include directories, macro definitions, undefinitions and forced includes from a `compile_commands.json` in the project root or a standard build directory. For MounRiver Studio / Eclipse CDT sources without a matching database entry, the editor reads the owning project’s `.cproject` compiler options and `.project` linked folders. If build configurations disagree, use a compilation database for the selected target. Presence checks treat ordinary macros without a visible definition as undefined. A macro defined as zero still satisfies `#ifdef`. Unknown expressions and conditionally defined macros can remain indeterminate. Add manual definitions in Settings → Code Editor → *Extra macros*.
 
@@ -415,10 +417,10 @@ Some files open in a viewer instead of the text editor; the button in the breadc
 
 ## SSH and Telnet
 
-Toolbox → *Communication* → **SSH / Telnet** logs in to boards, gateways and servers.
+Open **SSH** in the activity bar to log in to a board, gateway or server using SSH or Telnet.
 
-- Type an address in the box at the top and press Enter: `pi@192.168.1.5`, `root@10.0.0.2:2222` or `telnet://192.168.1.1`. The host is saved in the list on the left. Click a saved host to connect (or switch to it if it is already open); right-click to edit, duplicate, copy the address, open another session or delete it. Saved hosts can also be opened from the command palette.
-- Several sessions stay open as tabs at the same time. When a session ends, press Enter in it to reconnect.
+- Type an address in the box at the top and click **Connect** or press Enter. Examples include `pi@192.168.1.5`, `root@10.0.0.2:2222` or `telnet://192.168.1.1`. The host is saved in the list on the left. Click a saved host to connect (or switch to it if it is already open); right-click to edit, duplicate, copy the address, open another session or delete it. Saved hosts can also be opened from the command palette.
+- Several sessions can stay open. The tab strip becomes a session picker on narrow panes. Open it to switch or close the current session. Press Enter in a disconnected terminal to reconnect.
 - SSH runs the system OpenSSH client (`ssh` on Linux; on Windows 10 and later, add *OpenSSH Client* under Settings → Apps → Optional features). Your keys, `ssh-agent` and `~/.ssh/config` all work. Passwords are typed in the terminal and QCCOM never stores them.
 - **Edit host** sets a name, private key, upload folder, extra `ssh` arguments and commands to run after login (one per line).
 - **Remote files** opens the file browser to the left of the SSH terminal. Browse, upload, and download through the host's SFTP subsystem. A password-based host may prompt again when the browser first connects. The browser reuses that connection for subsequent transfers. The **SCP** menu lets you transfer files by path on hosts that offer legacy SCP.
@@ -455,7 +457,7 @@ Click *Wiring log* in the circuit toolbar.
 
 ![Data converter and baud calculator](gif/demo-toolbox.gif)
 
-The toolbox icon in the activity bar (`Ctrl+Shift+B`) opens a page with all the communication tools and small utilities. A green dot next to a tool means it is running or connected; servers and connections keep running when you switch pages.
+Click **Toolbox** on the left or press `Ctrl+Shift+B` to search the catalog and open a tool. Closing the catalog returns to your workspace. A green dot marks running or connected tools.
 
 Type in the search box above the list to filter tools (Enter opens the first match). Right-click a tool and choose *Pin to top* to put it in a *Favorites* group. Every tool can also be opened from the command palette (`Ctrl+Shift+P`, then type its name).
 
@@ -658,7 +660,7 @@ Every shortcut can be changed in Settings → Keyboard Shortcuts (`Ctrl+K Ctrl+S
 
 | Keys | Action |
 |---|---|
-| Ctrl+Shift+P / F1 | Command palette |
+| Ctrl+Shift+P | Command palette (also F1 outside Code) |
 | Ctrl+, | Settings |
 | Ctrl+K Ctrl+S | Keyboard shortcuts |
 | Ctrl+K Ctrl+T | Toggle dark / light theme |
@@ -695,6 +697,7 @@ Every shortcut can be changed in Settings → Keyboard Shortcuts (`Ctrl+K Ctrl+S
 
 | Keys | Action |
 |---|---|
+| F1 | Find files and text |
 | Ctrl+P | Quick open |
 | Ctrl+T | Go to a symbol in the workspace |
 | Ctrl+Shift+O | Go to a symbol in the file |

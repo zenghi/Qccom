@@ -89,6 +89,7 @@ impl App {
     /// 活动栏、页面快捷键这类「用户自己切的」调用前先标一下
     pub(super) fn nav_manual(&mut self) {
         self.nav.manual = true;
+        self.nav.from = None;
     }
 
     /// 每帧调用：记录位置变化，处理 Alt+←/→、鼠标侧键、Ctrl+Tab

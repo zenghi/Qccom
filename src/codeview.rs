@@ -19,6 +19,7 @@ use crate::editor::{Buf, Editor, View};
 mod changes;
 mod editx;
 mod fileops;
+mod finder;
 mod gen;
 mod insight;
 mod locals;
@@ -549,6 +550,8 @@ pub struct CodeView {
     git_branch: String,
 
     quick: Option<Quick>,
+    finder: Option<finder::Finder>,
+    finder_restore: Option<egui::Id>,
     find: Option<Find>,
     search_q: String,
     search_case: bool,
@@ -661,6 +664,8 @@ impl CodeView {
             git_rx: None,
             git_branch: String::new(),
             quick: None,
+            finder: None,
+            finder_restore: None,
             find: None,
             search_q: String::new(),
             search_case: false,
@@ -823,6 +828,7 @@ impl CodeView {
         if self.root.as_deref() == Some(p.as_path()) {
             return;
         }
+        self.close_finder();
         // 先记下当前工程的状态，换回来时恢复
         self.snapshot();
         for i in (0..self.tabs.len()).rev() {
@@ -1996,13 +2002,33 @@ impl CodeView {
     pub fn ui_in(&mut self, ui: &mut egui::Ui, acts: &[Act], km: &crate::keymap::Keymap, compact: bool) {
         let ctx = &ui.ctx().clone();
         self.poll(ctx);
-        self.tree_keys(ctx);
+        if acts.contains(&Act::SearchFilesAndText) {
+            self.open_finder(ctx);
+        } else if acts.contains(&Act::SearchAll) || acts.contains(&Act::QuickOpen) {
+            self.close_finder();
+        }
+        if let Some(id) = self.finder_restore {
+            if ctx.memory(|m| m.top_modal_layer().is_none()) {
+                ctx.memory_mut(|m| m.request_focus(id));
+                self.finder_restore = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        let finding = self.finder.is_some();
+        if !finding {
+            self.tree_keys(ctx);
+        }
         if self.key_labels.is_empty() || ctx.input(|i| i.pointer.secondary_pressed()) {
             self.key_labels = crate::keymap::ACTIONS.iter().map(|d| (d.act, km.label(d.act))).collect();
         }
-        let mut all = self.gen_frame(ctx, acts);
-        all.extend_from_slice(acts);
-        self.shortcuts(ctx, &all);
+        if finding {
+            self.finder_ui(ctx);
+        } else {
+            let mut all = self.gen_frame(ctx, acts);
+            all.extend_from_slice(acts);
+            self.shortcuts(ctx, &all);
+        }
 
         // 副页面够宽时也带资源管理器
         let wide = !compact || ui.available_width() > 1000.0;
@@ -3571,6 +3597,7 @@ impl CodeView {
         } else {
             egui::Grid::new("code-keys").num_columns(2).spacing([18.0, 6.0]).show(ui, |ui| {
                 for (k, v) in [
+                    (self.key_labels.get(&Act::SearchFilesAndText).map_or("F1", String::as_str), t("搜索文件和文本")),
                     ("Ctrl+P", t("按文件名快速打开")),
                     ("Ctrl+T", t("搜索整个工作区的函数 / 宏")),
                     ("Ctrl+Shift+O", t("跳到当前文件里的符号")),

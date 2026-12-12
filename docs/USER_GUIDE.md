@@ -34,7 +34,11 @@ The thin **activity bar** on the far left switches between the pages:
 
 The **gear** at the bottom of the activity bar holds everything you need less often: the command palette, settings, keyboard shortcuts, theme, language, update check and About. A **download arrow** appears above it only while an update needs your attention.
 
-Drag a tool from the Toolbox list to the activity bar to pin it. Click its icon to open it, or right-click it to unpin it.
+Press **Ctrl+Shift+B** to open the toolbox and Esc to return. Click a card to open a page with its own activity icon. Right-click the icon to hide or pin it. You can also drag cards onto the activity bar.
+
+Click the arrow on a card to launch a separate process, or enable **Run Separately** to apply this to all card clicks. Independent windows have separate settings and connections and can remain open after closing the workbench. Right-click the QCCOM logo for a categorized list. The Windows taskbar menu includes serial, MQTT, BLE, TCP, SSH, file comparison and the toolbox.
+
+Drag the upper edge of the bottom terminal to resize it. Double-click the grip to reset the height. In narrow windows, open **More** on the terminal header for build, flash and custom tasks.
 
 ### Command palette
 
@@ -55,7 +59,7 @@ Press `Ctrl+Shift+P` (or `F1` outside the Code page) and type a few letters of w
 
 Any page can sit next to the current one: Debug, Code, Git, Compare, Community, any toolbox tool and the circuit.
 
-- **Open**: middle-click an activity-bar icon or toolbox tab, or right-click it → *Open on the right* / *Open at the bottom*. You can also drag the icon, a toolbox tab or an editor tab to the right or bottom edge of the window; a preview shows where it will land, and dropping in the middle swaps it with the main page. In the command palette, type *side*.
+- **Open**: middle-click an activity-bar icon, or right-click it → *Open on the right* / *Open at the bottom*. You can also drag the icon or an editor tab to the right or bottom edge of the window; a preview shows where it will land, and dropping in the middle swaps it with the main page. In the command palette, type *side*.
 - The side page adapts to its width. Click its maximize button or double-click the current tab to use the entire work area. Repeat to restore the same tabs, split direction and divider position.
 - **Title bar buttons**: ⇄ swap with the main page, ⬓ move between right and bottom, ↗ pop out into its own window (closing that window puts it back), × close. Several side pages become tabs; middle-click a tab to close it.
 - **Size**: drag the divider; double-click it to reset; drag it almost closed to close the side page.
@@ -278,7 +282,7 @@ Click `</>` in the activity bar, then **Open folder** to open your firmware proj
 - **Tabs**: `Ctrl+PgDn` switches tabs and `Ctrl+W` closes one. Middle-click also closes a tab. Drag tabs to reorder them. Right-click a tab to close others, close to the right, close saved tabs, split right, copy the path or reveal it in the file manager.
 - **Split editor** (`Ctrl+\`, or the button on the right of the breadcrumb bar): two files side by side; drag the divider to resize.
 - **Highlighting** for C / C++, Rust, Python, JavaScript / TypeScript, Go, Java / Kotlin, shell, JSON, Makefile / CMake, INI / TOML / YAML, Markdown and assembly.
-- **Find files and text** (`F1` with the Code pane focused) searches file names, paths and literal text together, including unsaved edits. Without a project folder it searches open files. Use ↑/↓ to select a result, Tab to switch between files and matching lines, and Enter to open it. Esc returns to the previous focus.
+- **Find files and text** (`F1` with the Code pane focused) searches file names, paths and literal text together, including unsaved edits. Without a project folder it searches open files. Choose files, text or both, restrict to open files, or toggle Aa for case-sensitive text. Click Filters to include paths such as `*.c, *.h` and exclude paths such as `build/`. Use ↑/↓ to select a result, Tab to switch between files and matching lines, and Enter to open it. Esc returns to the previous focus.
 - **Quick open** (`Ctrl+P`): type part of a file name. You can also prefix the query:
   - `#` searches symbols across the workspace (`Ctrl+T`).
   - `@` lists the symbols in the current file (`Ctrl+Shift+O`).

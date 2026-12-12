@@ -2162,9 +2162,12 @@ impl App {
                     self.open_tool(Tool::Vcd);
                 }
                 crate::circuitview::CvEvt::Back => {
-                    // 回到工具箱：停在上一个用过的其它工具
-                    let back = self.s.tb.recent.iter().copied().find(|t| *t != Tool::Circuit).unwrap_or(Tool::Tftp);
-                    self.s.tb.tool = back;
+                    if crate::preview::is_workbench() {
+                        self.tb.catalog_open = true;
+                        self.tb.catalog_focus = true;
+                    } else {
+                        self.launch_independent(crate::preview::Mode::Catalog);
+                    }
                 }
                 crate::circuitview::CvEvt::Powered(ports) => self.on_circuit_power(ports),
                 crate::circuitview::CvEvt::GenCode => self.on_gen_code(),

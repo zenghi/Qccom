@@ -1,6 +1,16 @@
 # Changelog
 
-## 2.0.2 (unreleased)
+## 2.1.0
+
+- Start with simplified serial controls. Switch to the full workspace when advanced options are needed.
+- Open MQTT, BLE, TCP and SSH directly from the activity bar. Save split layouts, maximize a pane and restore it. Keep send options separate for each connection.
+- Browse the full-page toolbox. Opened tools get their own activity icons. Launch a separate process from a tool card, the QCCOM logo or Windows taskbar shortcuts.
+- Drag the terminal's top edge to resize it and double-click to restore the default height. Keep controls accessible in narrow windows.
+- Search files and text with F1 in Code. Filter by open documents, case-sensitive text, and include or exclude patterns.
+- Refine contrast and selection colors in the light and dark themes.
+- Remove remote tunneling and virtual serial port mapping. LAN TCP serial sharing remains available.
+
+## 2.0.2
 
 - Keep the selected serial port and its log visible while the device is unplugged. Show its disconnected state and allow reconnection when it returns.
 - Indicate when additional global search results are available outside the visible area.

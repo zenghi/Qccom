@@ -982,7 +982,7 @@ impl Shells {
         }
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context, cwd: &Path, port: &str, ports: &[crate::serial::PortEntry]) {
+    pub fn ui(&mut self, ctx: &egui::Context, cwd: &Path, port: &str, ports: &[crate::serial::PortEntry], visible: bool) {
         if let Some(job) = self.instrument_pending.take() {
             let index = self.tabs.iter().position(|sh| sh.id == job.id && sh.exited.is_none());
             if job.root != cwd || job.since.elapsed() > std::time::Duration::from_secs(30) {
@@ -1001,7 +1001,7 @@ impl Shells {
                 self.events.push(ShellEvt::Toast(t("请等待当前工程的终端就绪").into()));
             }
         }
-        if !self.s.open {
+        if !visible || !self.s.open {
             self.poll_launch(ctx);
             self.rect = None;
             return;
@@ -1015,15 +1015,15 @@ impl Shells {
         let avail = ctx.available_rect().height();
         let limit = (avail - 120.0).max(120.0);
         let want = if self.maximized { limit } else { self.s.height.clamp(120.0, limit) };
-        let dragging = ctx.input(|i| i.pointer.any_down());
-        let r = egui::TopBottomPanel::bottom("shell")
+        // Keep saved height independent of egui's cached panel size and temporary window clamps.
+        egui::TopBottomPanel::bottom("shell")
             .frame(egui::Frame::new().fill(BG0()))
-            .default_height(want)
-            .height_range(if dragging && !self.maximized { 120.0 } else { want }..=limit)
-            .resizable(!self.maximized)
-            .show_separator_line(true)
+            .exact_height(want)
+            .resizable(false)
+            .show_separator_line(false)
             .show(ctx, |ui| {
                 ui.set_min_height(ui.available_height());
+                self.resize_handle(ui, limit);
                 self.header(ui, cwd, port, ports);
                 let rect = ui.available_rect_before_wrap().shrink2(vec2(6.0, 4.0));
                 self.rect = Some(ui.max_rect());
@@ -1060,9 +1060,35 @@ impl Shells {
                     }
                 }
             });
-        if dragging && !self.maximized && (r.response.rect.height() - want).abs() > 0.5 {
-            self.s.height = r.response.rect.height();
+    }
+
+    fn resize_handle(&mut self, ui: &mut egui::Ui, limit: f32) {
+        let (rect, drag) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::click_and_drag());
+        let hot = drag.hovered() || drag.dragged();
+        let p = ui.painter();
+        p.hline(rect.x_range(), rect.top() + 0.5, st(1.0, if hot { ACCENT() } else { LINE() }));
+        p.rect_filled(Rect::from_center_size(rect.center(), vec2(52.0, 3.0)), 2.0, if hot { ACCENT() } else { TEXT3() });
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
+        if drag.double_clicked() {
+            self.s.height = ShellSettings::default().height;
+            self.maximized = false;
+            ui.ctx().request_repaint();
+        } else if drag.dragged() || drag.drag_stopped() {
+            if let Some(pointer) = drag.interact_pointer_pos() {
+                let offset = ui.input(|i| i.pointer.press_origin()).map(|o| o.y - rect.top());
+                let key = drag.id.with("grab-offset");
+                if drag.drag_started() {
+                    ui.data_mut(|d| d.insert_temp(key, offset.unwrap_or(4.5)));
+                }
+                let grab = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(4.5);
+                self.s.height = (ui.max_rect().bottom() - pointer.y + grab).clamp(120.0, limit);
+                self.maximized = false;
+                ui.ctx().request_repaint();
+            }
+        }
+        drag.on_hover_text(t("拖动调整大小，双击恢复默认"));
     }
 
     fn tasks_window(&mut self, ctx: &egui::Context) {
@@ -1188,98 +1214,111 @@ impl Shells {
             let mut set_color = None;
             let mut set_split: Option<Option<usize>> = None;
             let mut rename_done = None;
-            for (i, sh) in self.tabs.iter().enumerate() {
-                let on = i == self.active;
-                let font = FontId::proportional(12.0);
-                if let Some((ri, text)) = self.rename.as_mut().filter(|(ri, _)| *ri == i) {
-                    let te = ui.add_sized(vec2(120.0, 24.0), egui::TextEdit::singleline(text).font(font.clone()));
-                    if !te.has_focus() && !te.lost_focus() {
-                        te.request_focus();
-                    }
-                    if te.lost_focus() {
-                        let ok = !ui.input(|i| i.key_pressed(egui::Key::Escape));
-                        rename_done = Some((*ri, ok.then(|| text.trim().to_string())));
-                    }
-                    continue;
-                }
-                let name = if sh.exited.is_some() { format!("{} ✕", sh.title) } else { sh.title.clone() };
-                let bar = tab_color(sh.color);
-                let pad = if bar.is_some() { 16.0 } else { 10.0 };
-                let w = ui.fonts(|f| f.layout_no_wrap(name.clone(), font.clone(), TEXT()).size().x) + 30.0 + pad;
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
-                let p = ui.painter();
-                let in_split = self.split == Some(i);
-                if on || in_split {
-                    p.rect_filled(r, R_WIDGET, BG2());
-                    p.hline(r.x_range().shrink(6.0), r.bottom() - 0.5, st(1.5, if on { ACCENT() } else { ACCENT().gamma_multiply(0.4) }));
-                } else if resp.hovered() {
-                    p.rect_filled(r, R_WIDGET, tint(6));
-                }
-                if let Some(c) = bar {
-                    p.rect_filled(Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 6.0), vec2(3.0, 12.0)), 1.5, c);
-                }
-                p.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, &name, font, if on { TEXT() } else { TEXT3() });
-                let xr = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(14.0, 14.0));
-                let hover_x = resp.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| xr.contains(p));
-                if on || resp.hovered() {
-                    draw_icon(p, xr.shrink(2.0), Icon::Close, if hover_x { TEXT() } else { TEXT3() });
-                } else if sh.attn {
-                    p.circle_filled(xr.center(), 3.5, ACCENT());
-                }
-                if resp.double_clicked() {
-                    rename_start = Some(i);
-                } else if resp.clicked() {
-                    if hover_x {
-                        close = Some(i);
-                    } else {
-                        pick = Some(i);
-                    }
-                }
-                if resp.middle_clicked() {
-                    close = Some(i);
-                }
-                let resp = resp.on_hover_text(format!("{}\n{}", t("双击改名，右键设置颜色、拆分"), sh.cwd.display()));
-                resp.context_menu(|ui| {
-                    if ui.button(t("重命名…")).clicked() {
-                        rename_start = Some(i);
-                        ui.close_menu();
-                    }
-                    ui.horizontal(|ui| {
-                        for k in 0..TAB_COLORS.len() {
-                            let (cr, cresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                            match tab_color(k) {
-                                Some(c) => {
-                                    ui.painter().circle_filled(cr.center(), 6.0, c);
-                                }
-                                None => {
-                                    ui.painter().circle_stroke(cr.center(), 5.5, st(1.0, TEXT3()));
-                                }
+            // Keep the shell picker and window controls reachable with many tabs.
+            let tab_width = (ui.available_width() * 0.38).clamp(80., 560.);
+            egui::ScrollArea::horizontal()
+                .id_salt("shell-tabs")
+                .max_width(tab_width)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    for (i, sh) in self.tabs.iter().enumerate() {
+                        let on = i == self.active;
+                        let font = FontId::proportional(12.0);
+                        if let Some((ri, text)) = self.rename.as_mut().filter(|(ri, _)| *ri == i) {
+                            let te = ui.add_sized(vec2(120.0, 24.0), egui::TextEdit::singleline(text).font(font.clone()));
+                            if !te.has_focus() && !te.lost_focus() {
+                                te.request_focus();
                             }
-                            if sh.color == k {
-                                ui.painter().circle_stroke(cr.center(), 8.5, st(1.0, TEXT()));
+                            if te.lost_focus() {
+                                let ok = !ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                rename_done = Some((*ri, ok.then(|| text.trim().to_string())));
                             }
-                            if cresp.clicked() {
-                                set_color = Some((i, k));
+                            continue;
+                        }
+                        let name = if sh.exited.is_some() { format!("{} ✕", sh.title) } else { sh.title.clone() };
+                        let bar = tab_color(sh.color);
+                        let pad = if bar.is_some() { 16.0 } else { 10.0 };
+                        let w = ui.fonts(|f| f.layout_no_wrap(name.clone(), font.clone(), TEXT()).size().x) + 30.0 + pad;
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+                        let key = ui.id().with("current-shell");
+                        if on && ui.data(|d| d.get_temp::<usize>(key)) != Some(sh.id) {
+                            ui.scroll_to_rect(r, None);
+                            ui.data_mut(|d| d.insert_temp(key, sh.id));
+                        }
+                        let p = ui.painter();
+                        let in_split = self.split == Some(i);
+                        if on || in_split {
+                            p.rect_filled(r, R_WIDGET, BG2());
+                            p.hline(r.x_range().shrink(6.0), r.bottom() - 0.5, st(1.5, if on { ACCENT() } else { ACCENT().gamma_multiply(0.4) }));
+                        } else if resp.hovered() {
+                            p.rect_filled(r, R_WIDGET, tint(6));
+                        }
+                        if let Some(c) = bar {
+                            p.rect_filled(Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 6.0), vec2(3.0, 12.0)), 1.5, c);
+                        }
+                        p.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, &name, font, if on { TEXT() } else { TEXT3() });
+                        let xr = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(14.0, 14.0));
+                        let hover_x = resp.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| xr.contains(p));
+                        if on || resp.hovered() {
+                            draw_icon(p, xr.shrink(2.0), Icon::Close, if hover_x { TEXT() } else { TEXT3() });
+                        } else if sh.attn {
+                            p.circle_filled(xr.center(), 3.5, ACCENT());
+                        }
+                        if resp.double_clicked() {
+                            rename_start = Some(i);
+                        } else if resp.clicked() {
+                            if hover_x {
+                                close = Some(i);
+                            } else {
+                                pick = Some(i);
+                            }
+                        }
+                        if resp.middle_clicked() {
+                            close = Some(i);
+                        }
+                        let resp = resp.on_hover_text(format!("{}\n{}", t("双击改名，右键设置颜色、拆分"), sh.cwd.display()));
+                        resp.context_menu(|ui| {
+                            if ui.button(t("重命名…")).clicked() {
+                                rename_start = Some(i);
                                 ui.close_menu();
                             }
-                        }
-                    });
-                    ui.separator();
-                    if !on {
-                        if ui.button(if in_split { t("取消拆分") } else { t("在右侧并排显示") }).clicked() {
-                            set_split = Some(if in_split { None } else { Some(i) });
-                            ui.close_menu();
-                        }
-                    } else if self.split.is_some() && ui.button(t("取消拆分")).clicked() {
-                        set_split = Some(None);
-                        ui.close_menu();
-                    }
-                    if ui.button(t("关闭")).clicked() {
-                        close = Some(i);
-                        ui.close_menu();
+                            ui.horizontal(|ui| {
+                                for k in 0..TAB_COLORS.len() {
+                                    let (cr, cresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                    match tab_color(k) {
+                                        Some(c) => {
+                                            ui.painter().circle_filled(cr.center(), 6.0, c);
+                                        }
+                                        None => {
+                                            ui.painter().circle_stroke(cr.center(), 5.5, st(1.0, TEXT3()));
+                                        }
+                                    }
+                                    if sh.color == k {
+                                        ui.painter().circle_stroke(cr.center(), 8.5, st(1.0, TEXT()));
+                                    }
+                                    if cresp.clicked() {
+                                        set_color = Some((i, k));
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            if !on {
+                                if ui.button(if in_split { t("取消拆分") } else { t("在右侧并排显示") }).clicked() {
+                                    set_split = Some(if in_split { None } else { Some(i) });
+                                    ui.close_menu();
+                                }
+                            } else if self.split.is_some() && ui.button(t("取消拆分")).clicked() {
+                                set_split = Some(None);
+                                ui.close_menu();
+                            }
+                            if ui.button(t("关闭")).clicked() {
+                                close = Some(i);
+                                ui.close_menu();
+                            }
+                        });
                     }
                 });
-            }
             if let Some(i) = rename_start {
                 self.rename = Some((i, self.tabs[i].title.clone()));
             }
@@ -1388,95 +1427,114 @@ impl Shells {
                         ui.memory_mut(|m| m.close_popup());
                     }
                 }
-                let sh = self.tabs.get(self.active);
-                let detected = sh.and_then(|sh| sh.mcu.as_ref());
-                let pending = detected.is_some_and(|m| m.projects.pending);
-                let mcu = detected.filter(|m| !m.actions().is_empty());
-                let name = if sh.is_some_and(|s| s.discovery.is_some()) {
-                    t("检测工具链…").into()
-                } else if pending {
-                    t("选择沁恒子工程").into()
-                } else if let Some(env) = sh.and_then(|sh| sh.environment.as_ref()) {
-                    crate::app::truncate(&env.name, 22).into()
-                } else {
-                    mcu.map_or_else(|| t("MCU 工具链").into(), |m| m.profile.status_label())
-                };
-                if ui.small_button(name).on_hover_text(t("MCU 工具链")).clicked() {
-                    self.env_dialog.open = true;
-                }
-                if mcu.is_some() {
-                    ui.menu_button(if port.is_empty() { t("设备串口") } else { port }, |ui| {
-                        for entry in ports {
-                            if ui.selectable_label(entry.name == port, &entry.name).on_hover_text(&entry.desc).clicked() {
-                                self.events.push(ShellEvt::SelectSerial(entry.name.clone()));
-                                ui.close_menu();
-                            }
-                        }
-                        if ui.button(t("打开调试设备列表")).clicked() {
-                            self.events.push(ShellEvt::ShowSerialDevices);
+                let mut tasks = |ui: &mut egui::Ui, compact: bool| {
+                    let sh = self.tabs.get(self.active);
+                    let detected = sh.and_then(|sh| sh.mcu.as_ref());
+                    let pending = detected.is_some_and(|m| m.projects.pending);
+                    let mcu = detected.filter(|m| !m.actions().is_empty());
+                    let name = if sh.is_some_and(|s| s.discovery.is_some()) {
+                        t("检测工具链…").into()
+                    } else if pending {
+                        t("选择沁恒子工程").into()
+                    } else if let Some(env) = sh.and_then(|sh| sh.environment.as_ref()) {
+                        crate::app::truncate(&env.name, 22).into()
+                    } else {
+                        mcu.map_or_else(|| t("MCU 工具链").into(), |m| m.profile.status_label())
+                    };
+                    if ui.small_button(name).on_hover_text(t("MCU 工具链")).clicked() {
+                        self.env_dialog.open = true;
+                        if compact {
                             ui.close_menu();
                         }
-                    })
-                    .response
-                    .on_hover_text(t("烧录和监视跟随调试区选中的设备串口"));
-                }
-                if !pending && sh.is_none_or(|s| s.discovery.is_none()) {
-                    let syntax = sh.and_then(|sh| sh.syntax);
-                    let ready = sh.is_some_and(Shell::at_prompt);
-                    ui.menu_button(t("自定义命令"), |ui| {
-                        if let Some((m, syntax)) = mcu.zip(syntax) {
-                            for &action in m.actions().iter().filter(|&&a| !primary_action(a)) {
-                                if action_button(ui, m, syntax, action, ready, port) {
-                                    action_run = Some(action);
+                    }
+                    if mcu.is_some() {
+                        ui.menu_button(if port.is_empty() { t("设备串口") } else { port }, |ui| {
+                            for entry in ports {
+                                if ui.selectable_label(entry.name == port, &entry.name).on_hover_text(&entry.desc).clicked() {
+                                    self.events.push(ShellEvt::SelectSerial(entry.name.clone()));
                                     ui.close_menu();
                                 }
                             }
-                            ui.separator();
-                        }
-                        for task in &self.s.tasks {
-                            if mcu.is_some() && DEFAULT_TASKS.contains(&(task.name.as_str(), task.cmd.as_str())) {
-                                continue;
-                            }
-                            if ui.add_enabled(mcu.is_none() || ready, egui::Button::new(&task.name)).on_hover_text(&task.cmd).clicked() {
-                                task_run = Some(task.clone());
+                            if ui.button(t("打开调试设备列表")).clicked() {
+                                self.events.push(ShellEvt::ShowSerialDevices);
                                 ui.close_menu();
                             }
-                        }
-                        if ui.button(t("编辑任务…")).clicked() {
-                            self.edit_tasks = true;
-                            ui.close_menu();
-                        }
-                    });
-                    if let Some((m, syntax)) = mcu.zip(syntax) {
-                        for &action in m.actions().iter().rev().filter(|&&a| primary_action(a)) {
-                            if action_button(ui, m, syntax, action, ready, port) {
-                                action_run = Some(action);
+                        })
+                        .response
+                        .on_hover_text(t("烧录和监视跟随调试区选中的设备串口"));
+                    }
+                    if !pending && sh.is_none_or(|s| s.discovery.is_none()) {
+                        let syntax = sh.and_then(|sh| sh.syntax);
+                        let ready = sh.is_some_and(Shell::at_prompt);
+                        ui.menu_button(t("自定义命令"), |ui| {
+                            if let Some((m, syntax)) = mcu.zip(syntax) {
+                                for &action in m.actions().iter().filter(|&&a| !primary_action(a)) {
+                                    if action_button(ui, m, syntax, action, ready, port) {
+                                        action_run = Some(action);
+                                        ui.close_menu();
+                                    }
+                                }
+                                ui.separator();
+                            }
+                            for task in &self.s.tasks {
+                                if mcu.is_some() && DEFAULT_TASKS.contains(&(task.name.as_str(), task.cmd.as_str())) {
+                                    continue;
+                                }
+                                if ui.add_enabled(mcu.is_none() || ready, egui::Button::new(&task.name)).on_hover_text(&task.cmd).clicked() {
+                                    task_run = Some(task.clone());
+                                    ui.close_menu();
+                                }
+                            }
+                            if ui.button(t("编辑任务…")).clicked() {
+                                self.edit_tasks = true;
+                                ui.close_menu();
+                            }
+                        });
+                        if let Some((m, syntax)) = mcu.zip(syntax) {
+                            for &action in m.actions().iter().rev().filter(|&&a| primary_action(a)) {
+                                if action_button(ui, m, syntax, action, ready, port) {
+                                    action_run = Some(action);
+                                }
+                            }
+                        } else {
+                            if compact {
+                                return;
+                            }
+                            for task in self.s.tasks.iter().rev().filter(|task| DEFAULT_TASKS.contains(&(task.name.as_str(), task.cmd.as_str()))) {
+                                if ui.small_button(default_task_label(task)).on_hover_text(&task.cmd).clicked() {
+                                    task_run = Some(task.clone());
+                                }
                             }
                         }
-                    } else {
-                        for task in self.s.tasks.iter().rev().filter(|task| DEFAULT_TASKS.contains(&(task.name.as_str(), task.cmd.as_str()))) {
-                            if ui.small_button(default_task_label(task)).on_hover_text(&task.cmd).clicked() {
+                        if compact {
+                            return;
+                        }
+                        for task in self
+                            .s
+                            .tasks
+                            .iter()
+                            .rev()
+                            .filter(|task| !task.name.trim().is_empty() && !task.cmd.trim().is_empty() && !DEFAULT_TASKS.contains(&(task.name.as_str(), task.cmd.as_str())))
+                        {
+                            if ui.available_width() < 185. {
+                                break;
+                            }
+                            let button = ui
+                                .add_enabled(mcu.is_none() || ready, egui::Button::new(crate::app::truncate(&task.name, 20)).small())
+                                .on_hover_text(format!("{}\n{}", task.cmd, t("右键编辑任务")));
+                            if button.clicked() {
                                 task_run = Some(task.clone());
                             }
+                            if button.secondary_clicked() {
+                                self.edit_tasks = true;
+                            }
                         }
                     }
-                    for task in self
-                        .s
-                        .tasks
-                        .iter()
-                        .rev()
-                        .filter(|task| !task.name.trim().is_empty() && !task.cmd.trim().is_empty() && !DEFAULT_TASKS.contains(&(task.name.as_str(), task.cmd.as_str())))
-                    {
-                        let button = ui
-                            .add_enabled(mcu.is_none() || ready, egui::Button::new(crate::app::truncate(&task.name, 20)).small())
-                            .on_hover_text(format!("{}\n{}", task.cmd, t("右键编辑任务")));
-                        if button.clicked() {
-                            task_run = Some(task.clone());
-                        }
-                        if button.secondary_clicked() {
-                            self.edit_tasks = true;
-                        }
-                    }
+                };
+                if ui.available_width() < 540. {
+                    ui.menu_button(t("更多"), |ui| tasks(ui, true));
+                } else {
+                    tasks(ui, false);
                 }
             });
         });
@@ -1564,6 +1622,51 @@ fn action_button(ui: &mut egui::Ui, mcu: &mcu::Session, syntax: Syntax, action: 
 mod tests {
     use super::{parse_problems, prompt_of, uses_port};
 
+    #[test]
+    fn resize_from_top_edge_keeps_grab_point_and_clamps_height() {
+        use super::*;
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let mut panel = Shells::new(ShellSettings::default());
+        let mut frame = |y: f32, button: Option<bool>| {
+            let pos = pos2(205., y);
+            let mut events = vec![Event::PointerMoved(pos)];
+            if let Some(pressed) = button {
+                events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700., 680.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::TopBottomPanel::bottom("shell")
+                    .frame(egui::Frame::NONE)
+                    .exact_height(panel.s.height)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        ui.set_min_height(ui.available_height());
+                        panel.resize_handle(ui, 560.);
+                    });
+            });
+            panel.s.height
+        };
+        let start = 680. - ShellSettings::default().height + 4.;
+        frame(start, None);
+        frame(start, Some(true));
+        assert_eq!(frame(start - 100., None), ShellSettings::default().height + 100.);
+        assert_eq!(frame(8., None), 560.);
+        assert_eq!(frame(659., None), 120.);
+        assert_eq!(frame(384., None), 300.);
+        assert_eq!(frame(384., Some(false)), 300.);
+        assert_eq!(frame(600., None), 300.);
+    }
+
     #[cfg(unix)]
     #[test]
     fn mcu_build_result_uses_the_reported_make_exit_code() {
@@ -1589,11 +1692,11 @@ mod tests {
         let ctx = egui::Context::default();
         let tmp = tempfile::tempdir().unwrap();
         let mut shells = Shells::new(Default::default());
-        let _ = ctx.run(Default::default(), |ctx| shells.ui(ctx, tmp.path(), "", &[]));
+        let _ = ctx.run(Default::default(), |ctx| shells.ui(ctx, tmp.path(), "", &[], true));
         assert!(shells.tabs.is_empty());
         shells.s.open = true;
         for _ in 0..2 {
-            let _ = ctx.run(Default::default(), |ctx| shells.ui(ctx, tmp.path(), "", &[]));
+            let _ = ctx.run(Default::default(), |ctx| shells.ui(ctx, tmp.path(), "", &[], true));
         }
         assert_eq!(shells.tabs.len(), 1);
         assert_eq!(shells.tabs[0].cwd, tmp.path());

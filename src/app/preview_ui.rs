@@ -1,6 +1,29 @@
 use super::*;
 use crate::preview::{self, Mode};
 
+pub(super) fn launch_menu(ui: &mut egui::Ui) -> Option<Mode> {
+    let mut choice = None;
+    for mode in Mode::shortcuts() {
+        if ui.button(mode.label()).clicked() {
+            choice = Some(mode);
+            ui.close_menu();
+        }
+    }
+    ui.separator();
+    for (name, tools) in toolbox::groups() {
+        ui.menu_button(name, |ui| {
+            for &tool in tools {
+                let mode = Mode::Tool(tool);
+                if ui.button(mode.label()).clicked() {
+                    choice = Some(mode);
+                    ui.close_menu();
+                }
+            }
+        });
+    }
+    choice
+}
+
 impl App {
     pub(super) fn serial_layout_button(&mut self, ui: &mut egui::Ui) {
         if preview::is_workbench() && ui.button(if self.s.simple_serial { t("完整工作台") } else { t("简洁串口") }).clicked() {
@@ -11,16 +34,26 @@ impl App {
     }
 
     pub(super) fn preview_independent_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(t("独立运行"), |ui| {
-            for (label, mode) in [(t("串口调试"), Mode::Serial), (t("文件比较"), Mode::Compare)] {
-                if ui.button(label).clicked() {
-                    if let Err(err) = preview::spawn(mode) {
-                        self.toast(err.to_string(), ERR());
-                    }
-                    ui.close_menu();
-                }
-            }
-        });
+        ui.menu_button(t("独立运行"), |ui| self.independent_items(ui));
+    }
+
+    pub(super) fn independent_items(&mut self, ui: &mut egui::Ui) {
+        if let Some(mode) = launch_menu(ui) {
+            self.launch_independent(mode);
+        }
+    }
+
+    pub(super) fn launch_independent(&mut self, mode: Mode) {
+        if let Err(err) = preview::spawn(mode) {
+            self.toast(err.to_string(), ERR());
+        }
+    }
+
+    pub(super) fn independent_action(&mut self, ui: &mut egui::Ui, mode: Mode) {
+        if ui.button(t("独立运行")).clicked() {
+            self.launch_independent(mode);
+            ui.close_menu();
+        }
     }
 
     pub(super) fn update_preview_serial(&mut self, ctx: &egui::Context) {

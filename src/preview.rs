@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use eframe::egui;
 
+use crate::app::toolbox::{self, Tool};
 use crate::compareview::{CmpEvt, CompareView};
 use crate::i18n::{t, tf};
 use crate::shellint::{self, Req};
@@ -14,6 +15,8 @@ pub(crate) enum Mode {
     Workbench,
     Serial,
     Compare,
+    Catalog,
+    Tool(Tool),
 }
 
 static MODE: OnceLock<Mode> = OnceLock::new();
@@ -29,11 +32,41 @@ pub(crate) fn is_workbench() -> bool {
 }
 
 impl Mode {
-    fn directory(self) -> &'static str {
+    pub(crate) fn parse(arg: &str) -> Option<Self> {
+        match arg {
+            "--workbench" => Some(Self::Workbench),
+            "--serial-window" => Some(Self::Serial),
+            "--compare-window" => Some(Self::Compare),
+            "--toolbox-window" => Some(Self::Catalog),
+            _ => {
+                let key = arg.strip_prefix("--tool-window=")?;
+                toolbox::groups()
+                    .into_iter()
+                    .flat_map(|(_, tools)| tools)
+                    .copied()
+                    .find(|tool| format!("{tool:?}").eq_ignore_ascii_case(key))
+                    .map(Self::Tool)
+            }
+        }
+    }
+
+    pub(crate) fn directory(self) -> String {
         match self {
-            Self::Workbench => "workbench",
-            Self::Serial => "serial",
-            Self::Compare => "compare",
+            Self::Workbench => "workbench".into(),
+            Self::Serial => "serial".into(),
+            Self::Compare => "compare".into(),
+            Self::Catalog => "catalog".into(),
+            Self::Tool(tool) => format!("tool-{tool:?}").to_ascii_lowercase(),
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Workbench => "QCCOM",
+            Self::Serial => t("独立串口调试"),
+            Self::Compare => t("独立文件比较"),
+            Self::Catalog => t("工具箱"),
+            Self::Tool(tool) => toolbox::tool_text(tool).0,
         }
     }
 
@@ -42,15 +75,24 @@ impl Mode {
             Self::Workbench => 31200,
             Self::Serial => 32300,
             Self::Compare => 33400,
+            Self::Catalog => 34500,
+            Self::Tool(tool) => 35600 + tool as u16 * 512,
         }
     }
 
-    fn argument(self) -> &'static str {
+    pub(crate) fn argument(self) -> String {
         match self {
-            Self::Workbench => "--workbench",
-            Self::Serial => "--serial-window",
-            Self::Compare => "--compare-window",
+            Self::Workbench => "--workbench".into(),
+            Self::Serial => "--serial-window".into(),
+            Self::Compare => "--compare-window".into(),
+            Self::Catalog => "--toolbox-window".into(),
+            Self::Tool(tool) => format!("--tool-window={tool:?}").to_ascii_lowercase(),
         }
+    }
+
+    pub(crate) fn shortcuts() -> [Mode; 7] {
+        let [mqtt, ble, tcp, ssh] = toolbox::MAIN_TOOLS.map(Self::Tool);
+        [Self::Serial, mqtt, ble, tcp, ssh, Self::Compare, Self::Catalog]
     }
 }
 
@@ -86,15 +128,13 @@ fn open_in_workbench(path: &Path) -> std::io::Result<()> {
 pub(crate) fn run(mut args: Vec<String>, explorer: Option<Req>) -> eframe::Result {
     let mut launch = Mode::Workbench;
     args.retain(|arg| {
-        launch = match arg.as_str() {
-            "--workbench" => Mode::Workbench,
-            "--serial-window" => Mode::Serial,
-            "--compare-window" => Mode::Compare,
-            _ => return true,
-        };
+        let Some(selected) = Mode::parse(arg) else { return true };
+        launch = selected;
         false
     });
     let _ = MODE.set(launch);
+    #[cfg(windows)]
+    crate::jump::identify(launch);
     crate::i18n::apply("auto");
     crate::reclaim_updated_slot(&args);
     let startup = explorer.map_or_else(|| shellint::parse_args(&args), |pair| vec![pair]);
@@ -111,14 +151,14 @@ pub(crate) fn run(mut args: Vec<String>, explorer: Option<Req>) -> eframe::Resul
     crate::diagnostics::init(dir.clone(), n);
     let name = match launch {
         Mode::Workbench => tf("QCCOM 预览版", &[]),
-        Mode::Serial => format!("QCCOM · {}", t("独立串口调试")),
-        Mode::Compare => format!("QCCOM · {}", t("独立文件比较")),
+        _ => format!("QCCOM · {}", launch.label()),
     };
     let title = if n == 1 { name } else { format!("{name} ({n})") };
     let size = match launch {
         Mode::Workbench => crate::window::DEFAULT_SIZE,
         Mode::Serial => [900.0, 620.0],
         Mode::Compare => [1140.0, 730.0],
+        Mode::Tool(_) | Mode::Catalog => [1060.0, 700.0],
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -128,7 +168,7 @@ pub(crate) fn run(mut args: Vec<String>, explorer: Option<Req>) -> eframe::Resul
             .with_maximized(launch == Mode::Workbench)
             .with_min_inner_size([480.0, 370.0]),
         persistence_path: Some(dir.join("app.ron")),
-        persist_window: launch == Mode::Compare,
+        persist_window: launch != Mode::Workbench,
         ..Default::default()
     };
     eframe::run_native(
@@ -207,4 +247,21 @@ impl eframe::App for CompareWindow {
             }
         }
     }
+}
+
+#[test]
+fn every_tool_has_a_unique_round_trip_launch_target() {
+    use std::collections::HashSet;
+    let mut dirs = HashSet::new();
+    let mut ports = HashSet::new();
+    let tools = toolbox::groups().into_iter().flat_map(|(_, tools)| tools).copied().map(Mode::Tool);
+    for mode in [Mode::Workbench, Mode::Serial, Mode::Compare, Mode::Catalog].into_iter().chain(tools) {
+        assert!(Mode::parse(&mode.argument()) == Some(mode));
+        assert!(dirs.insert(mode.directory()));
+        let slots = if matches!(mode, Mode::Tool(_)) { 512 } else { 1024 };
+        for n in 1..=slots {
+            assert!(ports.insert(mode.base_port() + n));
+        }
+    }
+    assert!(Mode::parse("--tool-window=../mqtt").is_none());
 }

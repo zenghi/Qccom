@@ -1,6 +1,4 @@
-//! 活动栏「工具箱」页：左边是工具列表，右边是选中的工具。
-//! 最上面是通信调试（TCP / UDP / MQTT / BLE / WebSocket / HTTP API / Modbus 从站），选中后右边就是和串口一样的
-//! 日志、终端、快捷命令；下面是文件服务、网络、计算、显示、总线这些小工具（新工具在 toolbox2.rs）。
+//! 工具箱是启动入口。工具本身独占页面，也可分屏或作为独立进程启动。
 
 use std::sync::{Arc, Mutex};
 
@@ -56,11 +54,10 @@ pub enum Tool {
     Circuit,
 }
 
-pub(super) const MAIN_TOOLS: [Tool; 4] = [Tool::Mqtt, Tool::Ble, Tool::Tcp, Tool::Ssh];
+pub(crate) const MAIN_TOOLS: [Tool; 4] = [Tool::Mqtt, Tool::Ble, Tool::Tcp, Tool::Ssh];
 
 /// 工具列表的分组
-/// 第一组「通信调试」最常用，一直展开；其余分组同一时间只展开一个
-pub(super) fn groups() -> [(&'static str, &'static [Tool]); 7] {
+pub(crate) fn groups() -> [(&'static str, &'static [Tool]); 7] {
     [
         (
             t("通信调试"),
@@ -142,9 +139,7 @@ pub struct ToolboxCfg {
     pub activity_pins: Vec<Tool>,
     /// 最近用过的工具（不含通信调试，最多 4 个）
     pub recent: Vec<Tool>,
-    /// 展开的分组（通信调试之外同一时间只展开一个）
-    pub open_group: usize,
-    /// 顶部标签条上已打开的工具
+    /// 活动栏中已打开的工具
     pub opened: Vec<Tool>,
     /// v1.4 新工具的设置
     pub x: super::toolbox2::Cfg2,
@@ -187,7 +182,6 @@ impl Default for ToolboxCfg {
             favs: vec![],
             activity_pins: vec![],
             recent: vec![],
-            open_group: 0,
             opened: vec![],
             x: Default::default(),
             z: Default::default(),
@@ -216,6 +210,7 @@ pub struct ToolboxUi {
     hid_all: bool,
     /// 工具列表的搜索
     filter: String,
+    independent: bool,
     pub(super) catalog_open: bool,
     pub(super) catalog_focus: bool,
     pub(super) x: super::toolbox2::Ui2,
@@ -240,6 +235,7 @@ impl Default for ToolboxUi {
             hid_st: Arc::new(Mutex::new(Default::default())),
             hid_all: false,
             filter: String::new(),
+            independent: false,
             catalog_open: false,
             catalog_focus: false,
             x: Default::default(),
@@ -277,9 +273,6 @@ impl App {
         if self.s.tb.tool == Tool::Circuit {
             self.circuit_page(ui, compact);
             return;
-        }
-        if !compact {
-            self.tool_tabs(ui);
         }
         self.tick_toolbox2();
         // 网络连接和 API：右边就是调试页那一套（侧边栏、日志、终端、快捷命令）
@@ -328,24 +321,42 @@ impl App {
     }
 
     pub(super) fn toolbox_catalog(&mut self, ctx: &egui::Context) {
-        if !self.tb.catalog_open {
-            return;
-        }
-        let mut open = true;
-        let mut selection = None;
-        let height = (ctx.screen_rect().height() - 100.0).clamp(120.0, 540.0);
-        egui::Window::new(t("工具箱"))
-            .id(egui::Id::new("workspace-tool-catalog"))
-            .open(&mut open)
-            .default_pos(pos2(ACTIVITY_WIDTH + 6.0, 42.0))
-            .default_width(276.0)
-            .max_height(height)
-            .collapsible(false)
-            .show(ctx, |ui| selection = self.toolbox_nav(ui));
-        self.tb.catalog_open = open && selection.is_none() && !ctx.input(|i| i.key_pressed(Key::Escape));
-        if let Some(tool) = selection {
-            self.nav_manual();
-            self.goto_pane(Pane::Tool(tool));
+        let standalone = !crate::preview::is_workbench();
+        let selection = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(20, 14)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t("工具箱")).font(FontId::new(20., bold())).color(TEXT()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !standalone && icon_button(ui, Icon::Close, t("关闭  Esc"), false).clicked() {
+                            self.tb.catalog_open = false;
+                        }
+                        let symbol = ui.allocate_space(vec2(16., 16.)).1;
+                        draw_external(ui.painter(), symbol.center(), TEXT2());
+                        if standalone {
+                            ui.label(RichText::new(t("独立运行")).color(TEXT2()));
+                        } else {
+                            ui.toggle_value(&mut self.tb.independent, t("独立运行"));
+                        }
+                    });
+                });
+                ui.add_space(6.);
+                self.toolbox_nav(ui)
+            })
+            .inner;
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if standalone {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            self.tb.catalog_open = false;
+        } else if let Some(tool) = selection {
+            if standalone || self.tb.independent {
+                self.launch_independent(crate::preview::Mode::Tool(tool));
+            } else {
+                self.tb.catalog_open = false;
+                self.nav_manual();
+                self.goto_pane(Pane::Tool(tool));
+            }
         }
     }
 
@@ -373,21 +384,20 @@ impl App {
             q.split_whitespace().all(|w| hay.contains(w))
         };
         let searching = !q.is_empty();
-        // (标题, 工具, 分组下标：None = 不能折叠)
-        let mut list: Vec<(&str, Vec<Tool>, Option<usize>)> = vec![];
+        let mut list: Vec<(&str, Vec<Tool>)> = vec![];
         if !searching {
             let favs: Vec<Tool> = self.s.tb.favs.clone();
             if !favs.is_empty() {
-                list.push((t("收藏"), favs, None));
+                list.push((t("收藏"), favs));
             }
             // 正在运行的工具（服务器、CAN 等）：不管在哪个分组都列出来，方便切回去
-            let running: Vec<Tool> = all_groups[1..]
+            let running: Vec<Tool> = all_groups[..]
                 .iter()
                 .flat_map(|g| g.1.iter().copied())
                 .filter(|t| self.tool_state(*t) > 0 && !self.s.tb.favs.contains(t))
                 .collect();
             if !running.is_empty() {
-                list.push((t("运行中"), running, None));
+                list.push((t("运行中"), running));
             }
             let recent: Vec<Tool> = self
                 .s
@@ -399,58 +409,61 @@ impl App {
                 .take(4)
                 .collect();
             if !recent.is_empty() {
-                list.push((t("最近使用"), recent, None));
+                list.push((t("最近使用"), recent));
             }
         }
-        for (gi, (g, tools)) in all_groups.iter().enumerate() {
+        for (g, tools) in &all_groups {
             let v: Vec<Tool> = tools.iter().copied().filter(|t| matches(*t)).collect();
             if !v.is_empty() {
-                list.push((g, v, (gi > 0 && !searching).then_some(gi)));
+                list.push((g, v));
             }
         }
         let mut pick = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let mut area = egui::ScrollArea::vertical().id_salt("tool-catalog").auto_shrink([false, false]);
+        if search.changed() {
+            area = area.vertical_scroll_offset(0.);
+        }
+        area.show(ui, |ui| {
             if list.is_empty() {
                 ui.label(RichText::new(t("没有匹配的工具")).color(TEXT3()));
             }
-            for (g, tools, fold) in list {
-                let open = match fold {
-                    Some(gi) => {
-                        let open = self.s.tb.open_group == gi;
-                        if group_header(ui, g, tools.len(), open).clicked() {
-                            self.s.tb.open_group = if open { 0 } else { gi };
-                        }
-                        open
-                    }
-                    None => {
-                        eyebrow(ui, g, "");
-                        true
-                    }
-                };
-                if !open {
-                    continue;
-                }
-                for tool in tools {
-                    let state = self.tool_state(tool);
-                    let r = nav_row(ui, tool_text(tool).0, self.page == Page::Tools && self.s.tb.tool == tool, state);
-                    tool_drag_source(&r, tool);
-                    if r.clicked() {
-                        pick = Some(tool);
-                    }
-                    let fav = self.s.tb.favs.contains(&tool);
-                    r.context_menu(|ui| {
-                        if ui.button(if fav { t("取消收藏") } else { t("收藏到最上面") }).clicked() {
-                            if fav {
-                                self.s.tb.favs.retain(|x| *x != tool);
-                            } else {
-                                self.s.tb.favs.push(tool);
+            let gap = 10.;
+            let cols = ((ui.available_width() + gap) / 285.).floor().clamp(1., 6.) as usize;
+            let width = ((ui.available_width() + gap) / cols as f32 - gap).floor();
+            ui.spacing_mut().item_spacing = vec2(gap, 7.);
+            for (g, tools) in list {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(g).font(FontId::new(14., bold())).color(TEXT()));
+                    ui.label(RichText::new(tools.len().to_string()).color(TEXT3()).size(12.));
+                });
+                for chunk in tools.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        for &tool in chunk {
+                            let (row, out) = nav_row(ui, tool, width, self.tool_state(tool));
+                            if out.on_hover_text(t("独立运行")).clicked() {
+                                self.launch_independent(crate::preview::Mode::Tool(tool));
                             }
-                            ui.close_menu();
+                            tool_drag_source(&row, tool);
+                            if row.clicked() {
+                                pick = Some(tool);
+                            }
+                            let fav = self.s.tb.favs.contains(&tool);
+                            row.context_menu(|ui| {
+                                self.independent_action(ui, crate::preview::Mode::Tool(tool));
+                                if ui.button(if fav { t("取消收藏") } else { t("收藏到最上面") }).clicked() {
+                                    if fav {
+                                        self.s.tb.favs.retain(|x| *x != tool);
+                                    } else {
+                                        self.s.tb.favs.push(tool);
+                                    }
+                                    ui.close_menu();
+                                }
+                            });
+                            row.on_hover_text(format!("{}\n{}", tool_text(tool).1, t("拖到左侧活动栏固定")));
                         }
                     });
-                    r.on_hover_text(t("拖到左侧活动栏固定"));
                 }
-                ui.add_space(8.0);
+                ui.add_space(7.);
             }
         });
         if !q.is_empty() && search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -495,7 +508,6 @@ impl App {
         self.mark_opened(tool);
         let g = group_of(tool);
         if g != 0 {
-            self.s.tb.open_group = g;
             self.s.tb.recent.retain(|t| *t != tool);
             self.s.tb.recent.insert(0, tool);
             self.s.tb.recent.truncate(8);
@@ -508,154 +520,10 @@ impl App {
 
     /// 保留手动打开的工具，直到用户主动关闭。
     fn mark_opened(&mut self, tool: Tool) {
-        if tool == Tool::Circuit || self.s.tb.opened.contains(&tool) {
+        if self.s.tb.opened.contains(&tool) {
             return;
         }
         self.s.tb.opened.push(tool);
-    }
-
-    /// 已打开工具的标签条：两个以上才显示。单击切换，中键或 × 关闭，拖动排序
-    fn tool_tabs(&mut self, ui: &mut egui::Ui) {
-        let cur = self.s.tb.tool;
-        if !self.s.tb.opened.contains(&cur) && cur != Tool::Circuit {
-            self.s.tb.opened.push(cur);
-        }
-        if self.s.tb.opened.len() < 2 {
-            return;
-        }
-        let mut pick: Option<Tool> = None;
-        let mut close: Option<usize> = None;
-        let mut moved: Option<(usize, usize)> = None;
-        egui::TopBottomPanel::top("tool_tabs")
-            .frame(egui::Frame::new().fill(BG0()).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 0 }))
-            .exact_height(34.0)
-            .show_separator_line(true)
-            .show_inside(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.menu_button("▾", |ui| {
-                        ui.set_max_height(320.0);
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            for &tool in &self.s.tb.opened {
-                                if ui.selectable_label(tool == cur, tool_text(tool).0).clicked() {
-                                    pick = Some(tool);
-                                    ui.close_menu();
-                                }
-                            }
-                        });
-                    })
-                    .response
-                    .on_hover_text(t("已打开的工具"));
-                    egui::ScrollArea::horizontal()
-                        .id_salt("main-tool-tabs")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                let tabs = self.s.tb.opened.clone();
-                                let mut rects = vec![];
-                                for (i, tool) in tabs.iter().enumerate() {
-                                    let on = *tool == cur;
-                                    let name = tool_text(*tool).0;
-                                    let state = self.tool_state(*tool);
-                                    let font = FontId::proportional(12.5);
-                                    let gw = ui.painter().layout_no_wrap(name.to_string(), font.clone(), TEXT()).size().x;
-                                    let dot = if state > 0 { 12.0 } else { 0.0 };
-                                    let (r, resp) = ui.allocate_exact_size(vec2(gw + 40.0 + dot, 30.0), Sense::click_and_drag());
-                                    if on && ui.data_mut(|d| d.get_temp::<Tool>(ui.id().with("active-tool"))) != Some(cur) {
-                                        ui.scroll_to_rect(r, None);
-                                        ui.data_mut(|d| d.insert_temp(ui.id().with("active-tool"), cur));
-                                    }
-                                    rects.push(r);
-                                    let p = ui.painter();
-                                    let body = Rect::from_min_max(r.min, pos2(r.max.x, r.max.y + 1.0));
-                                    if on {
-                                        p.rect_filled(body, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, BG1());
-                                        p.hline(r.x_range().shrink(1.0), r.top() + 0.5, st(2.0, ACCENT()));
-                                    } else if resp.hovered() {
-                                        p.rect_filled(body, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, BG2());
-                                    }
-                                    let mut x = r.left() + 12.0;
-                                    if state > 0 {
-                                        p.circle_filled(pos2(x + 3.0, r.center().y), 3.0, OK());
-                                        x += dot;
-                                    }
-                                    p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, name, font, if on { TEXT() } else { TEXT2() });
-                                    let xr = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(16.0, 16.0));
-                                    let over_x = ui.input(|i| i.pointer.hover_pos()).is_some_and(|h| xr.contains(h));
-                                    if on || resp.hovered() {
-                                        if over_x {
-                                            p.rect_filled(xr, CornerRadius::same(4), BG3());
-                                        }
-                                        draw_icon(p, xr.shrink(4.0), Icon::Close, if over_x { TEXT() } else { TEXT3() });
-                                    }
-                                    if resp.clicked() {
-                                        if over_x {
-                                            close = Some(i);
-                                        } else {
-                                            pick = Some(*tool);
-                                        }
-                                    }
-                                    if resp.middle_clicked() {
-                                        close = Some(i);
-                                    }
-                                    if resp.dragged() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                                    }
-                                    if resp.drag_stopped() && self.work.drag.as_ref().is_none_or(|d| !d.live) {
-                                        if let Some(h) = ui.input(|i| i.pointer.interact_pos()) {
-                                            moved = Some((i, h.x as usize));
-                                        }
-                                    }
-                                    let pane = super::work::Pane::Tool(*tool);
-                                    // 在副页面里显示着：标签下面一条虚线
-                                    if self.work.tabs.contains(&pane) {
-                                        let y = r.bottom() - 2.0;
-                                        let mut x = r.left() + 10.0;
-                                        while x < r.right() - 10.0 {
-                                            ui.painter().hline(x..=(x + 3.0).min(r.right() - 10.0), y, st(1.5, ACCENT().gamma_multiply(0.7)));
-                                            x += 6.0;
-                                        }
-                                    }
-                                    // 拖出标签栏 = 放到副页面；右键「在右边打开」
-                                    if resp.dragged() && ui.input(|i| i.pointer.interact_pos()).is_some_and(|h| h.y > r.bottom() + 24.0) && self.work.drag.is_none() {
-                                        if let Some(h) = ui.input(|i| i.pointer.press_origin()) {
-                                            self.work.drag = Some(super::work::DragPane {
-                                                pane,
-                                                from: h,
-                                                live: false,
-                                                file: None,
-                                                own: false,
-                                            });
-                                        }
-                                    }
-                                    resp.context_menu(|ui| self.side_menu(ui, pane));
-                                    resp.on_hover_text(format!("{}\n{}", tool_text(*tool).1, t("拖到右边或下方：放在旁边看")));
-                                }
-                                // 拖动排序：按松手时的 x 找目标位置
-                                if let Some((from, x)) = moved.take() {
-                                    let to = rects.iter().position(|r| (x as f32) < r.center().x).unwrap_or(rects.len()).min(rects.len());
-                                    moved = Some((from, to));
-                                }
-                            });
-                        });
-                });
-            });
-        if let Some((from, to)) = moved {
-            let t_ = self.s.tb.opened.remove(from);
-            let to = if to > from { to - 1 } else { to };
-            self.s.tb.opened.insert(to.min(self.s.tb.opened.len()), t_);
-        }
-        if let Some(i) = close {
-            let t_ = self.s.tb.opened.remove(i);
-            if t_ == cur {
-                if let Some(&next) = self.s.tb.opened.get(i).or_else(|| self.s.tb.opened.get(i.saturating_sub(1))) {
-                    pick = Some(next);
-                }
-            }
-        }
-        if let Some(tool) = pick {
-            self.open_tool(tool);
-        }
     }
 
     // ------------------------------------------------------------ TFTP
@@ -1453,7 +1321,7 @@ impl App {
 
 // ------------------------------------------------------------ 小部件
 
-pub(super) fn tool_text(t_: Tool) -> (&'static str, &'static str) {
+pub(crate) fn tool_text(t_: Tool) -> (&'static str, &'static str) {
     match t_ {
         Tool::Tcp => ("TCP", t("TCP 客户端或服务器，和串口一样看日志、开终端、发快捷命令")),
         Tool::Udp => ("UDP", t("收发 UDP 数据包，每包一行并标出来源")),
@@ -1473,65 +1341,47 @@ pub(super) fn tool_text(t_: Tool) -> (&'static str, &'static str) {
     }
 }
 
-/// 可折叠分组的标题行
-fn group_header(ui: &mut egui::Ui, title: &str, n: usize, open: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-    let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect, R_WIDGET, BG2());
+fn draw_external(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let pen = st(1.4, color);
+    for (x, y, dx, dy) in [(-5., 5., 5., -5.), (5., -5., -2., -5.), (5., -5., 5., 2.)] {
+        p.line_segment([c + vec2(x, y), c + vec2(dx, dy)], pen);
     }
-    crate::codeview::chevron(p, rect.left_center() + vec2(8.0, 0.0), open, TEXT3());
-    p.text(
-        rect.left_center() + vec2(20.0, 0.0),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::new(11.5, bold()),
-        if open { TEXT2() } else { TEXT3() },
-    );
-    p.text(
-        rect.right_center() - vec2(8.0, 0.0),
-        Align2::RIGHT_CENTER,
-        n.to_string(),
-        FontId::new(10.5, FontFamily::Monospace),
-        TEXT3(),
-    );
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    ui.add_space(2.0);
-    resp
 }
 
-fn nav_row(ui: &mut egui::Ui, text: &str, on: bool, state: u8) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click_and_drag());
-    let p = ui.painter();
-    if on {
-        p.rect_filled(rect, R_WIDGET, BG3());
-        p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(2.5, 16.0)), 1.5, ACCENT());
-    } else if resp.hovered() {
-        p.rect_filled(rect, R_WIDGET, BG2());
-    }
-    p.text(
-        rect.left_center() + vec2(12.0, 0.0),
-        Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(13.0),
-        if on { TEXT() } else { TEXT2() },
-    );
-    if state > 0 {
-        let c = rect.right_center() - vec2(10.0, 0.0);
-        let col = if state == 2 { ACCENT() } else { OK() };
-        p.circle_filled(c, if state == 2 { 6.5 } else { 5.5 }, col.gamma_multiply(0.22));
-        p.circle_filled(c, 3.0, col);
-        if state == 2 {
-            ui.ctx().request_repaint_after(Duration::from_millis(400));
+fn nav_row(ui: &mut egui::Ui, tool: Tool, width: f32, state: u8) -> (egui::Response, egui::Response) {
+    let (id, rect) = ui.allocate_space(vec2(width, 62.));
+    let (main, external) = rect.split_left_right_at_x(rect.right() - 34.);
+    let row = ui.interact(main, id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let out = ui.interact(external, id.with("out"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hot = row.hovered() || out.hovered() || row.has_focus() || out.has_focus();
+        p.rect(rect, R_CARD, if hot { BG3() } else { BG2() }, st(1., if hot { LINE_HI() } else { LINE() }), egui::StrokeKind::Inside);
+        let color = match group_of(tool) {
+            0 | 6 => ACCENT(),
+            1 | 4 => pal().debug,
+            2 | 5 => VIOLET(),
+            _ => OK(),
+        };
+        let pos = rect.left_center() + vec2(32., 0.);
+        let badge = Rect::from_center_size(pos, vec2(44., 34.));
+        p.rect_filled(badge, 6., color.gamma_multiply(0.115));
+        p.text(pos, Align2::CENTER_CENTER, tool_mark(tool), FontId::new(11., mono_bold()), color);
+        if state > 0 {
+            p.circle(badge.right_top(), 3.5, if state == 2 { ACCENT() } else { OK() }, st(1.5, BG2()));
         }
+        let (title, desc) = tool_text(tool);
+        for (text, dy, font, color) in [(title, 10., FontId::new(14., bold()), TEXT()), (desc, 33., FontId::proportional(12.), TEXT2())] {
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((main.width() - 65.).max(1.));
+            p.galley(rect.min + vec2(64., dy), p.layout_job(job), color);
+        }
+        if out.hovered() || out.has_focus() {
+            p.rect_filled(Rect::from_center_size(external.center(), vec2(26., 26.)), 5., ACCENT().gamma_multiply(0.12));
+        }
+        draw_external(p, external.center(), if out.hovered() { ACCENT() } else { TEXT3() });
     }
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    ui.add_space(2.0);
-    resp
+    (row, out)
 }
 
 fn tool_drag_source(response: &egui::Response, tool: Tool) {
@@ -1912,7 +1762,7 @@ mod activity_tests {
             result.0 = bar.response.rect.center();
             result.3 = activity_drop(ctx, bar.response.rect);
             egui::CentralPanel::default().show(ctx, |ui| {
-                let row = nav_row(ui, "UDP", false, 0);
+                let (row, _) = nav_row(ui, Tool::Udp, ui.available_width(), 0);
                 tool_drag_source(&row, Tool::Udp);
                 result.1 = row.rect.center();
                 result.2 = row.clicked();

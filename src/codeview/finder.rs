@@ -23,8 +23,46 @@ impl Drop for Task {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Results {
+    #[default]
+    All,
+    Files,
+    Text,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Filters {
+    results: Results,
+    open_only: bool,
+    include: String,
+    exclude: String,
+    case: bool,
+}
+
+impl Filters {
+    fn candidates(&self, files: Vec<PathBuf>, open: &[PathBuf]) -> Vec<PathBuf> {
+        if !self.open_only && self.include.trim().is_empty() && self.exclude.trim().is_empty() {
+            return files;
+        }
+        // Explicit filters also apply to unsaved files. The implicit project
+        // exclusions for text search are applied separately below.
+        cindex::Scope {
+            include: self.include.clone(),
+            exclude: self.exclude.clone(),
+            open_only: self.open_only,
+            gitignore: false,
+            no_build: false,
+            ..Default::default()
+        }
+        .filter(Path::new(""), &files, open)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Finder {
+    filters: Filters,
+    patterns: bool,
     query: String,
     selected: usize,
     previous_focus: Option<egui::Id>,
@@ -111,7 +149,7 @@ impl CodeView {
         self.finder_restore = None;
     }
 
-    fn finder_task(&self, query: String, ctx: egui::Context) -> Task {
+    fn finder_task(&self, query: String, filters: Filters, ctx: egui::Context) -> Task {
         let index = self.index.clone();
         let root = self.root.clone();
         let mut open = Vec::new();
@@ -137,12 +175,23 @@ impl CodeView {
             files.extend(open.iter().cloned());
             files.sort_unstable();
             files.dedup();
-            let paths = ranked_files(&files, query.trim(), &stop);
+            let mut files = filters.candidates(files, &open);
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let paths = if filters.results == Results::Text { vec![] } else { ranked_files(&files, query.trim(), &stop) };
             if stop.load(Ordering::Relaxed) || tx.send(Batch::Files(paths)).is_err() {
                 return;
             }
             ctx.request_repaint();
-            let pat = Pat { q: query, ..Default::default() };
+            if filters.results == Results::Files {
+                return;
+            }
+            let pat = Pat {
+                q: query,
+                case: filters.case,
+                ..Default::default()
+            };
             let re = match pat.compile() {
                 Ok(re) => re,
                 Err(err) => {
@@ -154,7 +203,7 @@ impl CodeView {
             if let Some(root) = &root {
                 files = cindex::Scope::default().filter(root, &files, &[]);
                 // Opening a normally excluded file explicitly makes its buffer searchable.
-                files.extend(open);
+                files.extend(filters.candidates(open.clone(), &open));
                 files.sort_unstable();
                 files.dedup();
             }
@@ -230,12 +279,53 @@ impl CodeView {
                     ctx.request_repaint();
                 }
             }
-            if field.changed() {
+            let filters = &mut finder.filters;
+            let mut changed = false;
+            let mut refocus = false;
+            ui.horizontal_wrapped(|ui| {
+                for (key, label) in [(Results::All, t("全部")), (Results::Files, t("文件")), (Results::Text, t("文本"))] {
+                    refocus |= ui.selectable_value(&mut filters.results, key, label).changed();
+                }
+                ui.separator();
+                refocus |= ui.checkbox(&mut filters.open_only, t("仅已打开")).changed();
+                if filters.results != Results::Files {
+                    refocus |= ui.toggle_value(&mut filters.case, "Aa").on_hover_text(t("区分大小写")).changed();
+                }
+                if ui.selectable_label(finder.patterns, t("筛选")).clicked() {
+                    finder.patterns = !finder.patterns;
+                }
+                if *filters != Filters::default() && ui.small_button(t("重置")).clicked() {
+                    *filters = Filters::default();
+                    refocus = true;
+                }
+            });
+            if finder.patterns {
+                for (name, pattern, hint) in [(t("包含"), &mut filters.include, "src/**, *.h"), (t("排除"), &mut filters.exclude, "build/, *.log")] {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        let r = ui.add(egui::TextEdit::singleline(pattern).hint_text(hint).desired_width(f32::INFINITY));
+                        changed |= r.changed();
+                    });
+                }
+            } else if !filters.include.is_empty() || !filters.exclude.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{}  {}    {}  {}", t("包含"), filters.include, t("排除"), filters.exclude))
+                            .small()
+                            .color(ACCENT()),
+                    )
+                    .truncate(),
+                );
+            }
+            if refocus {
+                field.request_focus();
+            }
+            if field.changed() || changed || refocus {
                 finder.changed(now);
             }
             if let Some(due) = finder.due {
                 if !indexing && !empty && now >= due {
-                    finder.task = Some(self.finder_task(finder.query.clone(), ctx.clone()));
+                    finder.task = Some(self.finder_task(finder.query.clone(), finder.filters.clone(), ctx.clone()));
                     finder.due = None;
                 } else if now < due {
                     ctx.request_repaint_after(Duration::from_secs_f64(due - now));
@@ -256,7 +346,8 @@ impl CodeView {
             if enter && count > 0 && !field.changed() {
                 chosen = Some(finder.selected);
             }
-            let height = ((screen.y - top - 200.0) / 2.0).clamp(22.0, 170.0);
+            let groups = if !finder.files.is_empty() && !finder.text.is_empty() { 2.0 } else { 1.0 };
+            let height = ((screen.y - ui.cursor().top() - 122.0) / groups).clamp(22.0, 340.0 / groups);
             let mut draw = |title: &str, rows: usize, first: usize, file: bool| {
                 if rows == 0 {
                     return;
@@ -267,8 +358,8 @@ impl CodeView {
                 } else {
                     format!("{title} · {rows}")
                 };
-                ui.label(RichText::new(heading).small().strong().color(TEXT2()));
-                egui::ScrollArea::vertical().id_salt(("finder-rows", file, &finder.query)).max_height(height).show(ui, |ui| {
+                let head = ui.label(RichText::new(heading).small().strong().color(TEXT2()));
+                let mut list = egui::ScrollArea::vertical().id_salt(("finder-rows", file, &finder.query)).max_height(height).show(ui, |ui| {
                     ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.spacing_mut().button_padding = vec2(8.0, 5.0);
@@ -307,6 +398,19 @@ impl CodeView {
                         }
                     });
                 });
+                let bottom = list.content_size.y - list.inner_rect.height();
+                if bottom - list.state.offset.y > 0.5 / ui.ctx().pixels_per_point() {
+                    let more = egui::Button::new(RichText::new(t("↓ 更多结果")).small().color(ACCENT())).frame(false).truncate();
+                    let rect = egui::Rect::from_min_size(egui::pos2(list.inner_rect.right() - 108., head.rect.top()), vec2(108., head.rect.height()));
+                    // A separate child keeps the footer after the scroll area, even when
+                    // the paging button is drawn back up on the group heading.
+                    let mut pager = ui.new_child(egui::UiBuilder::new().id_salt(("finder-more", file)).max_rect(rect));
+                    if pager.add_sized(rect.size(), more).clicked() {
+                        list.state.offset.y = (list.state.offset.y + (list.inner_rect.height() - 24.).max(24.)).min(bottom);
+                        list.state.store(ui.ctx(), list.id);
+                        ctx.request_repaint();
+                    }
+                }
             };
             draw(t("文件"), finder.files.len(), 0, true);
             draw(t("文本"), finder.text.len(), finder.files.len(), false);
@@ -335,7 +439,7 @@ impl CodeView {
                 }
             };
             let path = self.root.as_deref().unwrap_or(Path::new("")).join(rel);
-            self.open_finder_result(&path, hit, &finder.query);
+            self.open_finder_result(&path, hit, &finder.query, finder.filters.case);
         } else if pick_folder {
             self.pick_folder();
         } else if modal.should_close() {
@@ -346,7 +450,7 @@ impl CodeView {
         }
     }
 
-    fn open_finder_result(&mut self, path: &Path, line: Option<usize>, query: &str) {
+    fn open_finder_result(&mut self, path: &Path, line: Option<usize>, query: &str, case: bool) {
         self.ts.focus = false;
         self.open_file(path, None);
         let Some(doc) = self.tabs.get_mut(self.active).filter(|d| d.path == path) else { return };
@@ -355,6 +459,7 @@ impl CodeView {
             let start = doc.buf.start(line);
             let pat = Pat {
                 q: query.into(),
+                case,
                 ..Default::default()
             };
             let span = pat.compile().ok().and_then(|re| re.find(doc.buf.line(line)).map(|m| (start + m.start(), start + m.end())));
@@ -422,7 +527,7 @@ mod tests {
                 view.root = None;
                 view.index = None;
             }
-            let task = view.finder_task("gpio".into(), egui::Context::default());
+            let task = view.finder_task("gpio".into(), Filters::default(), egui::Context::default());
             let Batch::Files(files) = task.rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
                 panic!("missing file matches")
             };
@@ -434,7 +539,7 @@ mod tests {
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].path, expected);
             assert_eq!(hits[0].line, 1);
-            view.open_finder_result(&path, Some(hits[0].line as usize), "gpio");
+            view.open_finder_result(&path, Some(hits[0].line as usize), "gpio", false);
             let (1, Some((a, b))) = view.tabs[view.active].goto.unwrap() else {
                 panic!("missing match selection")
             };
@@ -523,5 +628,19 @@ mod tests {
         assert!(view.finder.is_none());
         assert_eq!(view.tabs[0].goto, Some((1, Some((6, 9)))));
         assert!(!view.tabs[0].dirty());
+    }
+
+    #[test]
+    fn filtering_applies_to_both_groups_and_open_files_before_ranking() {
+        let open = vec![PathBuf::from("src/main.c"), "build/generated.c".into()];
+        let all = vec!["src/main.c".into(), "build/generated.c".into(), "lib.c".into(), "src/main.h".into()];
+        let f = Filters {
+            include: "*.c".into(),
+            exclude: "build/".into(),
+            open_only: true,
+            ..Default::default()
+        };
+        assert_eq!(f.candidates(all, &open), [PathBuf::from("src/main.c")]);
+        assert_eq!(f.candidates(open.clone(), &open), [PathBuf::from("src/main.c")]);
     }
 }

@@ -368,7 +368,7 @@ mod serialx;
 mod sess;
 mod sshfiles;
 mod sshview;
-mod toolbox;
+pub(crate) mod toolbox;
 mod toolbox2;
 mod toolbox3;
 mod toolbox4;
@@ -574,13 +574,17 @@ impl App {
             s.rev = SETTINGS_REV;
         }
         i18n::apply(&s.lang);
+        #[cfg(windows)]
+        if crate::instance() == 1 && crate::preview::is_workbench() {
+            crate::jump::register();
+        }
         Self::with_settings(cc, s, args, startup)
     }
 
     fn with_settings(cc: &eframe::CreationContext<'_>, mut s: Settings, args: Vec<String>, startup: Vec<crate::shellint::Req>) -> Self {
         update::cleanup();
-        let standalone_serial = crate::preview::mode() == Some(crate::preview::Mode::Serial);
-        if standalone_serial {
+        let standalone = !crate::preview::is_workbench();
+        if standalone {
             s.auto_update = false;
             s.telemetry = false;
         }
@@ -621,7 +625,7 @@ impl App {
         let gitv = GitView::new(std::mem::take(&mut s.git), cc.egui_ctx.clone());
         let cmpv = crate::compareview::CompareView::new(std::mem::take(&mut s.cmp));
         crate::hub::set_enabled(s.telemetry);
-        if !standalone_serial {
+        if !standalone {
             crate::hub::start_telemetry();
         }
         let mut comm = crate::community::Community::default();
@@ -783,7 +787,7 @@ impl App {
         app.compile_rules();
         app.compile_triggers();
         app.apply_frame();
-        let restore_main = !standalone_serial && open_dir.is_none() && app.open_log.is_none() && app.extra_port.is_none() && startup.is_empty();
+        let restore_main = !standalone && open_dir.is_none() && app.open_log.is_none() && app.extra_port.is_none() && startup.is_empty();
         app.restore_startup_workspace(restore_main);
         if let Some(d) = open_dir {
             app.code.open_root(d);
@@ -797,9 +801,13 @@ impl App {
         for r in startup {
             app.handle_req(r);
         }
-        if standalone_serial {
+        if standalone {
             app.startup_window_frames = 0;
-            app.set_page(Page::Debug);
+            match crate::preview::mode() {
+                Some(crate::preview::Mode::Tool(tool)) => app.open_tool(tool),
+                Some(crate::preview::Mode::Catalog) => app.tb.catalog_focus = true,
+                _ => app.set_page(Page::Debug),
+            }
         } else {
             app.restore_startup_dock();
         }
@@ -4692,7 +4700,7 @@ impl App {
             self.km.poll(ctx, scope, term_focused)
         };
         acts.extend(queued);
-        let acts = self.run_global(ctx, acts);
+        let acts = if crate::preview::is_workbench() { self.run_global(ctx, acts) } else { acts };
         if let Some(slot) = slot {
             self.with_session(slot, |app| app.shortcuts(ctx, &acts, term_focused));
         }
@@ -4787,8 +4795,8 @@ impl App {
                         Act::PageCode => self.set_page(Page::Code),
                         Act::PageGit => self.set_page(Page::Git),
                         Act::PageTools => {
-                            self.tb.catalog_open = true;
-                            self.tb.catalog_focus = true;
+                            self.tb.catalog_open = !self.tb.catalog_open;
+                            self.tb.catalog_focus = self.tb.catalog_open;
                         }
                         _ => self.set_page(Page::Compare),
                     }
@@ -4826,10 +4834,14 @@ impl App {
                 Act::Checksum => self.calc.open = !self.calc.open,
                 Act::NewWindow => self.new_window(),
                 Act::ToggleShell => {
+                    if std::mem::take(&mut self.tb.catalog_open) && self.shells.s.open {
+                        continue;
+                    }
                     let cwd = self.shell_cwd();
                     self.shells.toggle(ctx, &cwd);
                 }
                 Act::NewShell => {
+                    self.tb.catalog_open = false;
                     let cwd = self.shell_cwd();
                     self.shells.new_shell(ctx, None, &cwd);
                 }
@@ -5073,6 +5085,7 @@ impl App {
 
 impl App {
     fn set_page(&mut self, p: Page) {
+        self.tb.catalog_open = false;
         self.work.side_maximized = false;
         if self.page == p {
             return;
@@ -5187,6 +5200,79 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
+    fn activity_status(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("status")
+            .frame(egui::Frame::new().fill(BG0()).inner_margin(egui::Margin::symmetric(14, 4)))
+            .show_separator_line(true)
+            .show(ctx, |ui| self.status_bar(ui));
+        self.ai_ui(ctx);
+        self.shell_menu_notice(ctx);
+        self.send_button_dialog(ctx);
+        self.telemetry_notice(ctx);
+        self.diagnostics.banner(ctx);
+        self.activity_bar(ctx);
+        self.shells.poll(ctx.input(|i| i.focused));
+        let cwd = self.shell_cwd();
+        let mcu_slot = self.serial_sidebar_slot();
+        let mcu_port = self.serial_port_for(mcu_slot).to_owned();
+        self.shells.ui(ctx, &cwd, &mcu_port, &self.ports, !self.tb.catalog_open);
+        for e in std::mem::take(&mut self.shells.events) {
+            match e {
+                ShellEvt::Toast(m) => self.toast(m, WARN()),
+                ShellEvt::Done(title, d) => {
+                    self.toast(tf("「{}」的命令跑完了（用时 {} 秒）", &[&title, &d.as_secs()]), OK());
+                    if !ctx.input(|i| i.focused) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+                    }
+                }
+                ShellEvt::Open(p, line) => {
+                    self.code.open_file(&p, Some((line, None)));
+                    self.reveal(Pane::Code, "shell.open", work::Strength::Strong);
+                }
+                ShellEvt::Task(name, cmd) => self.flash_checkpoint(&name, &cmd),
+                ShellEvt::Command(command) => {
+                    let crate::shell::ShellCommand {
+                        id,
+                        line,
+                        row,
+                        data,
+                        monitor,
+                        build_workspace,
+                    } = command;
+                    if let Some(workspace) = build_workspace {
+                        if let Err(error) = self.code.save_for_mcu_build(&workspace) {
+                            self.toast(error, ERR());
+                            self.reveal(Pane::Code, "mcu.save", work::Strength::Strong);
+                            continue;
+                        }
+                    }
+                    let monitor = monitor.as_deref().and_then(|name| {
+                        if name == mcu_port {
+                            Some(mcu_slot)
+                        } else {
+                            self.serial_tabs.iter().copied().find(|&slot| self.serial_port_for(slot) == name)
+                        }
+                    });
+                    if let Some(releases) = self.lend_port(id, &line, row, monitor) {
+                        self.shells.submit(id, data, releases);
+                        if let Some(slot) = monitor {
+                            self.show_mcu_serial(slot);
+                        }
+                    }
+                }
+                ShellEvt::SelectSerial(port) => {
+                    if self.work.serial_devices_side && self.serial_split_active() {
+                        self.choose_serial_port_in(&port, false, work::SerialTarget::Side);
+                    } else {
+                        self.choose_serial_port(&port, false);
+                    }
+                }
+                ShellEvt::ShowSerialDevices => self.show_mcu_serial(mcu_slot),
+                ShellEvt::MonitorSerial => self.monitor_mcu_serial(mcu_slot),
+            }
+        }
+    }
+
     fn activity_bar(&mut self, ctx: &egui::Context) {
         let bar = egui::SidePanel::left("activity")
             .frame(egui::Frame::new().fill(BG0()).inner_margin(egui::Margin { left: 0, right: 0, top: 8, bottom: 8 }))
@@ -5202,6 +5288,20 @@ impl App {
                     .max_height(nav_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        let logo = activity_item(ui, &format!("QCCOM  ·  {}", t("独立运行")), false, None, |p, center, _| {
+                            p.image(
+                                self.logo.id(),
+                                Rect::from_center_size(center, vec2(28.0, 28.0)),
+                                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                                logo_tint(),
+                            );
+                        });
+                        logo.context_menu(|ui| self.independent_items(ui));
+                        let menu = logo.id.with("launch");
+                        if logo.clicked() {
+                            ui.memory_mut(|m| m.toggle_popup(menu));
+                        }
+                        egui::popup::popup_below_widget(ui, menu, &logo, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| self.independent_items(ui));
                         self.activity_page(ui, Pane::Debug, Icon::Pulse, t("串口"), t("串口调试"));
                         for tool in toolbox::MAIN_TOOLS {
                             self.activity_tool(ui, tool, true);
@@ -5214,8 +5314,13 @@ impl App {
                         ] {
                             self.activity_page(ui, pane, icon, name, tip);
                         }
-                        let catalog = self.tb.catalog_open || (self.page == Page::Tools && !toolbox::MAIN_TOOLS.contains(&self.s.tb.tool));
-                        if activity_label(ui, Icon::Toolbox, t("工具箱"), &self.tools_tip(), catalog, None).clicked() {
+                        let catalog = self.tb.catalog_open;
+                        let entry = activity_label(ui, Icon::Toolbox, t("工具箱"), &self.tools_tip(), catalog, None);
+                        if catalog && self.tb.catalog_focus {
+                            entry.scroll_to_me(None);
+                            ui.data_mut(|d| d.remove::<Pane>(egui::Id::new("active-rail-pane")));
+                        }
+                        if entry.clicked() {
                             self.tb.catalog_open = !self.tb.catalog_open;
                             self.tb.catalog_focus = self.tb.catalog_open;
                         }
@@ -5227,7 +5332,13 @@ impl App {
                         egui::popup::popup_above_or_below_widget(ui, id, &layout, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                             egui::ScrollArea::vertical().max_height((nav_height - 12.0).max(150.0)).show(ui, |ui| self.layout_menu(ui));
                         });
-                        for tool in self.s.tb.activity_pins.clone() {
+                        let mut icons = self.s.tb.activity_pins.clone();
+                        for &tool in &self.s.tb.opened {
+                            if !icons.contains(&tool) {
+                                icons.push(tool);
+                            }
+                        }
+                        for tool in icons {
                             if !toolbox::MAIN_TOOLS.contains(&tool) {
                                 self.activity_tool(ui, tool, false);
                             }
@@ -5237,7 +5348,7 @@ impl App {
                     // 齿轮：设置、命令面板、主题、语言等不常用入口都收在这里
                     let r = activity_button(ui, Icon::Gear, t("管理"), self.page == Page::Settings, None);
                     let tip = format!("{}  {}", t("终端"), self.km.label(Act::ToggleShell));
-                    if activity_button(ui, Icon::Terminal, &tip, self.shells.s.open, None).clicked() {
+                    if activity_button(ui, Icon::Terminal, &tip, self.shells.s.open && !self.tb.catalog_open, None).clicked() {
                         self.pending_acts.push(Act::ToggleShell);
                     }
                     let tip = self.community_tip();
@@ -5327,7 +5438,6 @@ impl App {
                     }
                 });
             });
-        self.toolbox_catalog(ctx);
         if let Some(tool) = toolbox::activity_drop(ctx, bar.response.rect) {
             if self.s.tb.pin_activity(tool) {
                 self.work.layout_changed_at = Some(Instant::now());
@@ -5338,9 +5448,16 @@ impl App {
 
     fn activity_page(&mut self, ui: &mut egui::Ui, pane: Pane, icon: Icon, name: &str, tip: &str) {
         let dot = (pane == Pane::Debug && self.slot_online(0)).then_some(OK());
-        let r = activity_label(ui, icon, name, tip, self.main_pane() == Some(pane), dot);
+        let r = activity_label(ui, icon, name, tip, !self.tb.catalog_open && self.main_pane() == Some(pane), dot);
         self.activity_route(ui, &r, pane);
-        r.context_menu(|ui| self.side_menu(ui, pane));
+        r.context_menu(|ui| {
+            match pane {
+                Pane::Debug => self.independent_action(ui, crate::preview::Mode::Serial),
+                Pane::Compare => self.independent_action(ui, crate::preview::Mode::Compare),
+                _ => {}
+            }
+            self.side_menu(ui, pane);
+        });
     }
 
     fn activity_tool(&mut self, ui: &mut egui::Ui, tool: toolbox::Tool, built_in: bool) {
@@ -5353,13 +5470,21 @@ impl App {
         let (name, desc) = toolbox::tool_text(tool);
         let mark = toolbox::tool_mark(tool);
         let tip = format!("{name}\n{desc}");
-        let r = activity_item(ui, &tip, self.main_pane() == Some(pane), dot, |p, center, color| {
+        let r = activity_item(ui, &tip, !self.tb.catalog_open && self.main_pane() == Some(pane), dot, |p, center, color| {
             p.text(center, Align2::CENTER_CENTER, mark, FontId::new(12.0, mono_bold()), color);
         });
         self.activity_route(ui, &r, pane);
         r.context_menu(|ui| {
+            self.independent_action(ui, crate::preview::Mode::Tool(tool));
             self.side_menu(ui, pane);
-            if !built_in && ui.button(t("从活动栏取消固定")).clicked() {
+            let pinned = self.s.tb.activity_pins.contains(&tool);
+            if !built_in && !pinned && ui.button(t("固定到活动栏")).clicked() {
+                self.s.tb.pin_activity(tool);
+                self.work.layout_changed_at = Some(Instant::now());
+                ui.close_menu();
+            }
+            if !built_in && ui.button(if pinned { t("从活动栏取消固定") } else { t("隐藏图标") }).clicked() {
+                self.s.tb.opened.retain(|&opened| opened != tool);
                 self.s.tb.activity_pins.retain(|&pin| pin != tool);
                 self.work.layout_changed_at = Some(Instant::now());
                 ui.close_menu();
@@ -5368,6 +5493,13 @@ impl App {
     }
 
     fn activity_route(&mut self, ui: &mut egui::Ui, r: &egui::Response, pane: Pane) {
+        if !self.tb.catalog_open && self.main_pane() == Some(pane) {
+            let key = egui::Id::new("active-rail-pane");
+            if ui.data(|d| d.get_temp::<Pane>(key)) != Some(pane) {
+                r.scroll_to_me(None);
+                ui.data_mut(|d| d.insert_temp(key, pane));
+            }
+        }
         if self.side_pane() == Some(pane) {
             ui.painter().vline(r.rect.right() - 3.0, r.rect.y_range().shrink(10.0), st(2.0, ACCENT()));
         }
@@ -5844,6 +5976,12 @@ impl eframe::App for App {
             self.update_preview_serial(ctx);
             return;
         }
+        if crate::preview::mode() == Some(crate::preview::Mode::Catalog) {
+            self.follow_system_theme(ctx);
+            self.toolbox_catalog(ctx);
+            self.paint_toast(ctx);
+            return;
+        }
         self.nav_tick(ctx);
         self.work_tick(ctx);
         // 调试页显示串口；工具箱里选了网络工具就显示那个连接；主页面不用连接时看副页面
@@ -5866,84 +6004,25 @@ impl eframe::App for App {
         self.follow_system_theme(ctx);
         // 键盘归哪一边：在哪边点过就是哪边
         let focus_side = (self.work.side_maximized || self.work.focus_side) && side.is_some() && !self.work.detached;
-        let focus_pane = if focus_side { side } else { self.main_pane() };
+        let focus_pane = if self.tb.catalog_open {
+            None
+        } else if focus_side {
+            side
+        } else {
+            self.main_pane()
+        };
         self.route_command_recording(ctx);
         let queued = std::mem::take(&mut self.pending_acts);
         let acts = self.pane_shortcuts(ctx, focus_pane, queued);
         let (acts, side_acts) = if focus_side { (vec![], acts) } else { (acts, vec![]) };
         self.update_view();
 
-        egui::TopBottomPanel::bottom("status")
-            .frame(egui::Frame::new().fill(BG0()).inner_margin(egui::Margin::symmetric(14, 4)))
-            .show_separator_line(true)
-            .show(ctx, |ui| self.status_bar(ui));
-        self.ai_ui(ctx);
-        self.shell_menu_notice(ctx);
-        self.send_button_dialog(ctx);
-        self.telemetry_notice(ctx);
-        self.diagnostics.banner(ctx);
-        self.activity_bar(ctx);
-        self.shells.poll(ctx.input(|i| i.focused));
-        self.ssh_poll();
-        let cwd = self.shell_cwd();
-        let mcu_slot = self.serial_sidebar_slot();
-        let mcu_port = self.serial_port_for(mcu_slot).to_owned();
-        self.shells.ui(ctx, &cwd, &mcu_port, &self.ports);
-        for e in std::mem::take(&mut self.shells.events) {
-            match e {
-                ShellEvt::Toast(m) => self.toast(m, WARN()),
-                ShellEvt::Done(title, d) => {
-                    self.toast(tf("「{}」的命令跑完了（用时 {} 秒）", &[&title, &d.as_secs()]), OK());
-                    if !ctx.input(|i| i.focused) {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
-                    }
-                }
-                ShellEvt::Open(p, line) => {
-                    self.code.open_file(&p, Some((line, None)));
-                    self.reveal(Pane::Code, "shell.open", work::Strength::Strong);
-                }
-                ShellEvt::Task(name, cmd) => self.flash_checkpoint(&name, &cmd),
-                ShellEvt::Command(command) => {
-                    let crate::shell::ShellCommand {
-                        id,
-                        line,
-                        row,
-                        data,
-                        monitor,
-                        build_workspace,
-                    } = command;
-                    if let Some(workspace) = build_workspace {
-                        if let Err(error) = self.code.save_for_mcu_build(&workspace) {
-                            self.toast(error, ERR());
-                            self.reveal(Pane::Code, "mcu.save", work::Strength::Strong);
-                            continue;
-                        }
-                    }
-                    let monitor = monitor.as_deref().and_then(|name| {
-                        if name == mcu_port {
-                            Some(mcu_slot)
-                        } else {
-                            self.serial_tabs.iter().copied().find(|&slot| self.serial_port_for(slot) == name)
-                        }
-                    });
-                    if let Some(releases) = self.lend_port(id, &line, row, monitor) {
-                        self.shells.submit(id, data, releases);
-                        if let Some(slot) = monitor {
-                            self.show_mcu_serial(slot);
-                        }
-                    }
-                }
-                ShellEvt::SelectSerial(port) => {
-                    if self.work.serial_devices_side && self.serial_split_active() {
-                        self.choose_serial_port_in(&port, false, work::SerialTarget::Side);
-                    } else {
-                        self.choose_serial_port(&port, false);
-                    }
-                }
-                ShellEvt::ShowSerialDevices => self.show_mcu_serial(mcu_slot),
-                ShellEvt::MonitorSerial => self.monitor_mcu_serial(mcu_slot),
-            }
+        if crate::preview::is_workbench() {
+            self.activity_status(ctx);
+        } else {
+            self.send_button_dialog(ctx);
         }
+        self.ssh_poll();
         self.tick_lent();
         // 换了工程：不管在哪一页都要同步（命令行打开文件夹时代码页还没显示）
         let mut projs = vec![];
@@ -5974,24 +6053,30 @@ impl eframe::App for App {
         self.work.serial_tab_rect = None;
         self.work.serial_device_rect = None;
         let side_full = self.work.side_maximized && !self.work.detached && self.side_pane().is_some();
-        self.dock_panel(ctx, &side_acts);
-        self.work.main_rect = (!side_full).then(|| ctx.available_rect());
-        if !side_full {
-            match self.page {
-                Page::Code => self.code.ui(ctx, &acts, &self.km),
-                Page::Git => {
-                    self.gitv.unsaved = self.code.dirty_paths();
-                    self.gitv.sensitive.clone_from(&self.code.s.sensitive);
-                    self.gitv.ui(ctx, &acts);
+        if self.tb.catalog_open {
+            self.work.rect = None;
+            self.work.main_rect = None;
+            self.toolbox_catalog(ctx);
+        } else {
+            self.dock_panel(ctx, &side_acts);
+            self.work.main_rect = (!side_full).then(|| ctx.available_rect());
+            if !side_full {
+                match self.page {
+                    Page::Code => self.code.ui(ctx, &acts, &self.km),
+                    Page::Git => {
+                        self.gitv.unsaved = self.code.dirty_paths();
+                        self.gitv.sensitive.clone_from(&self.code.s.sensitive);
+                        self.gitv.ui(ctx, &acts);
+                    }
+                    Page::Debug => self.debug_page(ctx),
+                    Page::Tools => self.toolbox_page(ctx),
+                    Page::Compare => {
+                        self.compare_tree(ctx);
+                        self.cmpv.ui(ctx);
+                    }
+                    Page::Settings => self.settings_page(ctx),
+                    Page::Community => self.comm.ui(ctx),
                 }
-                Page::Debug => self.debug_page(ctx),
-                Page::Tools => self.toolbox_page(ctx),
-                Page::Compare => {
-                    self.compare_tree(ctx);
-                    self.cmpv.ui(ctx);
-                }
-                Page::Settings => self.settings_page(ctx),
-                Page::Community => self.comm.ui(ctx),
             }
         }
         self.code_events();
@@ -6024,13 +6109,16 @@ impl eframe::App for App {
         // 拖放位置：Windows 拖动过程中收不到鼠标移动，直接问系统光标位置
         let drop_pos = drop_pointer(ctx);
         // 拖到底部终端面板上：把路径插进命令行
+        if self.tb.catalog_open && !dropped.is_empty() {
+            self.tb.catalog_open = false;
+        }
         if !dropped.is_empty() && self.shells.s.open {
             if drop_pos.is_some_and(|h| self.shells.rect.is_some_and(|r| r.contains(h))) {
                 self.shells.insert_paths(&std::mem::take(&mut dropped));
             }
         }
         // 拖到代码页的资源管理器上：复制进指针下面的文件夹（按住 Shift 移动）
-        if !dropped.is_empty() && self.page == Page::Code {
+        if !dropped.is_empty() && self.page == Page::Code && self.work.main_rect.is_some() {
             if let Some(dir) = drop_pos.and_then(|p| self.code.drop_dir_at(p)) {
                 let mv = ctx.input(|i| i.modifiers.shift);
                 let v = std::mem::take(&mut dropped);
@@ -6119,7 +6207,7 @@ fn bounded_sidebar(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
 
 pub(crate) fn brand(ui: &mut egui::Ui, logo: &egui::TextureHandle, extra: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+        let (rect, logo_response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
         let p = ui.painter();
         p.add(
             epaint::Shadow {
@@ -6134,8 +6222,15 @@ pub(crate) fn brand(ui: &mut egui::Ui, logo: &egui::TextureHandle, extra: impl F
         ui.add_space(2.0);
         ui.spacing_mut().item_spacing.x = 0.0;
         let f = FontId::new(16.0, mono_bold());
-        ui.label(RichText::new("QC").font(f.clone()).color(ACCENT()));
-        ui.label(RichText::new("COM").font(f).color(TEXT()));
+        let qc = ui.add(egui::Label::new(RichText::new("QC").font(f.clone()).color(ACCENT())).sense(Sense::click()));
+        let com = ui.add(egui::Label::new(RichText::new("COM").font(f).color(TEXT())).sense(Sense::click()));
+        (logo_response | qc | com).context_menu(|ui| {
+            if let Some(mode) = preview_ui::launch_menu(ui) {
+                if let Err(error) = crate::preview::spawn(mode) {
+                    eprintln!("{error}");
+                }
+            }
+        });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // 版本号点开是“关于”：作者、仓库、协议（开源协议要求保留这些署名）
             let r = egui::Frame::new()

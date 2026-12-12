@@ -30,6 +30,8 @@ mod history;
 mod hub;
 mod i18n;
 mod ime;
+#[cfg(windows)]
+mod jump;
 mod keymap;
 mod logbuf;
 mod lsp;
@@ -96,7 +98,8 @@ pub fn instance() -> u16 {
     INSTANCE
         .get_or_init(|| {
             let base = instance_base_port();
-            for n in 1..=1024u16 {
+            let slots = if matches!(preview::mode(), Some(preview::Mode::Tool(_))) { 512 } else { 1024 };
+            for n in 1..=slots {
                 if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", base + n)) {
                     return (n, Some(l));
                 }
@@ -174,7 +177,7 @@ fn main() -> eframe::Result {
     #[cfg(not(windows))]
     let shell_request: Option<shellint::Req> = None;
     let args = if shell_request.is_some() { Vec::new() } else { args };
-    let independent_tool = args.iter().any(|arg| matches!(arg.as_str(), "--serial-window" | "--compare-window"));
+    let independent_tool = args.iter().any(|arg| matches!(preview::Mode::parse(arg), Some(mode) if mode != preview::Mode::Workbench));
     if (cfg!(feature = "ux-preview") || independent_tool) && args.first().map(String::as_str) != Some("--mcp") {
         return preview::run(args, shell_request);
     }
@@ -196,6 +199,8 @@ fn main() -> eframe::Result {
     if n == 1 {
         shellint::upgrade_associations();
     }
+    #[cfg(windows)]
+    jump::identify(preview::Mode::Workbench);
     let title = if n == 1 { "QCCOM".to_string() } else { format!("QCCOM ({n})") };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

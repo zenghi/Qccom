@@ -101,6 +101,10 @@ Pass an existing device path on the command line when the scanner cannot see it,
 
 ## Reading the log
 
+Enable **Wrap lines** from the toolbar or log context menu to fit long lines to the pane without changing copied or saved data.
+
+Open the serial plot and select a preset or type a window length of 1–86400 seconds. **Save waveform** writes the current window across all channels as a QCAP session or CSV. Long windows may use downsampling. Start streaming to QREC before a run to keep the original numeric samples. Set a duration in seconds up to 7 days, or use 0 and click the red timer to stop manually. Load a time range from large recordings via the capture analyzer's File menu.
+
 - **Colors.** ANSI escape codes are rendered (16 / 256 / true color), so ESP-IDF, Zephyr and Linux kernel logs look as they would in a terminal. Lines are also colored by level: errors get a red tint and a red left bar, warnings get yellow, and level tags such as `[ERROR]`, `E (123) tag:`, `E/tag:`, `<err>`, `<wrn>` and `[INFO]` are highlighted.
 - **Encoding.** UTF-8, GBK / GB2312, ASCII or Latin-1. Changing it re-decodes the whole history.
 - **View.** Text, HEX, or Mixed (text with HEX below).
@@ -120,7 +124,7 @@ Pass an existing device path on the command line when the scanner cannot see it,
 
 ## Sending data
 
-The command bar has two custom send buttons. Click an empty button, enter a name and payload, and save. Click the configured button to send to the active connection. Right-click it to edit. Text uses the current encoding and line ending. HEX sends the specified bytes. The command draft stays in the input field.
+Use **+ Command** to add a button from the current input and HEX setting. In narrow windows, open **More**. The two existing buttons carry over. Click an empty button, enter a name and payload, and save. Click the configured button to send to the active connection. Right-click it to edit or delete it. Text uses the current encoding and line ending. HEX sends the specified bytes. The command draft stays in the input field.
 
 Type in the command bar at the bottom (`Ctrl+K` focuses it) and press **Enter**.
 
@@ -185,6 +189,8 @@ TLS uses the operating system's certificate store on Windows and the Mozilla roo
 - The workbench and independent tools share the local `mqtt-library.json`. Templates and Will messages are plain text. Keep secrets out of them. On Windows opt in to account-bound encryption to remember a password. Otherwise passwords are session-only, including on Linux. You may need to re-enter a password after upgrading.
 
 ## Bluetooth LE
+
+Enable **Minimum RSSI** to filter scan results by received signal strength alongside name and address. At −70 dBm the list includes −70 and −55 dBm, but hides −80 dBm and devices with unknown RSSI.
 
 Open **BLE** from the activity bar and click **Scan**. Nearby devices appear with their name, address, a hint such as *Nordic UART* or the manufacturer, and signal bars with the RSSI. Type in the filter box to narrow the list, or use the filter button to hide devices without a name. Devices not seen for 30 seconds are dimmed.
 

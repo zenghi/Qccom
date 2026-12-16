@@ -40,7 +40,7 @@ impl App {
         if let Some(s) = state {
             if !s.devices.is_empty() {
                 let filter = self.ble_filter.trim().to_lowercase();
-                if ble::visible_devices(&s.devices, &filter, device.named_only).next().is_none() {
+                if ble::visible_devices(&s.devices, &filter, device.named_only, device.min_rssi).next().is_none() {
                     return (t("没有符合条件的设备"), t("调整设备过滤条件").into());
                 }
                 return (t("附近设备"), t("双击连接").into());
@@ -134,6 +134,20 @@ impl App {
         });
         ui.add_space(6.0);
 
+        let threshold = &mut self.s.net.ble.min_rssi;
+        ui.horizontal_wrapped(|ui| {
+            let mut enabled = threshold.is_some();
+            if ui.checkbox(&mut enabled, t("最低信号强度")).changed() {
+                *threshold = enabled.then_some(-70);
+            }
+            if let Some(value) = threshold {
+                ui.add(egui::DragValue::new(value).range(-127..=20).suffix(" dBm"));
+            } else {
+                ui.weak("RSSI");
+            }
+        })
+        .response
+        .on_hover_text(t("仅显示 RSSI 大于或等于设定值的设备，数值越大信号越强"));
         let q = self.ble_filter.trim().to_lowercase();
         let named_only = self.s.net.ble.named_only;
         let mut pick = None;
@@ -141,7 +155,7 @@ impl App {
         {
             let s = shared.lock().unwrap();
             // RSSI、名称更新和设备变旧只更新卡片本身，不改变发现顺序。
-            let mut list = ble::visible_devices(&s.devices, &q, named_only).peekable();
+            let mut list = ble::visible_devices(&s.devices, &q, named_only, self.s.net.ble.min_rssi).peekable();
             if list.peek().is_none() {
                 let msg = if s.err.is_some() {
                     ""

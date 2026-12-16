@@ -315,7 +315,7 @@ impl Lab {
             let _ = tx.send(result);
         });
     }
-    fn input_file(&mut self, compare: bool) {
+    pub(super) fn input_file(&mut self, compare: bool) {
         if self.job.is_some() {
             return;
         }

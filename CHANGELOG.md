@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.1
+
+- Filter BLE scans by minimum RSSI alongside name and address searches.
+- Wrap long log lines to the pane width without altering copied or saved data.
+- Add, edit and delete serial send buttons. Existing button definitions carry over.
+- Customize the serial waveform window up to 24 hours. Save snapshots as QCAP or CSV and record live samples to QREC with optional timed stop.
+
 ## 2.1.0
 
 - Start with simplified serial controls. Switch to the full workspace when advanced options are needed.

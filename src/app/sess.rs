@@ -108,6 +108,7 @@ pub(super) struct Sess {
     sel: Option<(u64, u64)>,
     tsel: Option<TSel>,
     drag_scroll: f32,
+    wrap_index: log_wrap::WrapIndex,
     log_scroll_y: f32,
     log_top: Option<(u64, f32)>,
     at_bottom: bool,
@@ -193,6 +194,7 @@ impl Sess {
             sel: None,
             tsel: None,
             drag_scroll: 0.0,
+            wrap_index: Default::default(),
             log_scroll_y: 0.0,
             log_top: None,
             at_bottom: true,
@@ -312,6 +314,7 @@ impl App {
         swap(&mut self.sel, &mut s.sel);
         swap(&mut self.tsel, &mut s.tsel);
         swap(&mut self.drag_scroll, &mut s.drag_scroll);
+        swap(&mut self.wrap_index, &mut s.wrap_index);
         swap(&mut self.log_scroll_y, &mut s.log_scroll_y);
         swap(&mut self.log_top, &mut s.log_top);
         swap(&mut self.at_bottom, &mut s.at_bottom);

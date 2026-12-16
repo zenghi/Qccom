@@ -387,6 +387,11 @@ impl App {
             self.s.view = if hex { ViewMode::Hex } else { ViewMode::Text };
             self.view_dirty = true;
         }
+        ui.checkbox(&mut self.s.wrap_log, t("自动换行"));
+        ui.toggle_value(&mut self.s.plot.on, t("波形"));
+        if !self.s.plot.on && self.plot.recording() {
+            self.wave_menu(ui);
+        }
         if ui.selectable_label(*show_search, t("搜索日志")).clicked() {
             *show_search = !*show_search;
             self.focus_search = *show_search;
@@ -449,6 +454,7 @@ impl App {
                 self.classic_signals(ui);
                 ui.add_space(4.0);
                 self.send_preview_menu(ui);
+                self.command_strip(ui);
             });
         }
         ui.horizontal_wrapped(|ui| {
@@ -517,6 +523,7 @@ impl App {
         }
         ui.menu_button(t("信号线"), |ui| self.classic_signals(ui));
         ui.menu_button(t("常用命令"), |ui| {
+            ui.set_min_width(220.);
             self.quick_send_buttons(ui);
             self.send_preview_menu(ui);
         });

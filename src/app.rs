@@ -66,6 +66,22 @@ impl LineEnding {
     }
 }
 
+// RON used a tuple for the original fixed pair. Decode both tuple and list
+// through SeqAccess so nested command options retain their enum types.
+fn read_buttons<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<QuickCmd>, D::Error> {
+    struct Buttons;
+    impl<'de> serde::de::Visitor<'de> for Buttons {
+        type Value = Vec<QuickCmd>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a list of send buttons")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            Vec::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+        }
+    }
+    de.deserialize_any(Buttons)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -84,7 +100,9 @@ pub struct Settings {
     pub follow_new_port: bool,
     pub line_ending: LineEnding,
     pub hex_send: bool,
-    pub send_buttons: [QuickCmd; 2],
+    #[serde(deserialize_with = "read_buttons")]
+    pub send_buttons: Vec<QuickCmd>,
+    pub wrap_log: bool,
     /// Startup view for the workbench preview.
     pub simple_serial: bool,
     pub shell_menu_noticed: bool,
@@ -237,7 +255,8 @@ impl Default for Settings {
             follow_new_port: true,
             line_ending: LineEnding::CrLf,
             hex_send: false,
-            send_buttons: Default::default(),
+            send_buttons: vec![QuickCmd::default(); 2],
+            wrap_log: false,
             simple_serial: true,
             shell_menu_noticed: false,
             history: vec![],
@@ -358,6 +377,7 @@ mod dbgtools;
 mod diagnostics;
 mod dock;
 mod lab;
+mod log_wrap;
 mod logx;
 mod minitools;
 mod mqtt_ui;
@@ -438,6 +458,7 @@ pub struct App {
     tsel: Option<TSel>,
     /// 拖选到日志区边缘时每帧滚动的距离
     drag_scroll: f32,
+    wrap_index: log_wrap::WrapIndex,
     log_scroll_y: f32,
     log_top: Option<(u64, f32)>,
 
@@ -692,6 +713,7 @@ impl App {
             sel: None,
             tsel: None,
             drag_scroll: 0.0,
+            wrap_index: Default::default(),
             log_scroll_y: 0.0,
             log_top: None,
             send_text: String::new(),
@@ -1411,6 +1433,7 @@ impl App {
 
     /// 每个连接自己的定时工作：自动重连、速率、定时 / 整组发送、录制（后台连接也跑）
     fn tick_conn(&mut self) {
+        self.tick_wave();
         self.tick_stats();
         // 自动重连：设备重新出现后稍等一下（等驱动就绪）再连
         if let Some((_, since)) = &self.reconnect {
@@ -1486,7 +1509,7 @@ impl App {
         // 新收完的行：应答规则、脚本、波形图
         // 自动应答、脚本、波形图只跟当前显示的连接
         let want = !self.bg && (!self.dock.trig_rt.iter().all(Option::is_none) || self.dock.script.is_some() || self.s.plot.on);
-        if want {
+        if want || self.plot.recording() {
             let texts: Vec<String> = committed
                 .iter()
                 .filter_map(|id| self.buf.get(*id))
@@ -1494,7 +1517,9 @@ impl App {
                 .map(|l| l.plain.clone())
                 .collect();
             for tx in texts {
-                self.on_line(&tx, false);
+                if !self.bg {
+                    self.on_line(&tx, false);
+                }
                 self.plot_line(&tx);
             }
         }
@@ -1543,11 +1568,13 @@ impl App {
             return;
         }
         if self.view_dirty {
+            self.wrap_index.reset();
             self.view_ids.clear();
             self.view_checked = self.buf.dropped;
             self.view_dirty = false;
         }
         while self.view_ids.front().is_some_and(|&id| id < self.buf.dropped) {
+            self.wrap_index.reset();
             self.view_ids.pop_front();
         }
         self.view_checked = self.view_checked.max(self.buf.dropped);
@@ -2078,6 +2105,7 @@ impl App {
         if ansi_changed || level_changed {
             self.repaint_log_windows(ui.ctx());
         }
+        switch_row(ui, &mut self.s.wrap_log, t("自动换行"), t("长日志按窗口宽度折行，不改变原始数据"));
         switch_row(ui, &mut self.auto_scroll, t("自动滚动"), t("新数据到来时自动滚到底部；往上翻时自动停住"));
         switch_row(ui, &mut self.s.show_delta, t("时间差"), t("每行前显示和上一行相隔的时间，看时序很方便"));
         ui.horizontal(|ui| {
@@ -3519,23 +3547,73 @@ impl App {
 
     fn quick_send_buttons(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            for i in 0..2 {
-                let cmd = &self.s.send_buttons[i];
-                let label = if cmd.name.is_empty() { tf("自定义发送 {}", &[&(i + 1)]) } else { cmd.name.clone() };
-                let r = ui.small_button(truncate(&label, 20)).on_hover_text(format!("{}\n{}", cmd.payload, t("右键编辑")));
-                if r.secondary_clicked() || (r.clicked() && cmd.payload.is_empty()) {
-                    self.send_button_edit = Some((i, cmd.clone()));
-                } else if r.clicked() {
-                    self.send_quick(&cmd.clone());
-                }
-            }
+            self.command_strip(ui);
         });
+    }
+
+    fn command_strip(&mut self, ui: &mut egui::Ui) {
+        let count = self.s.send_buttons.len();
+        let mut first_hidden = count;
+        for i in 0..count {
+            let cmd = &self.s.send_buttons[i];
+            let label = if cmd.name.is_empty() { tf("自定义发送 {}", &[&(i + 1)]) } else { truncate(&cmd.name, 20) };
+            let width = ui.fonts(|f| f.layout_no_wrap(label.clone(), FontId::proportional(14.), TEXT()).size().x);
+            if i >= 5 || ui.available_size_before_wrap().x < width + 130.0 {
+                first_hidden = i;
+                break;
+            }
+            let r = ui.push_id(i, |ui| ui.small_button(label)).inner.on_hover_text(format!("{}\n{}", cmd.payload, t("右键编辑")));
+            if r.secondary_clicked() || (r.clicked() && cmd.payload.is_empty()) {
+                self.send_button_edit = Some((i, cmd.clone()));
+            } else if r.clicked() {
+                self.send_quick(&cmd.clone());
+            }
+        }
+        if first_hidden < count {
+            ui.menu_button(format!("+{}", count - first_hidden), |ui| {
+                egui::ScrollArea::vertical().max_height(250.).show(ui, |ui| {
+                    for i in first_hidden..count {
+                        let cmd = &self.s.send_buttons[i];
+                        let label = if cmd.name.is_empty() { tf("自定义发送 {}", &[&(i + 1)]) } else { truncate(&cmd.name, 22) };
+                        let (edit, send) = ui
+                            .push_id(i, |ui| {
+                                ui.horizontal(|ui| {
+                                    let edit = icon_button(ui, Icon::Edit, t("编辑发送按钮"), false).clicked();
+                                    let r = ui.button(label).on_hover_text(&cmd.payload);
+                                    (edit || r.secondary_clicked() || (r.clicked() && cmd.payload.is_empty()), r.clicked())
+                                })
+                                .inner
+                            })
+                            .inner;
+                        if edit {
+                            self.send_button_edit = Some((i, cmd.clone()));
+                            ui.close_menu();
+                        } else if send {
+                            self.send_quick(&cmd.clone());
+                            ui.close_menu();
+                        }
+                    }
+                });
+            });
+        }
+        if ui.small_button(t("+ 命令")).on_hover_text(t("将输入内容添加为发送按钮")).clicked() {
+            self.send_button_edit = Some((
+                count,
+                QuickCmd {
+                    payload: self.send_text.clone(),
+                    hex: self.s.hex_send,
+                    ..Default::default()
+                },
+            ));
+            ui.close_menu();
+        }
     }
 
     fn send_button_dialog(&mut self, ctx: &egui::Context) {
         let Some((slot, cmd)) = self.send_button_edit.as_mut() else { return };
         let mut open = true;
         let mut save = false;
+        let mut remove = false;
         egui::Window::new(t("编辑发送按钮"))
             .id(egui::Id::new("edit-send-button"))
             .open(&mut open)
@@ -3552,12 +3630,26 @@ impl App {
                 if let Err(e) = &bytes {
                     ui.colored_label(ERR(), e);
                 }
-                save = ui.add_enabled(valid && bytes.is_ok(), egui::Button::new(t("保存"))).clicked();
+                ui.horizontal(|ui| {
+                    save = ui.add_enabled(valid && bytes.is_ok(), egui::Button::new(t("保存"))).clicked();
+                    if *slot < self.s.send_buttons.len() {
+                        ui.menu_button(RichText::new(t("删除")).color(ERR()), |ui| {
+                            remove = ui.button(t("确认删除此命令")).clicked();
+                        });
+                    }
+                });
             });
-        if save {
-            self.s.send_buttons[*slot] = cmd.clone();
+        if remove {
+            self.s.send_buttons.remove(*slot);
         }
-        if save || !open {
+        if save {
+            if *slot == self.s.send_buttons.len() {
+                self.s.send_buttons.push(cmd.clone());
+            } else if let Some(current) = self.s.send_buttons.get_mut(*slot) {
+                *current = cmd.clone();
+            }
+        }
+        if save || remove || !open {
             self.send_button_edit = None;
         }
     }
@@ -3940,7 +4032,8 @@ impl App {
             interact_handle_opacity: 0.67,
             ..egui::style::ScrollStyle::floating()
         };
-        let reserved = egui::Vec2::splat(scroll.allocated_width());
+        let wrap = self.s.wrap_log;
+        let reserved = vec2(scroll.allocated_width(), if wrap { 0. } else { scroll.allocated_width() });
         let viewport = Rect::from_min_size(inner.min, (inner.size() - reserved).max(egui::Vec2::ZERO));
         child.spacing_mut().item_spacing = egui::Vec2::ZERO;
         child.spacing_mut().scroll = scroll;
@@ -3952,7 +4045,16 @@ impl App {
         let dragging = self.tsel.is_some_and(|s| s.drag);
         // Virtual rows only measure the lines on screen. Reserving both gutters keeps
         // the viewport stable as scrolling exposes lines of different lengths.
-        let mut sa = egui::ScrollArea::both()
+        let width = (viewport.width() - gutter - 8.).max(1.);
+        let mut index = std::mem::take(&mut self.wrap_index);
+        if wrap {
+            let filtered = self.filtering();
+            index.prepare(&self.s, width, if filtered { 0 } else { self.buf.dropped }, filtered, n);
+        } else {
+            index.reset();
+        }
+        let visual = index.start(n);
+        let mut sa = egui::ScrollArea::new([!wrap, true])
             .auto_shrink([false, false])
             .min_scrolled_width(0.0)
             .min_scrolled_height(0.0)
@@ -3983,7 +4085,7 @@ impl App {
         let mut vis_last: Option<(u64, usize)> = None;
         // —— 快速滚动：Alt+滚轮 十倍速、翻页 / 首尾键、中键自动滚动 ——
         let hovered = ui.rect_contains_pointer(viewport);
-        let max_y = (n as f32 * row_h - viewport.height()).max(0.0);
+        let max_y = (visual as f32 * row_h - viewport.height()).max(0.0);
         let mut want = if dragging {
             Some(self.log_scroll_y + self.drag_scroll)
         } else if self.auto_scroll && self.at_bottom {
@@ -3995,12 +4097,12 @@ impl App {
                     Some(0.0)
                 } else {
                     let row = if open == Some(id) { n.checked_sub(1) } else { self.row_index(id) }?;
-                    Some((row as f32 + fraction) * row_h)
+                    Some((index.start(row) as f32 + fraction.min((index.start(row + 1) - index.start(row)) as f32 - 0.001)) * row_h)
                 }
             })
         };
         if let Some(row) = self.scroll_to.take().and_then(|id| self.row_index(id)) {
-            want = Some(row as f32 * row_h - viewport.height() / 3.0);
+            want = Some(index.start(row) as f32 * row_h - viewport.height() / 3.0);
         }
         if hovered {
             let (alt, dy) = ui.input(|i| (i.modifiers.alt, i.raw_scroll_delta.y));
@@ -4070,23 +4172,36 @@ impl App {
         let now = chrono::Local::now();
         let mut fading = false;
         let mut src_click: Option<(String, usize)> = None;
-        let out = sa.show_rows(&mut child, row_h, n, |ui, range| {
+        let mut measured = Vec::new();
+        let out = sa.show_rows(&mut child, row_h, visual, |ui, range| {
             let min_w = ui.available_width();
-            for i in range {
+            let first = index.logical(range.start);
+            let last = index.logical(range.end.saturating_sub(1)).saturating_add(1).min(n);
+            for i in first..last {
                 let id = self.row_id(i, open);
                 let Some(l) = self.buf.get(id) else { continue };
-                let job = self.line_job(id, l, &font, self.s.log_preset);
+                let mut job = self.line_job(id, l, &font, self.s.log_preset);
+                if wrap {
+                    job.wrap.max_width = width;
+                    job.wrap.break_anywhere = true;
+                }
                 let galley = ui.fonts(|f| f.layout_job(job));
-                let w = min_w.max(gutter + galley.size().x + 24.0);
-                let (_, rect) = ui.allocate_space(vec2(w, row_h));
+                let w = if wrap { min_w } else { min_w.max(gutter + galley.size().x + 24.) };
+                let h = if wrap { ((galley.size().y + 3.) / row_h).ceil().max(1.) as usize } else { 1 };
+                if wrap {
+                    measured.push((i, h));
+                }
+                let skip = range.start.saturating_sub(index.start(i)).min(h - 1);
+                let (_, mut rect) = ui.allocate_space(vec2(w, (h - skip) as f32 * row_h));
+                rect.min.y -= skip as f32 * row_h;
                 let resp = ui.interact(rect, ui.id().with(("log-row", id)), Sense::click_and_drag());
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                let text_pos = pos2(rect.left() + gutter, rect.center().y - galley.size().y / 2.0);
+                let text_pos = pos2(rect.left() + gutter, if wrap { rect.top() + 2. } else { rect.center().y - galley.size().y / 2.0 });
                 let nchars = galley.job.text.chars().count();
-                let char_at = |x: f32| galley.cursor_from_pos(vec2(x - text_pos.x, galley.size().y / 2.0)).ccursor.index.min(nchars);
-                if viewport.y_range().contains(rect.center().y) {
+                let char_at = |pos: egui::Pos2| galley.cursor_from_pos(pos - text_pos).ccursor.index.min(nchars);
+                if viewport.intersects(rect) {
                     vis_first.get_or_insert((id, 0));
                     vis_last = Some((id, nchars));
                 }
@@ -4096,13 +4211,13 @@ impl App {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
                     }
                     if pressed && resp.hovered() && in_text {
-                        press_at = Some((id, char_at(pp.x)));
+                        press_at = Some((id, char_at(pp)));
                     }
                     if down && (rect.top()..rect.bottom()).contains(&pp.y) {
-                        drag_at = Some((id, char_at(pp.x)));
+                        drag_at = Some((id, char_at(pp)));
                     }
                     if resp.double_clicked() && in_text {
-                        let c = char_at(pp.x);
+                        let c = char_at(pp);
                         let chars: Vec<char> = galley.job.text.chars().collect();
                         let is_w = |ch: char| ch.is_alphanumeric() || ch == '_';
                         let (mut a, mut b) = (c.min(chars.len()), c.min(chars.len()));
@@ -4180,12 +4295,18 @@ impl App {
                 }
                 if self.s.show_ln {
                     let lc = if selected || resp.hovered() { TEXT2() } else { TEXT3().gamma_multiply(0.7) };
-                    p.text(pos2(rect.left() + gutter - 12.0, rect.center().y), Align2::RIGHT_CENTER, (id + 1).to_string(), font.clone(), lc);
+                    p.text(
+                        pos2(rect.left() + gutter - 12.0, rect.top() + row_h * 0.5),
+                        Align2::RIGHT_CENTER,
+                        (id + 1).to_string(),
+                        font.clone(),
+                        lc,
+                    );
                 }
                 if l.bookmark {
                     // 书签：行号左边一个小旗
                     let x = rect.left() + 6.0;
-                    let y = rect.center().y;
+                    let y = rect.top() + row_h * 0.5;
                     p.add(Shape::convex_polygon(
                         vec![pos2(x, y - 5.0), pos2(x + 6.0, y - 5.0), pos2(x + 6.0, y + 5.0), pos2(x + 3.0, y + 2.5), pos2(x, y + 5.0)],
                         ACCENT(),
@@ -4196,14 +4317,20 @@ impl App {
                     if id >= sa_id && id <= sb_id {
                         let a = if id == sa_id { sa_i.min(nchars) } else { 0 };
                         let b = if id == sb_id { sb_i.min(nchars) } else { nchars };
-                        let xa = galley.pos_from_ccursor(egui::text::CCursor::new(a)).min.x;
-                        let mut xb = galley.pos_from_ccursor(egui::text::CCursor::new(b)).min.x;
-                        if id != sb_id {
-                            xb += char_w * 0.6; // 换行也算选中
-                        }
-                        if xb > xa {
-                            let r = Rect::from_min_max(pos2(text_pos.x + xa, rect.top() + 1.0), pos2(text_pos.x + xb, rect.bottom() - 1.0));
-                            p.rect_filled(r, 2.0, sel_fill);
+                        let mut offset = 0;
+                        for part in &galley.rows {
+                            let end = offset + part.char_count_excluding_newline();
+                            let left = a.max(offset);
+                            let right = b.min(end);
+                            if left <= right {
+                                let xa = part.x_offset(left - offset);
+                                let xb = part.x_offset(right - offset) + if id != sb_id && end == nchars { char_w * 0.6 } else { 0. };
+                                if xb > xa {
+                                    let r = Rect::from_min_max(text_pos + vec2(xa, part.rect.top() - 1.), text_pos + vec2(xb, part.rect.bottom() + 1.));
+                                    p.rect_filled(r, 2., sel_fill);
+                                }
+                            }
+                            offset += part.char_count_including_newline();
                         }
                     }
                 }
@@ -4212,6 +4339,7 @@ impl App {
                     clicked = Some(id);
                 }
                 resp.context_menu(|ui| {
+                    ui.checkbox(&mut self.s.wrap_log, t("自动换行"));
                     let has_sel = tsel.is_some() || sel.is_some();
                     if has_sel && menu_item(ui, t("复制"), "Ctrl+C") {
                         ctx_cmd = Some(1);
@@ -4380,15 +4508,21 @@ impl App {
         }
         self.log_scroll_y = out.state.offset.y;
         let top = self.log_scroll_y / row_h;
-        let row = top.floor() as usize;
-        self.log_top = (row < n).then(|| (self.row_id(row, open), top.fract()));
+        let row = index.logical(top.floor() as usize);
+        self.log_top = (row < n).then(|| (self.row_id(row, open), top - index.start(row) as f32));
+        for (i, h) in measured {
+            if index.measure(i, h) {
+                ui.ctx().request_repaint();
+            }
+        }
+        self.wrap_index = index;
         self.at_bottom = self.log_scroll_y >= max_y - 1.0;
         if self.at_bottom {
             self.bottom_total = None;
         } else if self.bottom_total.is_none() {
             self.bottom_total = Some(self.buf.total());
         }
-        if n as f32 * row_h > out.inner_rect.height() {
+        if visual as f32 * row_h > out.inner_rect.height() {
             let rect = out.inner_rect.translate(vec2(scroll.bar_inner_margin, 0.0));
             self.overview(ui, rect, n, open);
         }
@@ -7509,6 +7643,37 @@ mod tests {
         assert!(!settings.shell.right_click_paste);
         let saved = serde_json::to_value(&settings).unwrap();
         assert!(saved.get("desktop_keys").is_none());
+    }
+
+    #[test]
+    fn old_fixed_send_buttons_become_a_resizable_list() {
+        #[derive(Default)]
+        struct Storage(String);
+        impl eframe::Storage for Storage {
+            fn get_string(&self, _: &str) -> Option<String> {
+                Some(self.0.clone())
+            }
+            fn set_string(&mut self, _: &str, value: String) {
+                self.0 = value;
+            }
+            fn flush(&mut self) {}
+        }
+        let mut store = Storage(r#"(port:"COM7",send_buttons:((name:"Ping",payload:"AT",ending:Some(CrLf)),(name:"Test",payload:"FE",hex:true)))"#.into());
+        let mut s: Settings = eframe::get_value(&store, "app").unwrap();
+        assert_eq!(s.port, "COM7");
+        assert!(s.send_buttons[0].ending == Some(LineEnding::CrLf));
+        s.send_buttons.push(QuickCmd {
+            payload: "third".into(),
+            ..Default::default()
+        });
+        s.wrap_log = true;
+        eframe::set_value(&mut store, "app", &s);
+        let mut s: Settings = eframe::get_value(&store, "app").unwrap();
+        assert_eq!(s.send_buttons.len(), 3);
+        assert!(s.wrap_log && s.send_buttons[1].hex);
+        s.send_buttons.clear();
+        eframe::set_value(&mut store, "app", &s);
+        assert!(eframe::get_value::<Settings>(&store, "app").unwrap().send_buttons.is_empty());
     }
 
     #[test]

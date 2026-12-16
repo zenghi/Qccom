@@ -3493,7 +3493,7 @@ AI 连接 · MCP	AI connection · MCP								AI connection · MCP
 导出 MDF4	Export MDF4								Export MDF4
 停止采集	Stop acquisition								Stop acquisition
 普通日志	Device messages								Device messages
-隐藏采样行	Hide sample frames in log								Hide sample frames in log
+仅在文本视图隐藏采样行	Hide samples in text view only	僅在文字檢視隱藏取樣行	テキスト表示でのみサンプルを隠す	텍스트 보기에서만 샘플 숨기기	Messwerte nur in Textansicht ausblenden	Masquer les échantillons en vue texte uniquement	Ocultar muestras solo en vista de texto	Скрывать отсчёты только в текстовом виде	Ocultar amostras apenas na visualização de texto
 持续写盘…	Stream to disk…								Stream to disk…
 结束写盘	Finish disk recording								Finish disk recording
 关联固件文件…	Attach firmware identity…								Attach firmware identity…

@@ -101,6 +101,7 @@ pub(super) struct Sess {
     view_ids: VecDeque<u64>,
     view_checked: u64,
     view_dirty: bool,
+    view_hides_samples: bool,
     search_hit: Option<u64>,
     scroll_to: Option<u64>,
     focus_search: bool,
@@ -187,6 +188,7 @@ impl Sess {
             view_ids: VecDeque::new(),
             view_checked: 0,
             view_dirty: true,
+            view_hides_samples: false,
             search_hit: None,
             scroll_to: None,
             focus_search: false,
@@ -307,6 +309,7 @@ impl App {
         swap(&mut self.view_ids, &mut s.view_ids);
         swap(&mut self.view_checked, &mut s.view_checked);
         swap(&mut self.view_dirty, &mut s.view_dirty);
+        swap(&mut self.view_hides_samples, &mut s.view_hides_samples);
         swap(&mut self.search_hit, &mut s.search_hit);
         swap(&mut self.scroll_to, &mut s.scroll_to);
         swap(&mut self.focus_search, &mut s.focus_search);

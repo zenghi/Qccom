@@ -447,6 +447,7 @@ pub struct App {
     view_ids: VecDeque<u64>,
     view_checked: u64,
     view_dirty: bool,
+    view_hides_samples: bool,
     search_hit: Option<u64>,
     scroll_to: Option<u64>,
     focus_search: bool,
@@ -705,6 +706,7 @@ impl App {
             view_ids: VecDeque::new(),
             view_checked: 0,
             view_dirty: true,
+            view_hides_samples: false,
             search_hit: None,
             scroll_to: None,
             focus_search: false,
@@ -980,23 +982,19 @@ impl App {
     }
 
     fn terminal_rx(&mut self, d: Vec<u8>) {
-        let logs = self.instrument_rx(&d);
-        let r = self.tv.feed(logs.as_deref().unwrap_or(&d));
-        if !r.is_empty() {
-            self.send_raw(r);
+        self.instrument_rx(&d);
+        // Never interpret binary float packets as terminal escape sequences.
+        if !self.plot.lab.binary_stream() {
+            let r = self.tv.feed(&d);
+            if !r.is_empty() {
+                self.send_raw(r);
+            }
         }
         self.tools_rx(&d);
         if let Some(b) = self.bridge.as_ref().filter(|_| self.s.transport == Transport::Serial) {
             b.forward(&d);
         }
-        match logs {
-            Some(text) if self.buf.recording_path().is_none() => {
-                if !text.is_empty() {
-                    self.append_rx(text)
-                }
-            }
-            _ => self.append_rx(d),
-        }
+        self.append_rx(d);
     }
 
     fn note_rx(&mut self, len: usize) {
@@ -1211,12 +1209,8 @@ impl App {
                     self.rx_bytes += d.len() as u64;
                     self.last_rx_at = Some(Instant::now());
                     self.rate_acc += d.len() as u64;
-                    let filtered = self.instrument_rx(&d);
-                    let bytes = filtered.as_deref().unwrap_or(&d);
-                    if bytes.is_empty() && self.buf.recording_path().is_none() {
-                        continue;
-                    }
-                    let bytes = if self.buf.recording_path().is_some() { d.as_slice() } else { bytes };
+                    self.instrument_rx(&d);
+                    let bytes = d.as_slice();
                     // 每包一行，前面带上来源（MQTT 主题 / UDP 对方地址）
                     let mut line = self.s.encoding.encode(&format!("\x1b[36m[{tag}]\x1b[0m "));
                     let end = bytes.iter().rposition(|&b| b != b'\r' && b != b'\n').map_or(0, |i| i + 1);
@@ -1546,8 +1540,12 @@ impl App {
 
     // ------------------------------------------------------------ 过滤
 
+    fn hide_text_samples(&self) -> bool {
+        self.s.view == ViewMode::Text && self.plot.lab.hide_text_samples()
+    }
+
     fn filtering(&self) -> bool {
-        !self.s.show_tx || self.s.min_level != Level::None || (self.filter_only && !self.search.is_empty()) || self.rules_filter()
+        !self.s.show_tx || self.s.min_level != Level::None || (self.filter_only && !self.search.is_empty()) || self.rules_filter() || self.hide_text_samples()
     }
 
     fn visible(&self, l: &Line) -> bool {
@@ -1560,10 +1558,18 @@ impl App {
         if self.filter_only && !self.search.is_empty() && find_ci(&l.plain, &self.search).is_none() {
             return false;
         }
+        if self.hide_text_samples() && l.dir == Dir::Rx && crate::capture::hideable_sample(&l.raw) {
+            return false;
+        }
         self.rules_pass(l)
     }
 
     fn update_view(&mut self) {
+        let hide = self.hide_text_samples();
+        if hide != self.view_hides_samples {
+            self.view_hides_samples = hide;
+            self.view_dirty = true;
+        }
         if !self.filtering() {
             return;
         }

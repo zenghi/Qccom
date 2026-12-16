@@ -101,6 +101,8 @@ Pass an existing device path on the command line when the scanner cannot see it,
 
 ## Reading the log
 
+Background acquisition leaves the serial log intact. FireWater ignores AT result codes such as `+CSQ: 27,99`. To reduce clutter, select **Hide samples in text view only** in the capture channel settings. This option starts off for each session and keeps bare numbers visible. It does not filter HEX, mixed view, recordings, events, triggers or scripts.
+
 Enable **Wrap lines** from the toolbar or log context menu to fit long lines to the pane without changing copied or saved data.
 
 Open the serial plot and select a preset or type a window length of 1–86400 seconds. **Save waveform** writes the current window across all channels as a QCAP session or CSV. Long windows may use downsampling. Start streaming to QREC before a run to keep the original numeric samples. Set a duration in seconds up to 7 days, or use 0 and click the red timer to stop manually. Load a time range from large recordings via the capture analyzer's File menu.

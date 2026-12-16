@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.2
+
+- Fix missing serial replies while the capture analyzer is running in the background. Acquisition now observes incoming bytes without removing data from the log, HEX view, event timeline, triggers or scripts.
+- Exclude AT result codes such as `+CSQ: 27,99` from FireWater samples. Make sample hiding an opt-in text view setting for the current session. Existing capture profiles start with all lines visible.
+
 ## 2.1.1
 
 - Filter BLE scans by minimum RSSI alongside name and address searches.

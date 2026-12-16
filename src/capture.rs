@@ -26,39 +26,42 @@ pub struct Decoder {
     pub rejected: u64,
     aligned: bool,
 }
+// Read-only parser shared by acquisition and the optional text-view filter.
+// AT result codes (+CSQ: 27,99 etc.) are messages, not channel labels.
+fn firewater(line: &str, values: &mut [f64; CHANNELS]) -> Option<usize> {
+    let line = line.trim();
+    let (tag, body) = line.split_once(':').unwrap_or(("", line));
+    if tag == "image" || tag.starts_with('+') {
+        return None;
+    }
+    let mut n = 0;
+    for word in body.split(',') {
+        let v = word.trim().parse::<f64>().ok()?;
+        if n == CHANNELS || !v.is_finite() {
+            return None;
+        }
+        values[n] = v;
+        n += 1;
+    }
+    Some(n)
+}
+
+pub fn hideable_sample(raw: &[u8]) -> bool {
+    // Never hide an unfinished line or a bare number (e.g. an IMSI).
+    raw.ends_with(b"\n") && raw.len() <= 4096 && (raw.contains(&b':') || raw.contains(&b',')) && std::str::from_utf8(raw).is_ok_and(|s| firewater(s, &mut [0.; CHANNELS]).is_some())
+}
+
 impl Decoder {
-    pub fn feed(&mut self, protocol: Protocol, bytes: &[u8], mut frame: impl FnMut(&[f64]), mut ordinary: impl FnMut(&[u8])) {
+    pub fn feed(&mut self, protocol: Protocol, bytes: &[u8], mut frame: impl FnMut(&[f64])) {
         let mut values = [0.; CHANNELS];
         match protocol {
             Protocol::RawData => {}
             Protocol::FireWater => {
                 for &b in bytes {
                     if b == b'\n' {
-                        if self.overflow {
-                            ordinary(&self.buf);
-                            ordinary(b"\n");
-                        } else {
-                            let n = std::str::from_utf8(&self.buf).ok().and_then(|line| {
-                                let (tag, body) = line.trim().split_once(':').unwrap_or(("", line.trim()));
-                                if tag == "image" {
-                                    return None;
-                                }
-                                let mut n = 0;
-                                for word in body.split(',') {
-                                    let v = word.trim().parse::<f64>().ok()?;
-                                    if n == CHANNELS || !v.is_finite() {
-                                        return None;
-                                    }
-                                    values[n] = v;
-                                    n += 1;
-                                }
-                                Some(n)
-                            });
-                            if let Some(n) = n {
+                        if !self.overflow {
+                            if let Some(n) = std::str::from_utf8(&self.buf).ok().and_then(|line| firewater(line, &mut values)) {
                                 frame(&values[..n]);
-                            } else {
-                                ordinary(&self.buf);
-                                ordinary(b"\n");
                             }
                         }
                         self.buf.clear();
@@ -66,7 +69,6 @@ impl Decoder {
                     } else {
                         self.buf.push(b);
                         if self.buf.len() == 4096 {
-                            ordinary(&self.buf);
                             self.buf.clear();
                             if !self.overflow {
                                 self.overflow = true;
@@ -413,22 +415,17 @@ mod tests {
             let mut d = Decoder::default();
             let mut count = 0;
             for s in raw.chunks(chunk) {
-                d.feed(
-                    Protocol::JustFloat,
-                    s,
-                    |f| {
-                        assert_eq!(f, &[1.25, -8.]);
-                        count += 1
-                    },
-                    |_| {},
-                );
+                d.feed(Protocol::JustFloat, s, |f| {
+                    assert_eq!(f, &[1.25, -8.]);
+                    count += 1
+                });
             }
             assert_eq!(count, 3);
         }
         let mut d = Decoder::default();
         let mut out = vec![];
         for s in b"d:1,2\r\ntext\n3,4\n".chunks(2) {
-            d.feed(Protocol::FireWater, s, |v| out.push(v.to_vec()), |_| {});
+            d.feed(Protocol::FireWater, s, |v| out.push(v.to_vec()));
         }
         assert_eq!(out, vec![vec![1., 2.], vec![3., 4.]]);
     }

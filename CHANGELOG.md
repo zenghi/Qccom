@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.3
+
+- Fix renaming command groups and scripts in the serial panel. Press Enter or click outside to save, or press Escape to cancel.
+
 ## 2.1.2
 
 - Fix missing serial replies while the capture analyzer is running in the background. Acquisition now observes incoming bytes without removing data from the log, HEX view, event timeline, triggers or scripts.

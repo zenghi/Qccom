@@ -2630,6 +2630,7 @@ impl Editor {
         }
 
         // ---- 文字
+        let syntax = pal::Syntax::current(Some(v.lang));
         let toks = &self.cache.tokens;
         for di in first..last {
             let Row { l, a: ra, b: rb } = disp[di];
@@ -2685,12 +2686,12 @@ impl Editor {
                     ti += 1;
                 }
                 let tok = toks.get(ti).filter(|t| t.0 <= b).map_or(Tok::Text, |t| t.2);
-                let mut color = highlight::color(tok);
+                let mut color = syntax.color(tok);
                 if tok == Tok::Text && is_ident(ch) {
                     if let (Some(sem), Some(t)) = (v.sem, toks.get(ti).filter(|t| t.0 <= b)) {
                         let w = &buf.text[t.0..t.1];
                         if let Some(k) = sem.get(w) {
-                            color = kind_color(*k);
+                            color = kind_color(&syntax, *k);
                         }
                     }
                 }
@@ -3115,7 +3116,7 @@ impl Editor {
                         .tokens
                         .get(self.cache.tokens.partition_point(|x| x.1 <= buf.start(l) + (line.len() - t.len())))
                         .map_or(Tok::Text, |x| x.2);
-                    let c = highlight::minimap_color(tok).gamma_multiply(0.6);
+                    let c = highlight::minimap_color(&syntax, tok).gamma_multiply(0.6);
                     let x0 = mm.left() + 6.0 + (ind as f32 * 0.8).min(28.0);
                     let x1 = (x0 + t.chars().count() as f32 * 0.8).min(mm.right() - 4.0);
                     let y = mm.top() + 4.0 + di as f32 * scale;
@@ -3181,13 +3182,13 @@ impl Editor {
     }
 }
 
-fn kind_color(k: Kind) -> Color32 {
+fn kind_color(syntax: &pal::Syntax, k: Kind) -> Color32 {
     match k {
-        Kind::Func | Kind::Proto => pal::FUNC(),
-        Kind::Macro => pal::MACRO(),
-        Kind::Struct | Kind::Enum | Kind::Typedef | Kind::Class => pal::TY(),
-        Kind::EnumConst => pal::CONST(),
-        Kind::Var => pal::VAR(),
+        Kind::Func | Kind::Proto => syntax.get(pal::Role::FUNC),
+        Kind::Macro => syntax.get(pal::Role::MACRO),
+        Kind::Struct | Kind::Enum | Kind::Typedef | Kind::Class => syntax.get(pal::Role::TY),
+        Kind::EnumConst => syntax.get(pal::Role::CONST),
+        Kind::Var => syntax.get(pal::Role::VAR),
     }
 }
 

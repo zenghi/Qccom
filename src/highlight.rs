@@ -7,7 +7,11 @@ use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use std::{ops::Range, sync::OnceLock};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+mod embedded;
+
+pub mod samples;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Lang {
     C,
     Rust,
@@ -25,6 +29,10 @@ pub enum Lang {
     Kconfig,
     Dts,
     Ld,
+    Lua,
+    Rhai,
+    Verilog,
+    Vhdl,
     Plain,
 }
 
@@ -74,6 +82,10 @@ impl Lang {
             "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" => Lang::Java,
             "bash" | "zsh" => Lang::Shell,
             "properties" | "env" => Lang::Ini,
+            "lua" => Lang::Lua,
+            "rhai" => Lang::Rhai,
+            "v" | "vh" | "sv" | "svh" => Lang::Verilog,
+            "vhd" | "vhdl" => Lang::Vhdl,
             _ => Lang::Plain,
         }
     }
@@ -96,13 +108,18 @@ impl Lang {
             Lang::Kconfig => "Kconfig",
             Lang::Dts => "Device Tree",
             Lang::Ld => t("链接脚本"),
+            Lang::Lua => "Lua",
+            Lang::Rhai => "Rhai",
+            Lang::Verilog => "Verilog / SystemVerilog",
+            Lang::Vhdl => "VHDL",
             Lang::Plain => t("纯文本"),
         }
     }
 
     pub fn completion_words(self) -> impl Iterator<Item = &'static str> {
         let spec = self.spec();
-        spec.kw.iter().chain(spec.ty).chain(spec.consts).copied()
+        let functions = if self == Lang::Rhai { embedded::RHAI_API } else { &[] };
+        spec.kw.iter().chain(spec.ty).chain(spec.consts).chain(functions).copied()
     }
 
     fn spec(self) -> Spec {
@@ -234,6 +251,34 @@ impl Lang {
                 ty: &[],
                 consts: &[],
                 strings: &['"'],
+                ..c_like
+            },
+            Lang::Lua => Spec {
+                line: &["--"],
+                block: Some(("--[[", "]]")),
+                kw: embedded::LUA_KW,
+                consts: &["true", "false", "nil"],
+                ..c_like
+            },
+            Lang::Rhai => Spec {
+                kw: embedded::RHAI_KW,
+                strings: &['"', '\'', '`'],
+                consts: &["true", "false", "this"],
+                ..c_like
+            },
+            Lang::Verilog => Spec {
+                kw: embedded::VERILOG_KW,
+                ty: embedded::VERILOG_TY,
+                strings: &['"'],
+                consts: &["null", "this", "super"],
+                ..c_like
+            },
+            Lang::Vhdl => Spec {
+                line: &["--"],
+                kw: embedded::VHDL_KW,
+                ty: embedded::VHDL_TY,
+                strings: &['"'],
+                consts: &["true", "false", "null"],
                 ..c_like
             },
             Lang::Markdown | Lang::Plain => Spec {
@@ -678,9 +723,13 @@ const MAKE_KW: &[&str] = &[
 
 /// 高亮配色：深色接近 VS Code Dark+，浅色接近 Light+，都和本程序的主题色协调
 pub mod pal {
+    use super::Lang;
     use eframe::egui::Color32;
     use serde::{Deserialize, Serialize};
-    use std::{cell::Cell, collections::BTreeMap};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::BTreeMap,
+    };
 
     macro_rules! palette {
         ($($name:ident: $label:literal, $dark:expr, $light:expr;)*) => {
@@ -771,11 +820,54 @@ pub mod pal {
         }
     }
 
+    pub type Overrides = BTreeMap<Role, [u8; 3]>;
+
+    #[derive(Clone, Default, Serialize, Deserialize)]
+    #[serde(default)]
+    struct LanguageColors {
+        dark: Overrides,
+        light: Overrides,
+    }
+
     #[derive(Clone, Default, Serialize, Deserialize)]
     #[serde(default)]
     pub struct CodeColors {
-        pub dark: BTreeMap<Role, [u8; 3]>,
-        pub light: BTreeMap<Role, [u8; 3]>,
+        pub dark: Overrides,
+        pub light: Overrides,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        languages: BTreeMap<Lang, LanguageColors>,
+    }
+
+    // Resolve overrides once per palette change. Views take a small snapshot
+    // so split editors with different languages never share a mutable mode.
+    #[derive(Clone, Copy)]
+    pub struct Syntax(Resolved);
+
+    thread_local! {
+        static BY_LANGUAGE: RefCell<BTreeMap<Lang, [Resolved; 2]>> = const { RefCell::new(BTreeMap::new()) };
+    }
+
+    impl Role {
+        pub fn syntax(self) -> bool {
+            !matches!(self, Self::CANVAS | Self::GUIDE | Self::GUIDE_ON | Self::BRACKET)
+        }
+    }
+
+    impl Syntax {
+        pub fn current(lang: Option<Lang>) -> Self {
+            let mode = crate::theme::is_light() as usize;
+            let local = lang.and_then(|lang| BY_LANGUAGE.with(|p| p.borrow().get(&lang).map(|v| v[mode])));
+            Self(local.unwrap_or_else(|| ACTIVE.with(|p| p.get()[mode])))
+        }
+
+        pub fn get(&self, role: Role) -> Color32 {
+            let [r, g, b] = self.0[role as usize];
+            Color32::from_rgb(r, g, b)
+        }
+
+        pub fn color(&self, tok: super::Tok) -> Color32 {
+            self.get(super::role(tok))
+        }
     }
 
     #[test]
@@ -801,6 +893,29 @@ pub mod pal {
     }
 
     impl CodeColors {
+        pub fn overrides(&self, lang: Option<Lang>, light: bool) -> Option<&Overrides> {
+            match lang {
+                None => Some(if light { &self.light } else { &self.dark }),
+                Some(lang) => self.languages.get(&lang).map(|v| if light { &v.light } else { &v.dark }),
+            }
+        }
+
+        pub fn update(&mut self, lang: Option<Lang>, light: bool, change: impl FnOnce(&mut Overrides)) {
+            if let Some(lang) = lang {
+                let entry = self.languages.entry(lang).or_default();
+                change(if light { &mut entry.light } else { &mut entry.dark });
+                if entry.dark.is_empty() && entry.light.is_empty() {
+                    self.languages.remove(&lang);
+                }
+            } else {
+                change(if light { &mut self.light } else { &mut self.dark });
+            }
+        }
+
+        pub fn inherited(&self, lang: Option<Lang>, light: bool, role: Role) -> [u8; 3] {
+            lang.and_then(|_| self.overrides(None, light)?.get(&role).copied()).unwrap_or_else(|| role.default_rgb(light))
+        }
+
         pub fn apply(&self) {
             let resolved = std::array::from_fn(|mode| {
                 let overrides = if mode == 1 { &self.light } else { &self.dark };
@@ -810,6 +925,21 @@ pub mod pal {
                 })
             });
             ACTIVE.with(|p| p.set(resolved));
+            BY_LANGUAGE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                cache.clear();
+                for (&lang, overrides) in &self.languages {
+                    let mut colors = resolved;
+                    for (mode, entries) in [&overrides.dark, &overrides.light].into_iter().enumerate() {
+                        for (&role, &rgb) in entries {
+                            if role.syntax() {
+                                colors[mode][role as usize] = rgb;
+                            }
+                        }
+                    }
+                    cache.insert(lang, colors);
+                }
+            });
         }
     }
 }
@@ -831,7 +961,7 @@ pub enum Tok {
     Head,
 }
 
-fn role(t: Tok) -> pal::Role {
+pub fn role(t: Tok) -> pal::Role {
     match t {
         Tok::Text => pal::Role::TEXT,
         Tok::Kw => pal::Role::KW,
@@ -853,16 +983,16 @@ pub fn color(t: Tok) -> Color32 {
     role(t).color()
 }
 
-pub fn minimap_color(t: Tok) -> Color32 {
+pub fn minimap_color(syntax: &pal::Syntax, t: Tok) -> Color32 {
     let role = role(t);
-    let color = role.color();
+    let color = syntax.get(role);
     let [r, g, b] = role.default_rgb(crate::theme::is_light());
     if color != Color32::from_rgb(r, g, b) {
         return color;
     }
     match t {
         Tok::Comment | Tok::Pre | Tok::Kw => color,
-        Tok::Ty => pal::KW(),
+        Tok::Ty => syntax.get(pal::Role::KW),
         _ => crate::theme::TEXT3(),
     }
 }
@@ -1034,6 +1164,13 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
             i = end;
             continue;
         }
+        // 语言专有的记号优先，例如 Lua 的 --[[...]]、Verilog 的 8'hFF。
+        if let Some((len, kind)) = embedded::special(lang, rest) {
+            push(i, i + len, kind);
+            i += len;
+            line_start = false;
+            continue;
+        }
         // 块注释
         if let Some((open, close)) = sp.block {
             if rest.starts_with(open) {
@@ -1093,7 +1230,7 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
             let triple = lang == Lang::Python && rest.len() >= 3 && rest.as_bytes()[1] == q && rest.as_bytes()[2] == q;
             let mut j = i + if triple { 3 } else { 1 };
             while j < n {
-                if b[j] == b'\\' {
+                if b[j] == b'\\' && lang != Lang::Vhdl {
                     j += 2;
                     continue;
                 }
@@ -1117,9 +1254,13 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
             continue;
         }
         // 数字
-        if c.is_ascii_digit() || (c == b'.' && i + 1 < n && b[i + 1].is_ascii_digit()) {
+        let range_dots = matches!(lang, Lang::Lua | Lang::Rhai);
+        if c.is_ascii_digit() || (c == b'.' && i + 1 < n && b[i + 1].is_ascii_digit() && !(range_dots && i > 0 && b[i - 1] == b'.')) {
             let mut j = i + 1;
             while j < n && (b[j].is_ascii_alphanumeric() || b[j] == b'.' || b[j] == b'_' || ((b[j] == b'+' || b[j] == b'-') && matches!(b[j - 1], b'e' | b'E'))) {
+                if range_dots && b[j] == b'.' && b.get(j + 1) == Some(&b'.') {
+                    break;
+                }
                 j += 1;
             }
             push(i, j, Tok::Num);
@@ -1137,6 +1278,13 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
                 k += 1;
             }
             let call = k < n && b[k] == b'(';
+            let in_list = |words: &[&str]| {
+                if lang == Lang::Vhdl {
+                    words.iter().any(|word| w.eq_ignore_ascii_case(word))
+                } else {
+                    words.contains(&w)
+                }
+            };
             let t = if lang == Lang::Xml && (text[..i].ends_with('<') || text[..i].ends_with("</")) {
                 Tok::Ty
             } else if lang == Lang::Xml && b.get(k) == Some(&b'=') {
@@ -1147,15 +1295,15 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
                 } else {
                     Tok::Macro
                 }
-            } else if sp.kw.contains(&w) {
+            } else if in_list(sp.kw) {
                 Tok::Kw
-            } else if sp.ty.contains(&w) || (lang == Lang::C && w.ends_with("_t") && w.len() > 2) {
+            } else if in_list(sp.ty) || (lang == Lang::C && w.ends_with("_t") && w.len() > 2) {
                 Tok::Ty
-            } else if sp.consts.contains(&w) {
+            } else if in_list(sp.consts) {
                 Tok::Const
             } else if lang == Lang::Rust && k < n && b[k] == b'!' {
                 Tok::Macro
-            } else if lang.is_code() && w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && w.chars().any(|c| c.is_ascii_uppercase()) {
+            } else if lang != Lang::Vhdl && lang.is_code() && w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && w.chars().any(|c| c.is_ascii_uppercase()) {
                 Tok::Macro
             } else if call {
                 Tok::Func
@@ -1196,6 +1344,10 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
 }
 
 pub fn layout(text: &str, lang: Lang, font: FontId) -> LayoutJob {
+    layout_with(text, lang, font, pal::Syntax::current(Some(lang)))
+}
+
+pub fn layout_with(text: &str, lang: Lang, font: FontId, syntax: pal::Syntax) -> LayoutJob {
     let mut job = LayoutJob {
         text: text.to_string(),
         ..Default::default()
@@ -1204,7 +1356,7 @@ pub fn layout(text: &str, lang: Lang, font: FontId) -> LayoutJob {
     for (s, e, t) in tokenize(text, lang) {
         let fmt = TextFormat {
             font_id: font.clone(),
-            color: color(t),
+            color: syntax.color(t),
             italics: t == Tok::Comment,
             ..Default::default()
         };
@@ -1220,7 +1372,7 @@ pub fn layout(text: &str, lang: Lang, font: FontId) -> LayoutJob {
             byte_range: 0..text.len(),
             format: TextFormat {
                 font_id: font,
-                color: pal::TEXT(),
+                color: syntax.get(pal::Role::TEXT),
                 ..Default::default()
             },
         });
@@ -1231,6 +1383,34 @@ pub fn layout(text: &str, lang: Lang, font: FontId) -> LayoutJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_colors_inherit_themes_without_leaking_across_panes_or_logs() {
+        use pal::{CodeColors, Role, Syntax};
+        let mut colors: CodeColors = serde_json::from_str(r#"{"dark":{"KW":[1,2,3]},"light":{"KW":[1,2,3]}}"#).unwrap();
+        for light in [true, false] {
+            colors.update(Some(Lang::Python), light, |map| {
+                map.insert(Role::KW, [92, 166, 205]);
+            });
+        }
+        let saved = serde_json::to_string(&colors).unwrap();
+        let mut loaded: CodeColors = serde_json::from_str(&saved).unwrap();
+        loaded.apply();
+        let py = Syntax::current(Some(Lang::Python));
+        let shared = Color32::from_rgb(1, 2, 3);
+        let custom = Color32::from_rgb(92, 166, 205);
+        assert_eq!(Syntax::current(Some(Lang::C)).color(Tok::Kw), shared);
+        assert_eq!(color(Tok::Kw), shared);
+        assert_eq!(py.color(Tok::Kw), custom);
+        assert_eq!(py.color(Tok::Str), color(Tok::Str));
+        assert_eq!(minimap_color(&py, Tok::Kw), custom);
+        assert_eq!(layout("def read():", Lang::Python, FontId::monospace(13.)).sections[0].format.color, custom);
+        loaded.update(Some(Lang::Python), crate::theme::is_light(), |map| map.clear());
+        loaded.apply();
+        assert_eq!(Syntax::current(Some(Lang::Python)).color(Tok::Kw), shared);
+        assert!(!loaded.overrides(Some(Lang::Python), !crate::theme::is_light()).unwrap().is_empty());
+        CodeColors::default().apply();
+    }
 
     #[test]
     fn custom_code_colors_update_cached_tokens_and_layout() {

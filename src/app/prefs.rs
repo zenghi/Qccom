@@ -147,6 +147,10 @@ fn settings_row(ui: &mut egui::Ui, q: &str, title: &str, desc: &str, stacked: bo
 
 /// 这一类里有没有设置项匹配搜索（决定搜索时显示不显示分类标题）
 fn cat_matches(cat: Cat, q: &str) -> bool {
+    if cat == Cat::Editor && search_colors(q) {
+        return true;
+    }
+
     let items: &[&str] = match cat {
         Cat::General => &[
             "界面语言",
@@ -218,6 +222,134 @@ fn cat_matches(cat: Cat, q: &str) -> bool {
         Cat::About => &["关于", "版本", "许可证"],
     };
     q.is_empty() || find_ci(cat.label(), q).is_some() || items.iter().any(|s| find_ci(t(s), q).is_some())
+}
+
+fn search_colors(q: &str) -> bool {
+    use crate::highlight::{pal::Role, samples};
+    !q.is_empty()
+        && (find_ci(t("代码配色"), q).is_some()
+            || find_ci(t("单独设置某种语言的颜色，未改动的项目沿用全局配色。"), q).is_some()
+            || samples::LANGUAGES.iter().any(|l| find_ci(l.name(), q).is_some())
+            || Role::ALL.iter().any(|r| find_ci(r.label(), q).is_some()))
+}
+
+/// One shared color scheme plus per-language token overrides. The editor
+/// background, indentation guides and bracket guides remain global.
+fn syntax_colors(ui: &mut egui::Ui, colors: &mut crate::highlight::pal::CodeColors, font_size: f32) -> bool {
+    use crate::highlight::{
+        self,
+        pal::{Role, Syntax},
+        samples, Lang,
+    };
+    let light = is_light();
+    let id = ui.make_persistent_id("code-color-language");
+    let mut lang = ui.data_mut(|d| d.get_temp::<Option<Lang>>(id)).flatten();
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(if light { t("浅色") } else { t("深色") });
+        egui::ComboBox::from_id_salt(id)
+            .width(174.)
+            .height(340.)
+            .selected_text(lang.map_or_else(|| t("所有语言"), Lang::name))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut lang, None, t("所有语言"));
+                ui.separator();
+                for &option in samples::LANGUAGES {
+                    let custom = colors.overrides(Some(option), light).is_some_and(|v| !v.is_empty());
+                    let label = if custom { format!("{}  •", option.name()) } else { option.name().to_owned() };
+                    ui.selectable_value(&mut lang, Some(option), label);
+                }
+            });
+        ui.data_mut(|d| d.insert_temp(id, lang));
+        let any = colors.overrides(lang, light).is_some_and(|v| !v.is_empty());
+        if ui.add_enabled(any, egui::Button::new(if lang.is_some() { t("重置本语言") } else { t("恢复默认") })).clicked() {
+            colors.update(lang, light, |map| map.clear());
+            changed = true;
+        }
+    });
+    let roles = id.with((lang, light));
+    let mut role = ui.data_mut(|d| d.get_temp::<Role>(roles)).unwrap_or_else(|| match lang {
+        Some(Lang::Json | Lang::Xml) => Role::VAR,
+        Some(Lang::Markdown | Lang::Ini) => Role::HEAD,
+        _ => Role::KW,
+    });
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt(roles).width(124.).selected_text(role.label()).show_ui(ui, |ui| {
+            for &option in Role::ALL {
+                if lang.is_some() && !option.syntax() {
+                    continue;
+                }
+                let modified = colors.overrides(lang, light).is_some_and(|v| v.contains_key(&option));
+                let label = if modified { format!("{}  •", option.label()) } else { option.label().to_string() };
+                ui.selectable_value(&mut role, option, label);
+            }
+        });
+        let inherited = colors.inherited(lang, light, role);
+        let current = colors.overrides(lang, light).and_then(|v| v.get(&role)).copied();
+        let mut rgb = current.unwrap_or(inherited);
+        let picked = ui.color_edit_button_srgb(&mut rgb).changed();
+        let field = roles.with(role as usize);
+        let mut hex = if !picked && !changed && ui.memory(|m| m.has_focus(field)) {
+            ui.data_mut(|d| d.get_temp::<String>(field))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
+        let edited = ui.add(egui::TextEdit::singleline(&mut hex).id(field).desired_width(80.).char_limit(7)).changed();
+        let stripped = hex.strip_prefix('#').unwrap_or(&hex);
+        let valid = stripped.len() == 6 && stripped.bytes().all(|b| b.is_ascii_hexdigit());
+        if edited && valid {
+            let [_, r, g, b] = u32::from_str_radix(stripped, 16).unwrap().to_be_bytes();
+            rgb = [r, g, b];
+        }
+        ui.data_mut(|d| d.insert_temp(field, hex));
+        let reset = ui.add_enabled(current.is_some(), egui::Button::new(t("重置此项"))).clicked();
+        if picked || (edited && valid) || reset {
+            colors.update(lang, light, |map| {
+                if reset || rgb == inherited {
+                    map.remove(&role);
+                } else {
+                    map.insert(role, rgb);
+                }
+            });
+            changed = true;
+        }
+    });
+    if changed {
+        colors.apply();
+    }
+    let syntax = Syntax::current(lang);
+    let background = highlight::pal::CANVAS();
+    let ratio = contrast(luminance(background), luminance(syntax.get(role)));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(t("点击预览中的代码选择配色项")).size(11.5).color(TEXT3()));
+        if role.syntax() && ratio < 4.5 {
+            ui.label(RichText::new(format!("{}  {:.1}∶1", t("对比度偏低"), ratio)).size(11.5).color(WARN()));
+        }
+    });
+    egui::Frame::new().fill(background).corner_radius(6.).inner_margin(9).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let sample = lang.unwrap_or(Lang::C);
+        let text = samples::example(sample);
+        let preview = highlight::layout_with(text, sample, egui::FontId::monospace(font_size), syntax);
+        let (pos, galley, response) = egui::Label::new(preview).wrap().selectable(false).sense(egui::Sense::click()).layout_in_ui(ui);
+        if let Some(p) = response.hover_pos() {
+            let i = galley.cursor_from_pos(p - pos).ccursor.index;
+            if let Some((byte, _)) = text.char_indices().nth(i).filter(|(_, c)| !c.is_whitespace()) {
+                if let Some((_, _, token)) = highlight::tokenize(text, sample).into_iter().find(|(a, b, _)| (*a..*b).contains(&byte)) {
+                    let option = highlight::role(token);
+                    if response.clicked() {
+                        role = option;
+                        ui.ctx().request_repaint();
+                    }
+                    response.on_hover_text(option.label()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+            }
+        }
+        ui.painter().galley(pos, galley, syntax.get(Role::TEXT));
+    });
+    ui.data_mut(|d| d.insert_temp(roles, role));
+    changed
 }
 
 fn font_picker(ui: &mut egui::Ui, id: &str, value: &mut String, kind: FontKind) -> bool {
@@ -902,70 +1034,23 @@ impl App {
     }
 
     fn prefs_editor(&mut self, ui: &mut egui::Ui, q: &str) {
-        settings_row(ui, q, t("代码配色"), t("自定义当前主题的语法高亮颜色"), true, |ui| {
-            use crate::highlight::{self, pal::Role};
-            let light = is_light();
-            ui.vertical(|ui| {
-                let overrides = if light { &mut self.code.s.colors.light } else { &mut self.code.s.colors.dark };
-                let mut changed = false;
-                ui.horizontal(|ui| {
-                    ui.label(if light { t("浅色") } else { t("深色") });
-                    if ui.add_enabled(!overrides.is_empty(), egui::Button::new(t("恢复默认"))).clicked() {
-                        overrides.clear();
-                        changed = true;
+        let color_query = if search_colors(q) { "" } else { q };
+        settings_row(
+            ui,
+            color_query,
+            t("代码配色"),
+            t("单独设置某种语言的颜色，未改动的项目沿用全局配色。"),
+            true,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    if syntax_colors(ui, &mut self.code.s.colors, self.code.s.font_size) {
+                        self.repaint_log_windows(ui.ctx());
+                        ui.ctx().request_repaint();
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    let id = ui.make_persistent_id(("code-color", light));
-                    let mut role = ui.data_mut(|d| d.get_temp::<Role>(id)).unwrap_or(Role::KW);
-                    egui::ComboBox::from_id_salt(id).selected_text(role.label()).show_ui(ui, |ui| {
-                        for &option in Role::ALL {
-                            ui.selectable_value(&mut role, option, option.label());
-                        }
-                    });
-                    ui.data_mut(|d| d.insert_temp(id, role));
-                    let default = role.default_rgb(light);
-                    let mut rgb = overrides.get(&role).copied().unwrap_or(default);
-                    let picked = ui.color_edit_button_srgb(&mut rgb).changed();
-                    let field = id.with(role as usize);
-                    let current = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
-                    let mut hex = if !picked && !changed && ui.memory(|m| m.has_focus(field)) {
-                        ui.data_mut(|d| d.get_temp::<String>(field)).unwrap_or(current)
-                    } else {
-                        current
-                    };
-                    let edited = ui.add(egui::TextEdit::singleline(&mut hex).id(field).desired_width(80.0).char_limit(7)).changed();
-                    let parsed = hex.strip_prefix('#').unwrap_or(&hex);
-                    let valid = parsed.len() == 6 && parsed.bytes().all(|b| b.is_ascii_hexdigit());
-                    if edited && valid {
-                        let bytes = u32::from_str_radix(parsed, 16).unwrap().to_be_bytes();
-                        rgb = [bytes[1], bytes[2], bytes[3]];
-                    }
-                    if picked || (edited && valid) {
-                        if rgb == default {
-                            overrides.remove(&role);
-                        } else {
-                            overrides.insert(role, rgb);
-                        }
-                        changed = true;
-                    }
-                    ui.data_mut(|d| d.insert_temp(field, hex));
-                });
-                if changed {
-                    self.code.s.colors.apply();
-                    self.repaint_log_windows(ui.ctx());
-                    ui.ctx().request_repaint();
-                }
-                egui::Frame::new().fill(highlight::pal::CANVAS()).inner_margin(6).show(ui, |ui| {
-                    let preview = highlight::layout(
-                        "#define LIMIT 8\nint read(int pin) { // ADC\n    return sample(pin, \"adc\", LIMIT);\n}",
-                        highlight::Lang::C,
-                        egui::FontId::monospace(self.code.s.font_size),
-                    );
-                    ui.add(egui::Label::new(preview).wrap());
-                });
-            });
-        });
+            },
+        );
         row(ui, q, t("代码字号"), t("代码浏览器的字体大小（Ctrl+= / Ctrl+- 也可以调）"), |ui| {
             ui.add(egui::Slider::new(&mut self.code.s.font_size, 9.0..=28.0).step_by(0.5));
         });

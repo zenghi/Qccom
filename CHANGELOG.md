@@ -2,6 +2,7 @@
 
 ## 2.1.7
 
+- Customize syntax colors per language and per light or dark theme. Click a token in any of 20 previews to edit its color. Add highlighting and keyword completion for Lua, Rhai, Verilog / SystemVerilog and VHDL.
 - Compare any two commits or a commit with HEAD without switching branches. Reverse the comparison, filter by path and inspect individual diffs. Filter commit history with `author:` or `path:`.
 - Use F1 to exclude a file, directory or extension directly from results, keep search rules for one project, search Git changes and unsaved files, or use whole-word and regular-expression matching. Paste a reference such as `src/main.c:42` to jump to a line.
 - Reopen closed editor tabs with Ctrl+Shift+T and copy a relative path with its line number. Center long-line previews on the match and locate TODO markers in the current buffer.

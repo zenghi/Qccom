@@ -418,6 +418,7 @@ impl App {
         for slot in missing_listeners {
             self.with_session(slot, |app| {
                 if app.sniff.conn.is_some() {
+                    app.drain_serial_recording();
                     app.close_sniff();
                     if app.s.auto_reconnect && app.conn.is_some() {
                         app.sniff.reconnect = Some(Instant::now());
@@ -563,6 +564,7 @@ impl App {
             return;
         }
         let Some(index) = self.serial_tabs.iter().position(|&k| k == slot) else { return };
+        self.with_session(slot, Self::drain_serial_recording);
         self.remove_serial_pane(slot);
         self.serial_tabs.remove(index);
         if slot == self.session_slot {
@@ -1019,6 +1021,11 @@ impl App {
 
     /// 关闭全部连接（退出时）
     pub(super) fn close_all_sessions(&mut self) {
+        for slot in self.serial_tabs.clone() {
+            if slot != self.session_slot && self.sessions[slot].is_some() {
+                self.with_session(slot, Self::drain_serial_recording);
+            }
+        }
         for s in self.sessions.iter_mut().filter_map(Option::take) {
             if let Err(e) = s.finish(self.s.encoding) {
                 eprintln!("Recording write failed on exit: {e}");

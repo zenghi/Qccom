@@ -990,6 +990,7 @@ impl App {
     }
 
     fn disconnect_with(&mut self, cmd: Cmd) {
+        self.drain_serial_recording();
         self.tv.cancel_preedit();
         self.receive_disconnected();
         self.plot.lab.reset_decoder();
@@ -1248,15 +1249,33 @@ impl App {
     }
 
     fn handle_events(&mut self) {
+        self.process_events(false);
+    }
+
+    // An unplug scan, manual stop, or tab close may run before this frame's
+    // serial events. Finish the queued prefix while its generation and writer
+    // are still active. A marker avoids chasing a continuously sending device.
+    fn drain_serial_recording(&mut self) {
+        if self.s.transport != Transport::Serial || self.conn.is_none() {
+            return;
+        }
+        let opening = self.connected.is_none() && self.s.auto_record_serial;
+        if (opening || self.buf.recording_path().is_some()) && self.evt_tx.send(Evt::RecordingBoundary).is_ok() {
+            self.process_events(true);
+        }
+    }
+
+    fn process_events(&mut self, draining: bool) {
         self.configure_recording();
         let started = Instant::now();
-        let accept_serial_data = self.s.transport != Transport::Serial || self.serial_port_present(&self.s.port);
-        for _ in 0..128 {
-            if started.elapsed() >= Duration::from_millis(4) {
+        let accept_serial_data = draining || self.s.transport != Transport::Serial || self.serial_port_present(&self.s.port);
+        for index in 0.. {
+            if !draining && (index >= 128 || started.elapsed() >= Duration::from_millis(4)) {
                 break;
             }
             let Ok(e) = self.evt_rx.try_recv() else { return };
             match e {
+                Evt::RecordingBoundary => return,
                 Evt::Opened(gen, name) if self.is_sniff_gen(gen) && self.sniff.conn.is_some() => {
                     self.sniff.opening_quiet = None;
                     self.buf.sys(tf("监听口 B：{}（显示为 B ›）", &[&name]));
@@ -3445,6 +3464,7 @@ impl App {
     fn toggle_record(&mut self) {
         self.configure_recording();
         if self.buf.recording_path().is_some() {
+            self.drain_serial_recording();
             if self.s.transport == Transport::Serial {
                 self.flush_sniff();
             }

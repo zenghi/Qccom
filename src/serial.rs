@@ -102,6 +102,8 @@ pub enum Cmd {
 }
 
 pub enum Evt {
+    /// Local FIFO marker for consuming the data already queued at a recording boundary.
+    RecordingBoundary,
     /// (连接代号, 端口名)
     Opened(u64, String),
     Data(u64, Vec<u8>),

@@ -192,15 +192,53 @@ mod tests {
         let dir = TempDir::new();
         let mut app = app(&dir);
         open(&mut app, "COM1", b"first");
+        app.evt_tx.send(Evt::Data(app.conn_gen, b"-A".to_vec())).unwrap();
         let side = app.new_serial_log_slot();
         app.use_session(side);
         app.paused = true;
         open(&mut app, "COM2", b"second");
+        app.evt_tx.send(Evt::Data(app.conn_gen, b"-B".to_vec())).unwrap();
         eframe::App::on_exit(&mut app, None);
         let files: Vec<_> = fs::read_dir(&dir.0).unwrap().map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap()).collect();
         assert_eq!(files.len(), 2);
-        assert!(files.iter().any(|s| s.contains(" RX first") && !s.contains(" RX second")));
-        assert!(files.iter().any(|s| s.contains(" RX second") && !s.contains(" RX first")));
+        assert!(files.iter().any(|s| s.contains(" RX first-A") && !s.contains(" RX second")));
+        assert!(files.iter().any(|s| s.contains(" RX second-B") && !s.contains(" RX first")));
+    }
+
+    #[test]
+    fn queued_tail_survives_unplug_disconnect_stop_and_tab_close() {
+        for action in ["unplug", "disconnect", "stop", "close"] {
+            let dir = TempDir::new();
+            let mut app = app(&dir);
+            open(&mut app, "COM3", b"boot\n");
+            let gen = app.conn_gen;
+            app.evt_tx.send(Evt::Data(gen.wrapping_sub(1), b"stale\n".to_vec())).unwrap();
+            // More items than the normal per-frame event limit.
+            for _ in 0..140 {
+                app.evt_tx.send(Evt::Data(gen, b"row\n".to_vec())).unwrap();
+            }
+            app.evt_tx.send(Evt::Data(gen, b"LAST".to_vec())).unwrap();
+            match action {
+                "unplug" => app.on_ports(vec![]),
+                "disconnect" => app.disconnect(),
+                "stop" => app.toggle_record(),
+                _ => {
+                    let slot = app.session_slot;
+                    let other = app.new_serial_log_slot();
+                    app.use_session(other);
+                    app.close_serial_tab(slot);
+                }
+            }
+            app.evt_tx.send(Evt::Data(gen, b"late\n".to_vec())).unwrap();
+            app.handle_events();
+            assert!(app.buf.recording_path().is_none());
+            app.finish_recordings();
+            let file = fs::read_dir(&dir.0).unwrap().next().unwrap().unwrap().path();
+            let log = fs::read_to_string(file).unwrap();
+            assert_eq!(log.matches(" RX row").count(), 140, "{action}");
+            assert_eq!(log.matches(" RX LAST").count(), 1, "{action}");
+            assert!(!log.contains("stale") && !log.contains("late"), "{action}");
+        }
     }
 
     #[test]

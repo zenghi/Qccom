@@ -1,6 +1,8 @@
 //! A searchable, offline tour. Drawings, topic selection and step changes
 //! never use the live session. Only the explicit Open action navigates.
 mod demo;
+mod landscape;
+mod manual;
 mod movie;
 mod steps;
 
@@ -114,56 +116,122 @@ impl Topic {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shelf {
+    Demos,
+    Manual,
+    Tools,
+}
+
+impl Shelf {
+    fn icon(self) -> Icon {
+        match self {
+            Self::Demos => Icon::Play,
+            Self::Manual => Icon::Outline,
+            Self::Tools => Icon::Toolbox,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Demos => wording("动图演示", "Demos"),
+            Self::Manual => wording("使用手册", "Manual"),
+            Self::Tools => t("工具箱"),
+        }
+    }
+}
+
+fn chinese() -> bool {
+    matches!(i18n::current(), 0 | 2)
+}
+
+fn wording(zh: &'static str, en: &'static str) -> &'static str {
+    if chinese() { zh } else { en }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PageRef {
     Demo(Topic),
     Tool(Tool),
+    Chapter(usize),
 }
 
 impl PageRef {
-    fn title(self) -> &'static str {
+    fn shelf(self) -> Shelf {
+        match self {
+            Self::Demo(_) => Shelf::Demos,
+            Self::Tool(_) => Shelf::Tools,
+            Self::Chapter(_) => Shelf::Manual,
+        }
+    }
+
+    fn title(self, manual: &manual::Manual) -> &str {
         match self {
             Self::Demo(topic) => topic.title(),
             Self::Tool(tool) => toolbox::tool_text(tool).0,
+            Self::Chapter(i) => manual.title(i),
         }
     }
+
     fn icon(self) -> Icon {
         match self {
             Self::Demo(topic) => topic.icon(),
             Self::Tool(tool) => Pane::Tool(tool).icon(),
+            Self::Chapter(_) => Icon::Lines,
         }
     }
+
     fn count(self) -> usize {
-        if matches!(self, Self::Tool(_)) {
-            1
-        } else {
-            3
-        }
+        if matches!(self, Self::Demo(_)) { 3 } else { 1 }
     }
 }
 
-fn pages(query: &str) -> Vec<PageRef> {
+const RECIPES: &str = concat!(include_str!("../../assets/tour/communication.tsv"), include_str!("../../assets/tour/engineering.tsv"));
+
+fn recipe(tool: Tool) -> Option<[&'static str; 4]> {
+    let key = format!("{tool:?}");
+    let row = RECIPES.lines().find(|s| s.split_once('\t').is_some_and(|(name, _)| name == key))?;
+    let mut columns = row.split('\t').skip(if chinese() { 1 } else { 5 });
+    Some([columns.next()?, columns.next()?, columns.next()?, columns.next()?])
+}
+
+fn pages(manual: &manual::Manual, shelf: Shelf, query: &str) -> Vec<PageRef> {
     let q = query.trim().to_lowercase();
-    // Search the real launcher catalogue so new tools appear here automatically.
-    let tools = if q.is_empty() {
-        toolbox::groups().iter().flat_map(|(_, group)| group.iter().copied()).collect()
-    } else {
-        toolbox::matching_tools(&q)
-    };
-    let mut result = Vec::with_capacity(TOPICS.len() + tools.len());
-    for topic in TOPICS {
-        if q.is_empty() || topic.matches(&q) || topic.tool().is_some_and(|t| tools.contains(&t)) {
-            result.push(PageRef::Demo(topic));
+    let mut result = Vec::new();
+    let searching = !q.is_empty();
+    let tools = if searching { toolbox::matching_tools(&q) } else { Vec::new() };
+    if searching || shelf == Shelf::Demos {
+        for topic in TOPICS {
+            if !searching || topic.matches(&q) || topic.tool().is_some_and(|t| tools.contains(&t)) {
+                result.push(PageRef::Demo(topic));
+            }
         }
     }
-    for tool in tools {
-        if !TOPICS.iter().any(|t| t.tool() == Some(tool)) {
-            result.push(PageRef::Tool(tool));
+    if searching || shelf == Shelf::Tools {
+        for (group, items) in toolbox::groups() {
+            for &tool in items {
+                if searching && !tools.contains(&tool) {
+                    let (name, desc) = toolbox::tool_text(tool);
+                    let detail = recipe(tool).unwrap_or_default().join(" ");
+                    let key = format!("{group} {tool:?} {name} {desc} {detail}").to_lowercase();
+                    if !q.split_whitespace().all(|term| key.contains(term)) {
+                        continue;
+                    }
+                }
+                result.push(PageRef::Tool(tool));
+            }
         }
     }
-    if !q.is_empty() {
+    if searching || shelf == Shelf::Manual {
+        for i in 0..manual.len() {
+            if !searching || manual.matches(i, &q) {
+                result.push(PageRef::Chapter(i));
+            }
+        }
+    }
+    if searching {
         result.sort_by_key(|p| {
-            let name = p.title().to_lowercase();
+            let name = p.title(manual).to_lowercase();
             if name == q || matches!(p, PageRef::Tool(tool) if toolbox::tool_mark(*tool).eq_ignore_ascii_case(&q)) {
                 0
             } else if name.contains(&q) {
@@ -176,15 +244,26 @@ fn pages(query: &str) -> Vec<PageRef> {
     result
 }
 
+struct Location {
+    shelf: Shelf,
+    query: String,
+    current: usize,
+    step: usize,
+}
+
 pub(super) struct Guide {
     first: bool,
     player: movie::Player,
+    manual: manual::Manual,
+    shelf: Shelf,
+    history: VecDeque<Location>,
     query: String,
     results: Vec<PageRef>,
     current: usize,
     step: usize,
     reveal: bool,
     reveal_step: bool,
+    reset_scroll: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -196,15 +275,22 @@ enum Action {
 
 impl Guide {
     pub(super) fn new(first: bool) -> Self {
+        let manual = manual::Manual::new();
+        let shelf = Shelf::Demos;
+        let results = pages(&manual, shelf, "");
         Self {
             first,
             player: movie::Player::default(),
+            manual,
+            shelf,
+            history: VecDeque::new(),
             query: String::new(),
-            results: pages(""),
+            results,
             current: 0,
             step: 0,
             reveal: false,
             reveal_step: false,
+            reset_scroll: true,
         }
     }
 
@@ -213,12 +299,69 @@ impl Guide {
         self.current = index.min(self.results.len().saturating_sub(1));
         self.step = 0;
         self.reveal = true;
-        self.reveal_step = true;
+        self.reveal_step = false;
+        self.reset_scroll = true;
     }
 
     fn search(&mut self) {
-        self.results = pages(&self.query);
+        self.results = pages(&self.manual, self.shelf, &self.query);
         self.select(0);
+    }
+
+    fn jump(&mut self, shelf: Shelf, target: Option<PageRef>) {
+        if self.history.len() == 24 {
+            self.history.pop_front();
+        }
+        self.history.push_back(Location {
+            shelf: self.shelf,
+            query: std::mem::take(&mut self.query),
+            current: self.current,
+            step: self.step,
+        });
+        self.shelf = shelf;
+        self.search();
+        if let Some(index) = target.and_then(|p| self.results.iter().position(|&r| r == p)) {
+            self.select(index);
+        }
+    }
+
+    fn back(&mut self) {
+        if let Some(loc) = self.history.pop_back() {
+            self.shelf = loc.shelf;
+            self.query = loc.query;
+            self.search();
+            self.select(loc.current);
+            self.step = loc.step;
+        }
+    }
+
+    fn related(&self, page: PageRef) -> Option<PageRef> {
+        match page {
+            PageRef::Demo(topic) => {
+                let (zh, en) = match topic {
+                    Serial => ("串口连接", "Serial connection"),
+                    Recording => ("串口录制与自动保存", "Serial recording and automatic saving"),
+                    Identity => ("设备身份色", "Device colors"),
+                    Wave => ("看日志", "Reading the log"),
+                    Snapshot => ("对比终端快照", "Compare terminal snapshots"),
+                    Mqtt => ("MQTT 配置与发布模板", "MQTT connections and publish presets"),
+                    Ble => ("低功耗蓝牙（BLE）", "Bluetooth LE"),
+                    Network => ("TCP、UDP、MQTT 和 WebSocket", "TCP, UDP, MQTT and WebSocket"),
+                    Ssh => ("SSH 和 Telnet", "SSH and Telnet"),
+                    Code => ("代码浏览器", "Code viewer"),
+                    Syntax => ("代码配色和语法高亮", "Code colors and highlighting"),
+                    Git => ("Git 查看器", "Git viewer"),
+                    Compare => ("比较与合并", "Compare and merge"),
+                    Circuit => ("电路和接线", "Circuits and wiring"),
+                    Layout => ("副页面", "Side page"),
+                    Look => ("主题", "Theme"),
+                    Tools => ("工具箱", "Toolbox"),
+                };
+                (0..self.manual.len()).find(|&i| [zh, en].contains(&self.manual.title(i))).map(PageRef::Chapter)
+            }
+            PageRef::Chapter(_) => TOPICS.into_iter().map(PageRef::Demo).find(|&demo| self.related(demo) == Some(page)),
+            PageRef::Tool(t) => TOPICS.into_iter().find(|topic| topic.tool() == Some(t)).map(PageRef::Demo),
+        }
     }
 
     fn advance(&mut self, forward: bool) -> Action {
@@ -243,220 +386,343 @@ impl Guide {
     }
 
     fn last(&self) -> bool {
-        self.current + 1 >= self.results.len() || (self.query.trim().is_empty() && self.current + 1 == TOPICS.len())
+        self.current + 1 >= self.results.len()
+    }
+
+    fn tabs(&mut self, ui: &mut egui::Ui, width: f32) {
+        let (bar, _) = ui.allocate_exact_size(vec2(width, 34.), Sense::hover());
+        let pad = 3.;
+        let w = (bar.width() - pad * 2.) / 3.;
+        let tools: usize = toolbox::groups().iter().map(|(_, members)| members.len()).sum();
+        let choices = [(Shelf::Demos, TOPICS.len()), (Shelf::Manual, self.manual.len()), (Shelf::Tools, tools)];
+        for (i, (shelf, count)) in choices.into_iter().enumerate() {
+            let r = Rect::from_min_size(bar.min + vec2(i as f32 * (w + pad), 0.), vec2(w, bar.height()));
+            let resp = ui.interact(r, ui.id().with(("shelf", i)), Sense::click());
+            let selected = self.shelf == shelf && self.query.trim().is_empty();
+            let p = ui.painter_at(r);
+            let c = if selected { ink(ACCENT()) } else { TEXT2() };
+            if selected || resp.hovered() {
+                p.rect_filled(r, 7., if selected { BG2().lerp_to_gamma(ACCENT(), 0.12) } else { BG2() });
+            }
+            let mut x = r.left() + 7.;
+            if w > 104. {
+                draw_icon(&p, Rect::from_center_size(pos2(x + 8., r.center().y), vec2(15., 15.)), shelf.icon(), c);
+                x += 21.;
+            }
+            let mut available = r.right() - x - 5.;
+            if w >= 117. {
+                p.text(r.right_center() - vec2(9., 0.), Align2::RIGHT_CENTER, count.to_string(), FontId::monospace(11.), c);
+                available -= 22.;
+            }
+            let font = FontId::new(if w < 92. { 12. } else { 13.5 }, bold());
+            let g = crate::termview::session_label(ui, shelf.name().into(), font, c, available);
+            p.galley(pos2(x, r.center().y - g.size().y * 0.5), g, c);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{} · {count}", shelf.name())).clicked() && !selected {
+                self.jump(shelf, None);
+            }
+        }
+    }
+
+    fn search_box(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
+        let (r, _) = ui.allocate_exact_size(vec2(width, 34.), Sense::hover());
+        ui.painter().rect_filled(r, 7., BG0());
+        ui.painter().rect_stroke(r, 7., st(1., LINE()), egui::StrokeKind::Inside);
+        draw_icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(16., 0.), vec2(14., 14.)), Icon::Search, TEXT3());
+        let area = Rect::from_min_max(r.left_top() + vec2(31., 6.), r.right_bottom() - vec2(32., 4.));
+        let edit = egui::TextEdit::singleline(&mut self.query)
+            .hint_text(t("搜索功能、工具或快捷键"))
+            .frame(false)
+            .desired_width(area.width());
+        let response = ui.put(area, edit);
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            response.request_focus();
+        }
+        if response.has_focus() {
+            focus_ring(ui, r, 7., ACCENT());
+        }
+        let clear = if self.query.is_empty() {
+            false
+        } else {
+            let x = Rect::from_center_size(r.right_center() - vec2(15., 0.), vec2(24., 24.));
+            let resp = ui.interact(x, ui.id().with("reset-search"), Sense::click());
+            draw_icon(ui.painter(), x.shrink(6.), Icon::Close, if resp.hovered() { TEXT() } else { TEXT3() });
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t("清空搜索")).clicked()
+        };
+        if clear {
+            self.query.clear();
+            response.request_focus();
+        }
+        if clear || response.changed() {
+            self.search();
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+            self.select(self.current + 1);
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
+            self.select(self.current.saturating_sub(1));
+        }
+        response.has_focus()
     }
 
     fn list(&mut self, ui: &mut egui::Ui, height: f32) {
+        let searching = !self.query.trim().is_empty();
         egui::ScrollArea::vertical().id_salt("tour-pages").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.;
+            let mut previous = None;
             for i in 0..self.results.len() {
                 let page = self.results[i];
-                if i == TOPICS.len() && self.query.is_empty() {
-                    ui.add_space(6.);
-                    ui.label(RichText::new(t("工具箱")).size(12.).color(TEXT3()));
+                if !searching {
+                    let group = match page {
+                        PageRef::Tool(tool) => Some(toolbox::groups()[toolbox::group_of(tool)].0),
+                        PageRef::Demo(Serial) => Some(wording("设备调试", "Devices")),
+                        PageRef::Demo(Mqtt) => Some(t("通信调试")),
+                        PageRef::Demo(Code) => Some(wording("开发与协作", "Development")),
+                        PageRef::Demo(Circuit) => Some(wording("工作台", "Workspace")),
+                        _ => None,
+                    };
+                    if let Some(name) = group.filter(|g| previous != Some(*g)) {
+                        ui.add_space(if i == 0 { 2. } else { 7. });
+                        ui.label(RichText::new(name).size(12.).color(TEXT3()));
+                        previous = Some(name);
+                    }
                 }
                 let selected = self.current == i;
-                let (r, resp) = ui.allocate_exact_size(vec2((ui.available_width() - 6.).max(30.), 29.), Sense::click());
+                let h = if searching { 44. } else { 30. };
+                let (r, resp) = ui.allocate_exact_size(vec2((ui.available_width() - 6.).max(40.), h), Sense::click());
                 if selected && std::mem::take(&mut self.reveal) {
                     ui.scroll_to_rect(r, None);
                 }
+                let title = page.title(&self.manual);
                 if ui.is_rect_visible(r) {
                     let p = ui.painter_at(r);
+                    let sub = !searching && matches!(page, PageRef::Chapter(k) if self.manual.subheading(k));
                     if selected {
-                        glass_surface(&p, r, 6., BG2().lerp_to_gamma(ACCENT(), 0.08), true);
+                        p.rect_filled(r, 7., BG2().lerp_to_gamma(ACCENT(), 0.14));
+                        p.rect_filled(Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(3., 15.)), 2., ACCENT());
                     } else if resp.hovered() {
                         p.rect_filled(r, 6., BG3());
                     }
-                    draw_icon(
-                        &p,
-                        Rect::from_center_size(pos2(r.left() + 16., r.center().y), vec2(14., 14.)),
-                        page.icon(),
-                        if selected { ACCENT() } else { TEXT3() },
-                    );
-                    let g = crate::termview::session_label(ui, page.title().into(), FontId::proportional(13.), if selected { TEXT() } else { TEXT2() }, r.width() - 39.);
-                    p.galley(pos2(r.left() + 31., r.center().y - g.size().y / 2.), g, TEXT());
+                    let y = r.center().y - if searching { 8. } else { 0. };
+                    let x = r.left() + if sub { 29. } else { 18. };
+                    let color = if selected { ink(ACCENT()) } else { TEXT3() };
+                    if sub {
+                        p.circle_filled(pos2(x, y), 2., color);
+                    } else {
+                        draw_icon(&p, Rect::from_center_size(pos2(x, y), vec2(14., 14.)), page.icon(), color);
+                    }
+                    let font = FontId::proportional(if sub { 12.5 } else { 13.5 });
+                    let g = crate::termview::session_label(ui, title.into(), font, if selected { TEXT() } else { TEXT2() }, (r.right() - x - 20.).max(10.));
+                    p.galley(pos2(x + 14., y - g.size().y / 2.), g, TEXT());
+                    if searching {
+                        p.text(pos2(x + 14., y + 17.), Align2::LEFT_CENTER, page.shelf().name(), FontId::proportional(11.), color);
+                    }
                 }
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(page.title()).clicked() {
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(title).clicked() {
                     self.select(i);
                 }
             }
         });
     }
 
+    fn instruction(ui: &mut egui::Ui, number: usize, text: &str, active: bool, clickable: bool) -> (Rect, bool) {
+        let width = ui.available_width();
+        let color = if active { TEXT() } else { TEXT2() };
+        let galley = ui.painter().layout(text.into(), FontId::proportional(14.), color, (width - 59.).max(24.));
+        let sense = if clickable { Sense::click() } else { Sense::hover() };
+        let (r, mut resp) = ui.allocate_exact_size(vec2(width, (galley.size().y + 16.).max(37.)), sense);
+        let p = ui.painter_at(r);
+        if active || (clickable && resp.hovered()) {
+            p.rect_filled(r, 8., if active { BG2().lerp_to_gamma(ACCENT(), 0.095) } else { BG2() });
+        }
+        let center = pos2(r.left() + 20., r.center().y);
+        p.circle_filled(center, 11., if active { ACCENT() } else { BG3() });
+        let number_color = if active { ON_ACCENT() } else { ink(ACCENT()) };
+        p.text(center, Align2::CENTER_CENTER, (number + 1).to_string(), FontId::new(11.5, mono_bold()), number_color);
+        p.galley(pos2(r.left() + 41., r.center().y - galley.size().y / 2.), galley, color);
+        if clickable {
+            resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        (r, resp.clicked())
+    }
+
+    fn tip(ui: &mut egui::Ui, text: &str) {
+        let width = ui.available_width();
+        let galley = ui.painter().layout(text.into(), FontId::proportional(13.), TEXT2(), (width - 52.).max(20.));
+        let (r, _) = ui.allocate_exact_size(vec2(width, (galley.size().y + 18.).max(41.)), Sense::hover());
+        let p = ui.painter_at(r);
+        p.rect_filled(r, 8., BG2().lerp_to_gamma(VIOLET(), 0.065));
+        draw_icon(&p, Rect::from_center_size(r.left_center() + vec2(19., 0.), vec2(15., 15.)), Icon::Info, ink(VIOLET()));
+        p.galley(pos2(r.left() + 37., r.center().y - galley.size().y / 2.), galley, TEXT2());
+    }
+
     fn article(&mut self, ui: &mut egui::Ui, page: PageRef, height: f32) {
-        egui::ScrollArea::vertical()
-            .id_salt(("tour-body", page.title()))
-            .max_height(height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_width((ui.available_width() - 6.).max(50.));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(page.title()).font(FontId::new(19., bold())).color(TEXT()));
-                    if let PageRef::Demo(topic) = page {
-                        let index = TOPICS.iter().position(|&t| t == topic).unwrap_or(0);
-                        ui.label(RichText::new(format!("{:02} / {}", index + 1, TOPICS.len())).font(FontId::monospace(11.5)).color(TEXT3()));
-                        self.player.controls(ui, topic);
+        let mut scroll = egui::ScrollArea::vertical().id_salt("tour-body").max_height(height).auto_shrink([false, false]);
+        if std::mem::take(&mut self.reset_scroll) {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
+            ui.set_width((ui.available_width() - 9.).max(50.));
+            ui.spacing_mut().item_spacing.y = 5.;
+            ui.horizontal_wrapped(|ui| {
+                let section = match page {
+                    PageRef::Tool(tool) => toolbox::groups()[toolbox::group_of(tool)].0,
+                    _ => page.shelf().name(),
+                };
+                ui.label(RichText::new(section).size(12.).color(ink(ACCENT())));
+                let position = format!("{:02} / {:02}", self.current + 1, self.results.len());
+                ui.label(RichText::new(position).font(FontId::monospace(11.5)).color(TEXT3()));
+                if let Some(link) = self.related(page) {
+                    ui.label(RichText::new("·").color(TEXT3()));
+                    let name = if link.shelf() == Shelf::Manual { wording("阅读详情", "Read more") } else { wording("观看演示", "Watch demo") };
+                    if ui.link(name).on_hover_text(link.title(&self.manual)).clicked() {
+                        self.jump(link.shelf(), Some(link));
+                        ui.ctx().request_repaint();
+                        return;
                     }
-                });
-                ui.add_space(4.);
-                match page {
-                    PageRef::Demo(topic) => {
-                        self.player.draw(ui, topic, &mut self.step);
-                        let tip = steps::tips(topic)[self.step];
-                        let width = ui.available_width();
-                        let galley = ui.painter().layout(tip.into(), FontId::proportional(12.5), TEXT2(), (width - 39.).max(30.));
-                        let (tip_rect, _) = ui.allocate_exact_size(vec2(width, (galley.size().y + 10.).max(44.)), Sense::hover());
-                        let p = ui.painter_at(tip_rect);
-                        draw_icon(&p, Rect::from_center_size(pos2(tip_rect.left() + 14., tip_rect.center().y), vec2(15., 15.)), Icon::Info, ACCENT());
-                        p.galley(pos2(tip_rect.left() + 30., tip_rect.center().y - galley.size().y * 0.5), galley, TEXT2());
-                        ui.add_space(5.);
-                        for (i, text) in steps::steps(topic).into_iter().enumerate() {
-                            let active = i == self.step;
-                            let width = ui.available_width();
-                            let galley = ui
-                                .painter()
-                                .layout(text.into(), FontId::proportional(13.5), if active { TEXT() } else { TEXT2() }, (width - 53.).max(24.));
-                            let (rect, r) = ui.allocate_exact_size(vec2(width, (galley.size().y + 18.).max(38.)), Sense::click());
-                            if active && std::mem::take(&mut self.reveal_step) {
-                                ui.scroll_to_rect(rect, None);
-                            }
-                            let p = ui.painter_at(rect);
-                            if active || r.hovered() {
-                                p.rect_filled(rect, 6., if active { BG2().lerp_to_gamma(ACCENT(), 0.065) } else { BG2() });
-                            }
-                            let center = pos2(rect.left() + 18., rect.center().y);
-                            p.circle_filled(center, 10., if active { ACCENT() } else { BG3() });
-                            p.text(
-                                center,
-                                Align2::CENTER_CENTER,
-                                (i + 1).to_string(),
-                                FontId::new(11.5, mono_bold()),
-                                if active { ON_ACCENT() } else { TEXT2() },
-                            );
-                            p.galley(pos2(rect.left() + 38., center.y - galley.size().y / 2.), galley, TEXT());
-                            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                self.player = Default::default();
-                                self.step = i;
-                                self.reveal_step = true;
-                            }
+                }
+                if let PageRef::Demo(topic) = page {
+                    if let Some(tool) = topic.tool() {
+                        if ui.link(wording("操作细节", "Tool steps")).clicked() {
+                            self.jump(Shelf::Tools, Some(PageRef::Tool(tool)));
+                            ui.ctx().request_repaint();
                         }
-                    }
-                    PageRef::Tool(tool) => {
-                        let (group, _) = toolbox::groups()[toolbox::group_of(tool)];
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 108.), Sense::hover());
-                        glass_surface(ui.painter(), r, 9., BG2(), true);
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, toolbox::tool_mark(tool), FontId::new(25., mono_bold()), ACCENT());
-                        ui.add_space(6.);
-                        ui.label(RichText::new(format!("{}  /  {group}", t("工具箱"))).size(12.).color(TEXT3()));
-                        ui.label(RichText::new(toolbox::tool_text(tool).1).color(TEXT()).size(14.));
-                        ui.add_space(6.);
-                        ui.label(RichText::new(steps::steps(Tools)[2]).color(TEXT2()));
                     }
                 }
             });
+            if self.reset_scroll {
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(page.title(&self.manual)).font(FontId::new(21., bold())).color(TEXT()));
+                if let PageRef::Demo(topic) = page {
+                    self.player.controls(ui, topic);
+                }
+            });
+            ui.add_space(4.);
+            match page {
+                PageRef::Demo(topic) => {
+                    self.player.draw(ui, topic, &mut self.step);
+                    ui.add_space(4.);
+                    for (i, text) in steps::steps(topic).into_iter().enumerate() {
+                        let active = self.step == i;
+                        let (r, clicked) = Self::instruction(ui, i, text, active, true);
+                        if active && std::mem::take(&mut self.reveal_step) {
+                            ui.scroll_to_rect(r, None);
+                        }
+                        if clicked {
+                            self.player = Default::default();
+                            self.step = i;
+                            self.reveal_step = true;
+                        }
+                    }
+                    ui.add_space(3.);
+                    Self::tip(ui, steps::tips(topic)[self.step]);
+                }
+                PageRef::Tool(tool) => {
+                    ui.label(RichText::new(toolbox::tool_text(tool).1).size(14.).color(TEXT2()));
+                    ui.add_space(6.);
+                    if let Some(lines) = recipe(tool) {
+                        for (i, line) in lines[..3].iter().enumerate() {
+                            Self::instruction(ui, i, line, false, false);
+                        }
+                        ui.add_space(4.);
+                        Self::tip(ui, lines[3]);
+                    }
+                    ui.add_space(9.);
+                    ui.label(RichText::new(steps::steps(Tools)[2]).size(12.5).color(TEXT3()));
+                }
+                PageRef::Chapter(i) => {
+                    self.manual.draw(ui, i, &self.query);
+                }
+            }
+            ui.add_space(6.);
+        });
     }
 
     fn content(&mut self, ui: &mut egui::Ui, size: egui::Vec2) -> Action {
         ui.set_width(size.x);
-        let wide = size.x >= 604.;
+        ui.spacing_mut().item_spacing = vec2(7., 6.);
+        let wide = size.x >= 606.;
         let mut action = Action::Stay;
-        ui.horizontal(|ui| {
-            let (icon, _) = ui.allocate_exact_size(vec2(21., 21.), Sense::hover());
-            draw_icon(ui.painter(), icon, Icon::Play, ACCENT());
-            ui.label(RichText::new(t("功能导览")).font(FontId::new(17., bold())).color(TEXT()));
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if icon_button(ui, Icon::Close, t("关闭  Esc"), false).clicked() {
-                    action = Action::Dismiss;
-                }
-                if size.x > 438. {
-                    ui.add(egui::Label::new(RichText::new(t("示例演示，不会向设备发送指令")).size(12.).color(TEXT3())).truncate());
-                }
-            });
-        });
-        ui.add_space(3.);
-        ui.horizontal(|ui| {
-            let field = egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(9, 5))
-                .fill(BG0())
-                .corner_radius(5.)
-                .stroke(st(1., LINE()))
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.query)
-                            .hint_text(t("搜索功能、工具或快捷键"))
-                            .desired_width((size.x - 58.).max(60.))
-                            .frame(false)
-                            .margin(egui::Margin::ZERO),
-                    )
-                });
-            let edit = field.inner;
-            if edit.has_focus() {
-                focus_ring(ui, field.response.rect, 5., ACCENT());
-            }
-            let clear = !self.query.is_empty() && icon_button(ui, Icon::Close, t("清空搜索"), false).clicked();
-            if clear {
-                self.query.clear();
-                edit.request_focus();
-            }
-            if edit.changed() || clear {
-                self.search();
-            }
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
-                self.select(self.current + 1);
-            }
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
-                self.select(self.current.saturating_sub(1));
-            }
-            if !edit.has_focus() {
-                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
-                    action = self.advance(true);
-                }
-                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
-                    action = self.advance(false);
-                }
-            }
-        });
-        ui.add_space(2.);
-        let page = self.results.get(self.current).copied();
-        let h = (size.y - if wide { 124. } else { 156. }).max(82.);
-        if page.is_none() {
-            let (rect, _) = ui.allocate_exact_size(vec2(size.x, h), Sense::hover());
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, t("无结果"), FontId::proportional(14.), TEXT3());
-        } else if wide {
-            ui.horizontal_top(|ui| {
-                let left = (size.x * 0.255).clamp(153., 200.);
-                ui.allocate_ui_with_layout(vec2(left, h), egui::Layout::top_down(Align::Min), |ui| self.list(ui, h));
-                let (bar, _) = ui.allocate_exact_size(vec2(1., h), Sense::hover());
-                ui.painter().vline(bar.center().x, bar.y_range(), st(1., LINE()));
-                ui.add_space(2.);
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::top_down(Align::Min), |ui| self.article(ui, self.results[self.current], h));
-            });
+        let top = ui.cursor().min.y;
+        if landscape::header(ui, size.y < 545. || !wide) {
+            action = Action::Dismiss;
+        }
+        let editing = if wide {
+            ui.horizontal(|ui| {
+                let w = (size.x * 0.58).min(448.);
+                self.tabs(ui, w);
+                self.search_box(ui, (ui.available_width() - 1.).max(75.))
+            }).inner
         } else {
-            egui::ComboBox::from_id_salt("tour-list")
-                .width(size.x)
-                .truncate()
-                .selected_text(self.results[self.current].title())
-                .show_ui(ui, |ui| {
-                    for i in 0..self.results.len() {
-                        if ui.selectable_label(i == self.current, self.results[i].title()).clicked() {
-                            self.select(i);
-                        }
+            self.tabs(ui, size.x);
+            self.search_box(ui, size.x)
+        };
+        if !editing {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+                action = self.advance(true);
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+                action = self.advance(false);
+            }
+        }
+        ui.separator();
+        if !wide && !self.results.is_empty() {
+            let current = self.results[self.current].title(&self.manual).to_owned();
+            egui::ComboBox::from_id_salt("tour-list").width(size.x).truncate().selected_text(current).show_ui(ui, |ui| {
+                for i in 0..self.results.len() {
+                    let page = self.results[i];
+                    let title = page.title(&self.manual);
+                    let label = if self.query.is_empty() { title.to_string() } else { format!("{}  ·  {title}", page.shelf().name()) };
+                    if ui.selectable_label(i == self.current, label).clicked() {
+                        self.select(i);
                     }
+                }
+            });
+        }
+        let h = (top + size.y - ui.cursor().min.y - 54.).max(52.);
+        if let Some(page) = self.results.get(self.current).copied() {
+            if wide {
+                ui.horizontal_top(|ui| {
+                    let left = (size.x * 0.258).clamp(154., 234.);
+                    ui.allocate_ui_with_layout(vec2(left, h), egui::Layout::top_down(Align::Min), |ui| self.list(ui, h));
+                    let (bar, _) = ui.allocate_exact_size(vec2(1., h), Sense::hover());
+                    ui.painter().vline(bar.center().x, bar.y_range(), st(1., LINE()));
+                    ui.add_space(5.);
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::top_down(Align::Min), |ui| self.article(ui, page, h));
                 });
-            self.article(ui, self.results[self.current], h);
+            } else {
+                self.article(ui, page, h);
+            }
+        } else {
+            let (rect, _) = ui.allocate_exact_size(vec2(size.x, h), Sense::hover());
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, t("无结果"), FontId::proportional(15.), TEXT3());
         }
         ui.separator();
         ui.horizontal(|ui| {
+            if !self.history.is_empty() && icon_button(ui, Icon::Back, wording("返回上次阅读", "Go back"), false).clicked() {
+                self.back();
+            }
             if ui.button(if self.first { t("跳过") } else { t("关闭") }).clicked() {
                 action = Action::Dismiss;
             }
             if let Some(page) = self.results.get(self.current).copied() {
-                let destination = match page {
-                    PageRef::Demo(Snapshot | Identity | Wave) => t("串口调试"),
-                    _ => page.title(),
-                };
-                if ui.button(t("打开")).on_hover_text(destination).clicked() {
-                    action = Action::Open(page);
+                if !matches!(page, PageRef::Chapter(_)) {
+                    let destination = match page {
+                        PageRef::Demo(Snapshot | Identity | Wave) => t("串口调试"),
+                        _ => page.title(&self.manual),
+                    };
+                    if ui.button(t("打开")).on_hover_text(destination).clicked() {
+                        action = Action::Open(page);
+                    }
+                }
+                if size.x > 670. {
+                    let hint = if matches!(page, PageRef::Demo(_)) {
+                        t("示例演示，不会向设备发送指令")
+                    } else {
+                        wording("Ctrl+F 搜索    ↑ ↓ 切换条目", "Ctrl+F  Search    ↑ ↓  Browse")
+                    };
+                    ui.label(RichText::new(hint).size(12.).color(TEXT3()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let last = self.last() && self.step + 1 == page.count();
@@ -467,15 +733,13 @@ impl Guide {
                     } else {
                         t("下一个")
                     };
-                    let next = egui::Button::new(RichText::new(name).strong().color(ON_ACCENT())).fill(ACCENT()).min_size(vec2(72., 28.));
-                    if ui.add(next).clicked() {
+                    let label = if size.x < 378. && !last { "→" } else { name };
+                    let button = egui::Button::new(RichText::new(label).strong().color(ON_ACCENT())).fill(ACCENT());
+                    if ui.add(button.min_size(vec2(if size.x < 378. { 32. } else { 78. }, 29.))).on_hover_text(name).clicked() {
                         action = self.advance(true);
                     }
-                    if ui
-                        .add_enabled(self.current > 0 || self.step > 0, egui::Button::new("←").min_size(vec2(30., 28.)))
-                        .on_hover_text(t("上一个"))
-                        .clicked()
-                    {
+                    let prev = egui::Button::new("←").min_size(vec2(30., 29.));
+                    if ui.add_enabled(self.current > 0 || self.step > 0, prev).on_hover_text(t("上一个")).clicked() {
                         action = self.advance(false);
                     }
                 });
@@ -486,7 +750,7 @@ impl Guide {
 
     fn show(&mut self, ctx: &egui::Context) -> Action {
         let size = ctx.screen_rect().size();
-        let inner = vec2((size.x - 74.).clamp(240., 826.), (size.y - 74.).clamp(235., 602.));
+        let inner = vec2((size.x - 58.).clamp(230., 944.), (size.y - 58.).clamp(233., 702.));
         let frame = egui::Frame::new()
             .fill(BG1())
             .inner_margin(17)
@@ -574,17 +838,22 @@ mod tests {
 
     #[test]
     fn guide_covers_each_tool_once_and_matches_shortcuts_and_marks() {
+        let manual = manual::Manual::new();
+        let pages = |q: &str| pages(&manual, Shelf::Tools, q);
         let all = pages("");
+        assert_eq!(all.len(), RECIPES.lines().count());
+        assert!(RECIPES.lines().all(|row| row.split('\t').filter(|v| !v.trim().is_empty()).count() == 9));
         for (_, group) in toolbox::groups() {
             for &tool in group.iter() {
                 let n = all
                     .iter()
                     .filter(|page| match page {
-                        PageRef::Demo(topic) => topic.tool() == Some(tool),
+                        PageRef::Demo(_) | PageRef::Chapter(_) => false,
                         PageRef::Tool(t) => *t == tool,
                     })
                     .count();
                 assert_eq!(n, 1, "{tool:?}");
+                assert!(recipe(tool).is_some(), "{tool:?}");
             }
         }
         assert!(pages(" F1 ").contains(&PageRef::Demo(Code)));
@@ -617,11 +886,39 @@ mod tests {
     }
 
     #[test]
+    fn demos_link_to_the_handbook_and_return_to_the_selected_step() {
+        let mut guide = Guide::new(false);
+        for topic in TOPICS {
+            assert!(guide.related(PageRef::Demo(topic)).is_some(), "{topic:?}");
+        }
+        guide.query = "F1".into();
+        guide.search();
+        assert!(guide.results.iter().any(|p| p.shelf() == Shelf::Manual));
+        let selected = guide.results.iter().position(|p| *p == PageRef::Demo(Code)).unwrap();
+        guide.select(selected);
+        guide.step = 2;
+        let detail = guide.related(PageRef::Demo(Code));
+        guide.jump(Shelf::Manual, detail);
+        assert_eq!(Some(guide.results[guide.current]), detail);
+        assert!(guide.query.is_empty());
+        guide.back();
+        assert_eq!((guide.current, guide.step, guide.query.as_str()), (selected, 2, "F1"));
+    }
+
+    #[test]
     fn guide_keeps_directory_and_buttons_inside_the_window() {
         let ctx = egui::Context::default();
         crate::theme::load_fonts(&ctx);
         let mut guide = Guide::new(true);
-        for size in [vec2(1240., 754.), vec2(680., 525.), vec2(565., 480.)] {
+        for (size, shelf) in [
+            (vec2(1240., 754.), Shelf::Demos),
+            (vec2(680., 525.), Shelf::Demos),
+            (vec2(565., 480.), Shelf::Demos),
+            (vec2(565., 480.), Shelf::Manual),
+            (vec2(680., 525.), Shelf::Tools),
+            (vec2(1240., 754.), Shelf::Manual),
+        ] {
+            guide.jump(shelf, None);
             let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
             for _ in 0..3 {
                 let input = egui::RawInput {

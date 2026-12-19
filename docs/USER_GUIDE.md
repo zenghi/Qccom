@@ -83,6 +83,10 @@ The status bar shows the current connection and log line count. Use **⋯** for 
 
 ## Serial connection
 
+**Unreadable output after power cycling.** Check the boot and application UART settings. Use **More → Reapply settings** to keep the handle open. On Windows, repeated framing or parity errors or unexpected changes to serial settings trigger a recovery attempt, once per continuous fault with at least ten seconds between attempts. RX overflow is reported separately.
+
+A warning after previously readable output becomes unreadable is advisory. Text alone never changes the baud rate or reopens the port. If necessary, **Reopen port** reconnects and keeps existing logs. Reception pauses during reconnection and the device may reset. Use automatic reconnection if the port disappears. For diagnostics, record in HEX mode and note any error codes.
+
 Debug opens in the SSCOM32-style **Simple Serial** layout. Incoming data fills the top of the window. The port and file controls sit below it, with port settings at the lower left and the send field to their right. Short and narrow windows place settings under **Port settings** and file actions under **More**.
 
 1. Choose the port and set baud rate, data bits, stop bits, parity and flow control. The baud menu also accepts custom rates and offers **⚡ Auto** when the device is already transmitting.

@@ -203,6 +203,55 @@ impl App {
 
     // ------------------------------------------------------------ 信号线
 
+    fn can_recover_serial(&self) -> bool {
+        self.s.transport == Transport::Serial && self.conn.is_some() && !self.s.port.starts_with(crate::circuit::simport::PREFIX) && !self.receiving() && self.xf.run.is_none()
+    }
+
+    pub(super) fn serial_notice(&mut self, ui: &mut egui::Ui) {
+        if self.can_recover_serial() && self.stats.line_notice.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                // Keep the recovery buttons stationary as status text changes.
+                self.serial_recovery_buttons(ui, false);
+                ui.colored_label(WARN(), self.stats.line_notice.as_deref().unwrap_or_default());
+                if ui.small_button("×").on_hover_text(t("关闭")).clicked() {
+                    self.stats.line_notice = None;
+                }
+            });
+        }
+    }
+
+    pub(super) fn serial_recovery_buttons(&mut self, ui: &mut egui::Ui, menu: bool) {
+        if !self.can_recover_serial() {
+            return;
+        }
+        if ui.small_button(t("重设串口参数")).on_hover_text(t("保持连接，重新应用当前参数，不清空接收缓冲")).clicked() {
+            if let Some(c) = &self.conn {
+                if c.cmd.send(Cmd::Reapply).is_err() {
+                    self.toast(t("未连接"), WARN());
+                }
+            }
+            if menu {
+                ui.close_menu();
+            }
+        }
+        if ui
+            .small_button(t("重开串口"))
+            .on_hover_text(t("断开后重新连接，保留日志。断开期间无法接收数据，可能触发设备复位"))
+            .clicked()
+        {
+            self.reopen_serial();
+            if menu {
+                ui.close_menu();
+            }
+        }
+    }
+
+    pub(super) fn reopen_serial(&mut self) {
+        self.disconnect();
+        self.reconnect = Some((self.s.port.clone(), Instant::now()));
+        self.ctx.request_repaint_after(Duration::from_millis(650));
+    }
+
     pub(super) fn reset_device(&mut self, k: ResetKind) {
         let Some(c) = &self.conn else {
             self.toast(t("未连接"), WARN());

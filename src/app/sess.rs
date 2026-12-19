@@ -656,9 +656,7 @@ impl App {
             SerialTabAction::Disconnect => self.with_session(slot, |app| app.disconnect()),
             SerialTabAction::Reconnect => self.with_session(slot, |app| {
                 if app.conn.is_some() {
-                    app.disconnect();
-                    app.reconnect = Some((app.s.port.clone(), Instant::now()));
-                    app.ctx.request_repaint();
+                    app.reopen_serial();
                 } else {
                     app.connect_chosen_serial();
                 }

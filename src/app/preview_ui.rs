@@ -351,6 +351,7 @@ impl App {
             } else if self.plot.lab.visible {
                 self.instrument_pane(ui);
             } else {
+                self.serial_notice(ui);
                 let rect = if self.s.plot.on { self.plot_split(ui) } else { ui.available_rect_before_wrap() };
                 let mut log = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("classic-log", self.session_slot)));
                 self.log_view(&mut log);
@@ -506,6 +507,7 @@ impl App {
     }
 
     fn classic_more(&mut self, ui: &mut egui::Ui) {
+        self.serial_recovery_buttons(ui, true);
         if ui.checkbox(&mut self.s.terminal, t("终端")).changed() {
             self.tv.focus_req = self.s.terminal;
         }

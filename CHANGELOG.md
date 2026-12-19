@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.4
+
+- Detect repeated framing or parity errors and changes to Windows serial settings. Reapply the original settings on the open handle with a cooldown and report RX overflow. A change in text readability alone never resets the port.
+- Add manual reapply and reopen controls to both serial layouts. Keep recovery notices out of the data stream.
+
 ## 2.1.3
 
 - Fix renaming command groups and scripts in the serial panel. Press Enter or click outside to save, or press Escape to cancel.

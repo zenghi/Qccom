@@ -536,6 +536,9 @@ pub(super) fn fmt_delta(ms: i64) -> String {
 /// 日志统计（连接以来）
 #[derive(Default)]
 pub(super) struct Stats {
+    /// Driver notices stay separate from the captured RX data and scripts.
+    pub line_notice: Option<String>,
+    pub text_watch: serial::recovery::TextWatch,
     pub peak_rate: f64,
     /// 最近 60 秒每秒的错误数
     pub err_hist: VecDeque<u32>,

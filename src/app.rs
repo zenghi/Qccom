@@ -982,6 +982,19 @@ impl App {
     }
 
     fn terminal_rx(&mut self, d: Vec<u8>) {
+        if self.s.transport == Transport::Serial
+            && self.conn.is_some()
+            && self.s.view == ViewMode::Text
+            && !self.s.terminal
+            && !self.plot.lab.binary_stream()
+            && self.xf.run.is_none()
+            && !self.receiving()
+            && !self.s.port.starts_with(crate::circuit::simport::PREFIX)
+            && self.stats.text_watch.observe(Instant::now(), &d)
+            && self.stats.line_notice.is_none()
+        {
+            self.stats.line_notice = Some(t("接收文本持续异常，请检查波特率").to_owned());
+        }
         self.instrument_rx(&d);
         // Never interpret binary float packets as terminal escape sequences.
         if !self.plot.lab.binary_stream() {
@@ -1232,6 +1245,13 @@ impl App {
                 Evt::Sent(..) => {}
                 Evt::DataB(gen, d) if self.is_sniff_gen(gen) && accept_serial_data => self.on_sniff_data(d),
                 Evt::DataB(..) => {}
+                Evt::LineNotice(gen, message) => {
+                    if gen == self.conn_gen && self.conn.is_some() {
+                        self.stats.line_notice = Some(message);
+                    } else if self.is_sniff_gen(gen) && self.sniff.conn.is_some() {
+                        self.toast(format!("{} · {message}", self.s.sniff_port), WARN());
+                    }
+                }
                 Evt::Signals(gen, sig) => {
                     if gen == self.conn_gen {
                         self.signals = Some(sig);
@@ -2069,6 +2089,7 @@ impl App {
             if self.fold_head(ui, key, t("链路"), &self.uptime(), &self.link_summary()) {
                 self.link_card(ui);
             }
+            self.serial_recovery_buttons(ui, false);
             self.sidebar_display(ui);
         });
     }
@@ -5202,6 +5223,7 @@ impl App {
                     self.instrument_pane(ui);
                     return;
                 }
+                self.serial_notice(ui);
                 let rest = if self.s.plot.on { self.plot_split(ui) } else { ui.available_rect_before_wrap() };
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt(("log", self.session_slot)));
                 self.log_view(&mut child);

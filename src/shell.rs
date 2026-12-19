@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, FontId, Layout, Rect, RichText, Sense};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -121,6 +122,13 @@ pub fn which(exe: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(exe)).find(|p| p.is_file())
 }
 
+/// A local command can change files without producing any terminal output.
+/// Keep timestamps only, never the command line or copies of pasted data.
+enum WorkspaceCheck {
+    Submitted(Instant),
+    AwaitPrompt(Instant),
+}
+
 pub struct Shell {
     pub title: String,
     pub tv: TermView,
@@ -144,6 +152,7 @@ pub struct Shell {
     pending_write: Option<(Vec<u8>, Vec<Receiver<()>>)>,
     pending_shortcut: Option<PendingShortcut>,
     discovery: Option<Discovery>,
+    workspace_check: Option<WorkspaceCheck>,
     used: bool,
     /// 编号（标签会重排，用它认出是哪一个）
     pub id: usize,
@@ -237,6 +246,7 @@ impl Shell {
             pending_write: None,
             pending_shortcut: None,
             discovery: None,
+            workspace_check: None,
             used: false,
             id: n,
         })
@@ -278,8 +288,36 @@ impl Shell {
 
     pub fn write(&mut self, d: &[u8]) {
         self.used = true;
-        let _ = self.writer.write_all(d);
+        let written = self.writer.write_all(d).is_ok();
         let _ = self.writer.flush();
+        // All accepted commands, including delayed MCU tasks and multiline
+        // pastes, meet here. A Return in a full-screen TUI isn't a submission.
+        if written && !self.remote && !self.tv.term.s.in_alt() && d.iter().any(|&b| matches!(b, b'\r' | b'\n')) {
+            self.workspace_check = Some(WorkspaceCheck::Submitted(Instant::now()));
+        }
+    }
+
+    fn take_workspace_change(&mut self, ctx: &egui::Context, now: Instant) -> bool {
+        let (since, first) = match self.workspace_check {
+            Some(WorkspaceCheck::Submitted(at)) => (at, true),
+            Some(WorkspaceCheck::AwaitPrompt(at)) => (at, false),
+            None => return false,
+        };
+        let output = self.tv.fed_at.filter(|&at| at > since);
+        if !first && output.is_none() {
+            return false;
+        }
+        // Coalesce output bursts, but don't let continuous output prevent the
+        // initial check. Only a returning prompt can trigger a follow-up.
+        let quiet = output.unwrap_or(since) + Duration::from_millis(200);
+        let due = if first { quiet.min(since + Duration::from_secs(1)) } else { quiet };
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return false;
+        }
+        let returned = output.is_some() && self.at_prompt();
+        self.workspace_check = (!returned).then_some(WorkspaceCheck::AwaitPrompt(now));
+        first || returned
     }
 
     fn command_event(&self, line: String, data: Vec<u8>, monitor: Option<String>) -> ShellEvt {
@@ -547,6 +585,7 @@ pub struct Shells {
     kinds: Option<Vec<ShellKind>>,
     next_id: usize,
     pub events: Vec<ShellEvt>,
+    local_exit: bool,
     maximized: bool,
     /// 右半边显示的标签
     split: Option<usize>,
@@ -627,6 +666,7 @@ impl Shells {
             kinds: None,
             next_id: 0,
             events: vec![],
+            local_exit: false,
             maximized: false,
             split: None,
             rename: None,
@@ -939,6 +979,8 @@ impl Shells {
 
     fn close(&mut self, i: usize) {
         if i < self.tabs.len() {
+            let sh = &self.tabs[i];
+            self.local_exit |= !sh.remote && sh.used && sh.exited.is_none();
             self.tabs.remove(i);
             self.split = match self.split {
                 Some(j) if j == i => None,
@@ -953,11 +995,26 @@ impl Shells {
         }
     }
 
+    /// Call after dispatching commands so even a silent command gets a timer.
+    pub(crate) fn take_workspace_change(&mut self, ctx: &egui::Context) -> bool {
+        let mut changed = std::mem::take(&mut self.local_exit);
+        let now = Instant::now();
+        for sh in &mut self.tabs {
+            changed |= sh.take_workspace_change(ctx, now);
+        }
+        changed
+    }
+
     /// 每帧调用：读 shell 输出（面板收起时也要读，避免缓冲区堆满）
     pub fn poll(&mut self, window_focused: bool) {
         let mut ready = Vec::new();
         for (i, sh) in self.tabs.iter_mut().enumerate() {
+            let running = sh.exited.is_none();
             sh.poll();
+            if running && sh.exited.is_some() && !sh.remote {
+                sh.workspace_check = None;
+                self.local_exit = true;
+            }
             if let Some(shortcut) = sh.pending_shortcut.take().filter(|_| sh.exited.is_none()) {
                 if sh.tv.cursor_line() == shortcut.prompt.trim_end() {
                     ready.push((i, shortcut));
@@ -1746,6 +1803,70 @@ mod tests {
         assert_eq!(frame(384., None), 300.);
         assert_eq!(frame(384., Some(false)), 300.);
         assert_eq!(frame(600., None), 300.);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_check_coalesces_paste_and_only_follows_up_when_prompt_returns() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let kind = ShellKind {
+            name: "cat".into(),
+            program: "/bin/cat".into(),
+            args: vec![],
+        };
+        // Supply the terminal display and clock directly, without polling the PTY.
+        let mut sh = Shell::spawn(&ctx, &kind, tmp.path(), 1).unwrap();
+        sh.remote = true;
+        sh.write(b"remote\r");
+        sh.remote = false;
+        sh.tv.feed(b"\x1b[?1049h");
+        sh.write(b"\r");
+        sh.tv.feed(b"\x1b[?1049l");
+        sh.write(b"typing");
+        assert!(sh.workspace_check.is_none());
+        sh.write(b"one\rtwo\r");
+        sh.write(b"three\n");
+        let start = Instant::now();
+        assert!(!sh.take_workspace_change(&ctx, start));
+        assert!(sh.take_workspace_change(&ctx, start + Duration::from_millis(250)));
+        assert!(!sh.take_workspace_change(&ctx, start + Duration::from_millis(251)));
+        for n in 1..4 {
+            let at = start + Duration::from_secs(n);
+            sh.tv.feed(b"building...\r\n");
+            sh.tv.fed_at = Some(at);
+            assert!(!sh.take_workspace_change(&ctx, at + Duration::from_millis(250)));
+        }
+        sh.tv.feed(b"PS C:\\project> ");
+        sh.tv.fed_at = Some(start + Duration::from_secs(4));
+        assert!(sh.take_workspace_change(&ctx, start + Duration::from_secs(5)));
+        assert!(sh.workspace_check.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn background_shell_exit_requests_one_workspace_check() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut shells = Shells::new(Default::default());
+        let kind = ShellKind {
+            name: "sh".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "echo done > ready".into()],
+        };
+        shells.tabs.push(Shell::spawn(&ctx, &kind, tmp.path(), 1).unwrap());
+        let until = Instant::now() + Duration::from_secs(4);
+        while shells.tabs[0].exited.is_none() {
+            assert!(Instant::now() < until);
+            shells.poll(false);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(tmp.path().join("ready").is_file());
+        assert!(shells.take_workspace_change(&ctx));
+        shells.poll(false);
+        assert!(!shells.take_workspace_change(&ctx));
     }
 
     #[cfg(unix)]

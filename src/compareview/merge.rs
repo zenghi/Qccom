@@ -30,7 +30,7 @@ fn read_lines(p: &Path) -> Result<(Vec<String>, &'static str, bool), String> {
 
 pub struct MergeTab {
     sides: [Side; 3],
-    out: PathBuf,
+    pub(super) out: PathBuf,
     git_root: Option<PathBuf>,
     /// 基准、左、右
     lines: [Vec<String>; 3],

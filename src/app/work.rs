@@ -1438,6 +1438,7 @@ impl App {
             match e {
                 CodeEvt::Toast(m, c) => self.toast(m, c),
                 CodeEvt::Project(p) => self.project_changed(&p),
+                CodeEvt::GitEvolution(path, start, end, text) => self.gitv.open_evolution(path, start, end, text),
                 CodeEvt::GitBlame(target) => {
                     self.gitv.open_blame(target);
                     self.reveal(Pane::Git, "git.blame", Strength::Strong);
@@ -1471,10 +1472,24 @@ impl App {
         }
     }
 
+    pub(super) fn refresh_git_unsaved(&mut self) {
+        self.gitv.unsaved = self.code.dirty_paths();
+        self.cmpv.unsaved_paths(&mut self.gitv.unsaved);
+    }
+
     pub(super) fn git_events(&mut self) {
         for e in std::mem::take(&mut self.gitv.events) {
             match e {
                 GitEvt::Toast(m, c) => self.toast(m, c),
+                GitEvt::TraceSelection => {
+                    if let Some((path, start, end, text)) = self.code.evolution_range() {
+                        self.gitv.open_evolution(path, start, end, text);
+                    } else {
+                        self.reveal(Pane::Code, "git.trace", Strength::Strong);
+                        self.toast(t("代码页右键可追踪函数或选区演变").to_owned(), ACCENT());
+                    }
+                }
+                GitEvt::WorkspaceChanged => self.code.request_refresh(),
                 GitEvt::Project(p) => {
                     self.code.open_root(p);
                 }

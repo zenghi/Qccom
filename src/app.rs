@@ -575,6 +575,7 @@ pub struct App {
     prefs: prefs::Prefs,
     /// 上一次的工程文件夹（共享目录是否跟着换用）
     last_project: String,
+    workspace_focused: bool,
     /// 打开设置前所在的页面（关闭设置时回去）
     prev_page: Page,
     nav: nav::Nav,
@@ -822,6 +823,7 @@ impl App {
             palette: None,
             prefs: prefs::Prefs::default(),
             last_project,
+            workspace_focused: true,
             prev_page: Page::Debug,
             nav: Default::default(),
             startup_window_frames: 2,
@@ -5716,6 +5718,19 @@ impl App {
         }
     }
 
+    // The code and Git panes may be hidden, split or detached. Consume these
+    // signals once per main window update, independent of which pane has focus.
+    fn sync_workspace(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        let was_focused = std::mem::replace(&mut self.workspace_focused, focused);
+        if self.shells.take_workspace_change(ctx) || (focused && !was_focused) {
+            self.code.request_refresh();
+            self.gitv.request_refresh();
+        }
+        self.gitv.poll_pending_operation();
+        self.code.poll_workspace(ctx);
+    }
+
     fn activity_bar(&mut self, ctx: &egui::Context) {
         let bar = egui::SidePanel::left("activity")
             .frame(egui::Frame::new().fill(BG0()).inner_margin(egui::Margin { left: 0, right: 0, top: 8, bottom: 8 }))
@@ -6531,7 +6546,7 @@ impl eframe::App for App {
         } else {
             self.main_pane()
         };
-        let acts = if guiding {
+        let acts = if guiding || self.gitv.inspecting() {
             Vec::new()
         } else {
             self.route_command_recording(ctx);
@@ -6560,6 +6575,7 @@ impl eframe::App for App {
         for p in projs {
             self.project_changed(&p);
         }
+        self.sync_workspace(ctx);
         // 设置里记着 SVD 路径时，启动后代码页的寄存器悬停不用先打开工具也能用（路径没变就只是比较一下字符串）
         self.svd_sync();
         self.code.reg_window(ctx);
@@ -6588,7 +6604,7 @@ impl eframe::App for App {
                 match self.page {
                     Page::Code => self.code.ui(ctx, &acts, &self.km),
                     Page::Git => {
-                        self.gitv.unsaved = self.code.dirty_paths();
+                        self.refresh_git_unsaved();
                         self.gitv.sensitive.clone_from(&self.code.s.sensitive);
                         self.gitv.ui(ctx, &acts);
                     }
@@ -6605,6 +6621,10 @@ impl eframe::App for App {
         }
         self.choose_source(ctx);
         self.code_events();
+        if self.gitv.inspecting() {
+            self.refresh_git_unsaved();
+            self.gitv.inspector_ui(ctx, self.code.svd.as_deref());
+        }
         self.git_events();
         self.compare_events();
         self.circuit_events();

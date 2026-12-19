@@ -343,7 +343,7 @@ impl App {
                 });
             }
             Pane::Git => {
-                self.gitv.unsaved = self.code.dirty_paths();
+                self.refresh_git_unsaved();
                 self.gitv.sensitive.clone_from(&self.code.s.sensitive);
                 self.gitv.ui_in(ui, acts, true);
             }

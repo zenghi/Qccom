@@ -11,6 +11,7 @@ pub(super) struct Ops {
     /// 提交前检查的结果：(问题, 提交后推送)
     pub issues: Option<(Vec<Issue>, bool)>,
     pub checking: bool,
+    extra_gen: u64,
     pub subs: Vec<(char, String, String)>,
     pub open_subs: bool,
     pub sizes: Vec<SizePoint>,
@@ -19,33 +20,47 @@ pub(super) struct Ops {
 }
 
 pub(super) enum OpMsg {
-    Checks(Vec<Issue>, bool),
-    Subs(Vec<(char, String, String)>),
-    Sizes(Vec<SizePoint>),
-    Draft(String),
+    Checks(Vec<Issue>, bool, bool),
+    Subs(u64, Vec<(char, String, String)>),
+    Sizes(u64, Vec<SizePoint>),
+    SizeRecorded(Result<(), String>),
+    Draft(String, bool),
     /// 提交完成：成功时清空提交框
     Committed(String, Result<String, String>),
 }
 
 impl GitView {
-    pub(super) fn load_extra(&self) {
-        self.spawn(|r| Msg::Ops(OpMsg::Subs(gitops::submodules(&r))));
-        self.spawn(|r| Msg::Ops(OpMsg::Sizes(gitops::load_sizes(&r))));
+    pub(super) fn load_extra(&mut self) {
+        self.ops.extra_gen += 1;
+        let g = self.ops.extra_gen;
+        self.spawn(move |r| Msg::Ops(OpMsg::Subs(g, gitops::submodules(&r))));
+        self.spawn(move |r| Msg::Ops(OpMsg::Sizes(g, gitops::load_sizes(&r))));
     }
 
     pub(super) fn on_ops(&mut self, m: OpMsg) {
         match m {
-            OpMsg::Checks(issues, push) => {
+            OpMsg::Checks(issues, push, stage_all) => {
                 self.ops.checking = false;
                 if issues.iter().all(|i| i.level == 0) && issues.is_empty() {
                     self.do_commit(push);
                 } else {
+                    if stage_all {
+                        self.events.push(GitEvt::WorkspaceChanged);
+                        self.load_status();
+                    }
                     self.ops.issues = Some((issues, push));
                 }
             }
-            OpMsg::Subs(s) => self.ops.subs = s,
-            OpMsg::Sizes(s) => self.ops.sizes = s,
-            OpMsg::Draft(d) => {
+            OpMsg::Subs(g, s) if g == self.ops.extra_gen => self.ops.subs = s,
+            OpMsg::Sizes(g, s) if g == self.ops.extra_gen => self.ops.sizes = s,
+            OpMsg::Subs(..) | OpMsg::Sizes(..) => {}
+            OpMsg::SizeRecorded(Ok(())) => self.load_extra(),
+            OpMsg::SizeRecorded(Err(e)) => self.toast(tf("{} 失败：{}", &[&t("记录固件体积"), &friendly_err(&e)]), ERR()),
+            OpMsg::Draft(d, stage_all) => {
+                self.ops.checking = false;
+                if stage_all {
+                    self.events.push(GitEvt::WorkspaceChanged);
+                }
                 self.load_status();
                 if d.is_empty() {
                     self.toast(t("先暂存要提交的文件"), WARN());
@@ -62,7 +77,7 @@ impl GitView {
                     }
                     Err(e) => self.toast(tf("{} 失败：{}", &[&label, &friendly_err(&e)]), ERR()),
                 }
-                self.refresh();
+                self.finish_write();
             }
         }
     }
@@ -85,7 +100,7 @@ impl GitView {
             if stage_all {
                 let _ = git::git(&r, &["add", "-A"]);
             }
-            Msg::Ops(OpMsg::Checks(gitops::precommit(&r, &unsaved, &sens), push))
+            Msg::Ops(OpMsg::Checks(gitops::precommit(&r, &unsaved, &sens), push, stage_all))
         });
     }
 
@@ -167,12 +182,16 @@ impl GitView {
                         .on_hover_text(t("根据暂存的文件写一句提交说明"))
                         .clicked()
                     {
+                        self.ops.checking = true;
                         self.spawn(move |r| {
                             if stage_all {
                                 let _ = git::git(&r, &["add", "-A"]);
                             }
-                            Msg::Ops(OpMsg::Draft(gitops::draft_message(&r)))
+                            Msg::Ops(OpMsg::Draft(gitops::draft_message(&r), stage_all))
                         });
+                    }
+                    if !busy && n > 0 && icon_button(ui, Icon::Split, tr("拆分提交"), false).clicked() {
+                        self.open_tool(Tool::Split, None);
                     }
                     if self.ops.checking {
                         ui.spinner();
@@ -314,8 +333,20 @@ impl GitView {
                 self.run_op(t("暂存修改"), vec!["stash".into(), "push".into(), "-u".into(), "-m".into(), "QCCOM".into()]);
                 ui.close_menu();
             }
-            if ui.button(t("恢复暂存的修改")).clicked() {
-                self.run_op(t("恢复暂存的修改"), vec!["stash".into(), "pop".into()]);
+            if ui.button(tr("浏览储藏")).clicked() {
+                self.open_tool(Tool::Stash, None);
+                ui.close_menu();
+            }
+            if ui.button(format!("{} (pop)…", t("恢复暂存的修改"))).clicked() {
+                self.confirm = Some(Confirm {
+                    input_armed: false,
+                    history_tip: None,
+                    title: t("恢复暂存的修改"),
+                    body: t("将恢复最新储藏的全部修改，成功后移除该储藏。只想恢复单个文件时，请使用「浏览储藏」。"),
+                    ok: t("恢复暂存的修改"),
+                    args: vec!["stash".into(), "pop".into()],
+                    label: t("恢复暂存的修改"),
+                });
                 ui.close_menu();
             }
             ui.separator();
@@ -330,10 +361,7 @@ impl GitView {
                 .on_hover_text(t("用工程里最新的 .map / .elf 给当前提交记一笔 ROM / RAM，提交时也会自动记"))
                 .clicked()
             {
-                self.spawn(|r| match gitops::record_size(&r) {
-                    Ok(_) => Msg::Ops(OpMsg::Sizes(gitops::load_sizes(&r))),
-                    Err(e) => Msg::Op(t("记录固件体积"), Err(e)),
-                });
+                self.spawn(|r| Msg::Ops(OpMsg::SizeRecorded(gitops::record_size(&r).map(|_| ()))));
                 ui.close_menu();
             }
             if !self.ops.subs.is_empty() && ui.button(t("更新子模块")).clicked() {

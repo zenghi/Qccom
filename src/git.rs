@@ -9,7 +9,7 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     git_with_input(root, args, None)
 }
 
-fn git_with_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
+pub(crate) fn git_with_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
     let mut c = Command::new("git");
     c.env("GIT_TERMINAL_PROMPT", "0"); // 需要密码时直接失败，不要卡住等输入
     if args.first() == Some(&"status") {
@@ -539,20 +539,29 @@ pub struct StatusFile {
 }
 
 pub fn status(root: &Path) -> Result<Status, String> {
-    let out = git(root, &["status", "--porcelain", "-b", "-uall"])?;
+    let out = git(root, &["status", "--porcelain", "-z", "-b", "-uall"])?;
+    Ok(parse_status(&out))
+}
+
+fn parse_status(out: &str) -> Status {
     let mut s = Status::default();
-    for l in out.lines() {
+    let mut entries = out.split_terminator('\0');
+    while let Some(l) = entries.next() {
         if let Some(b) = l.strip_prefix("## ") {
             s.branch = b.into();
             continue;
         }
         let mut ch = l.chars();
         let (Some(x), Some(y)) = (ch.next(), ch.next()) else { continue };
-        let p = l.get(3..).unwrap_or("");
-        let p = p.rsplit(" -> ").next().unwrap_or(p).trim_matches('"');
+        let Some(p) = l.get(3..) else { continue };
+        // In -z mode rename/copy destinations come first. Names are literal
+        // even when they contain quotes, newlines or the text " -> ".
+        if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            entries.next();
+        }
         s.files.push(StatusFile { x, y, path: p.into() });
     }
-    Ok(s)
+    s
 }
 
 pub fn worktree_diff(root: &Path, f: &StatusFile) -> Result<(String, usize), String> {
@@ -567,8 +576,8 @@ pub fn worktree_diff(root: &Path, f: &StatusFile) -> Result<(String, usize), Str
         }
         return Ok((d, 0));
     }
-    let staged = git(root, &["diff", "--cached", "-M", "--", &f.path])?;
-    let work = git(root, &["diff", "-M", "--", &f.path])?;
+    let staged = git(root, &["--literal-pathspecs", "diff", "--cached", "-M", "--", &f.path])?;
+    let work = git(root, &["--literal-pathspecs", "diff", "-M", "--", &f.path])?;
     let staged_hunks = staged.lines().filter(|line| line.starts_with("@@")).count();
     Ok((format!("{staged}{work}"), staged_hunks))
 }
@@ -683,6 +692,16 @@ pub fn parse_diff(d: &str) -> Vec<DiffLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_tracks_literal_new_names_after_external_renames() {
+        let s = parse_status("## main\0R  serial -> driver[1].c\0before.c\0?? a\nb.c\0 M other.c\0");
+        assert_eq!(s.branch, "main");
+        assert_eq!(s.files.len(), 3);
+        assert_eq!(s.files[0].path, "serial -> driver[1].c");
+        assert_eq!(s.files[1].path, "a\nb.c");
+        assert_eq!(s.files[2].path, "other.c");
+    }
 
     fn c(h: &str, p: &[&str]) -> Commit {
         Commit {

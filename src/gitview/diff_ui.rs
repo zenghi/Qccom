@@ -10,6 +10,7 @@ pub(super) struct PatchIndex {
     columns: usize,
     digits: usize,
     marks: Vec<(usize, Vec<(usize, usize)>)>,
+    registers: Vec<(usize, usize, registers::Pair)>,
 }
 
 fn columns(c: char) -> usize {
@@ -67,6 +68,9 @@ impl PatchIndex {
             let b = texts(&lines[mid..i]);
             for row in diff::align(&a, &b, &diff::Opts::default(), diff::CommentStyle::None, &[]) {
                 if let (Some(l), Some(r)) = (row.l, row.r) {
+                    if let Some(pair) = registers::Pair::recognize(&a[l], &b[r]) {
+                        self.registers.push((start + l, mid + r, pair));
+                    }
                     let (old, new) = diff::inline(&a[l], &b[r]);
                     for (line, marks) in [(start + l, old), (mid + r, new)] {
                         if !marks.is_empty() {
@@ -94,6 +98,8 @@ pub(super) struct Reader {
     jump: bool,
     previous_y: Option<f32>,
     whitespace: bool,
+    register_enabled: bool,
+    pub(super) register_request: Option<registers::Panel>,
 }
 
 impl Reader {
@@ -128,6 +134,19 @@ impl DiffView {
         {
             self.reader.whitespace = !self.reader.whitespace;
         }
+        let changed = self.index.hunks.get(self.reader.current).and_then(|&start| {
+            let end = self.index.hunks.get(self.reader.current + 1).copied().unwrap_or(self.lines.len());
+            self.index.registers.iter().find(|(i, _, _)| (start..end).contains(i))
+        });
+        if let Some((_, _, pair)) = changed.filter(|_| w > 265.) {
+            if ui
+                .selectable_label(false, RichText::new("BIT").monospace().size(11.5).color(VIOLET()))
+                .on_hover_text(tr("寄存器位差异"))
+                .clicked()
+            {
+                self.reader.register_request = Some(registers::Panel::from(pair));
+            }
+        }
         if w > 190. {
             ui.add_space(4.);
             for (sign, n, c) in [("+", self.adds, OK()), ("−", self.dels, ERR())] {
@@ -147,6 +166,7 @@ impl DiffView {
     }
 
     pub(super) fn title_bar(&mut self, ui: &mut Ui, comparison: bool, trace: Option<u32>, to_code: &mut Option<usize>) -> bool {
+        self.reader.register_enabled = true;
         let mut back = false;
         self.reader.current = self.reader.current.min(self.index.hunks.len().saturating_sub(1));
         let bar = egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
@@ -312,6 +332,11 @@ impl DiffView {
                     p.rect_filled(rect, 0., tint(7));
                 }
                 resp.context_menu(|ui| {
+                    if self.reader.register_enabled && matches!(line.kind, DiffKind::Del | DiffKind::Add) && ui.button(tr("寄存器位差异")).clicked() {
+                        let pair = self.index.registers.iter().find(|(a, b, _)| i == *a || i == *b);
+                        self.reader.register_request = Some(pair.map(|(_, _, p)| registers::Panel::from(p)).unwrap_or_default());
+                        ui.close_menu();
+                    }
                     if ui.button(tr("复制此行")).clicked() {
                         ui.ctx().copy_text(line.text.clone());
                         ui.close_menu();
@@ -425,6 +450,16 @@ mod tests {
             GitView::hunk_patch(&content.raw, 1).unwrap(),
             "diff --git a/x.c b/x.c\n--- a/x.c\n+++ b/x.c\n@@ -123456 +123456 @@\n-old\n+new\n"
         );
+    }
+
+    #[test]
+    fn register_actions_follow_the_aligned_change_not_another_hunk() {
+        let raw = "@@ -1 +1 @@\n-#define GPIO_MODER 0x24\n+#define GPIO_MODER 0x2C\n@@ -14 +14 @@\n-X=1;\n+Y=2;\n";
+        let content = DiffContent::prepare((raw.into(), 0));
+        assert_eq!(content.index.registers.len(), 1);
+        let (old, new, _) = &content.index.registers[0];
+        assert_eq!((*old, *new), (1, 2));
+        assert_eq!(content.raw, raw);
     }
 
     #[test]

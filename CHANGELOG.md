@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.11
+
+- Browse and search a commit without checking it out. Check branch history for original commits and equivalent patches, including backports with a different hash.
+- Trace a function or selected lines from the editor. Inspect changed bits in constant assignments and decode named fields with the loaded CMSIS-SVD.
+- Recover a commit into a new branch from the local reflog, or open a linked worktree in its own QCCOM window.
+- Preview stash snapshots and restore one file after confirmation. Group unstaged text hunks by purpose and stage a selection without making a commit.
+
+- Compare the two sides of a branch divergence, pick A/B commits from history, and review local files after a blocked checkout.
+- Refresh the project tree, search and Git status after local commands, external edits and branch switches. Preserve uncommitted editor content when a file changes or disappears.
+- Follow HEAD on demand or keep reading older commits and use the HEAD update indicator to jump back. Preserve the history scroll position when rows arrive above it.
+
 ## 2.1.10
 
 - Start a new log automatically when a serial port opens or reconnects. Choose a directory once. Files include the port and local time, and use the existing recording size and duration limits.

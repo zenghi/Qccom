@@ -7,6 +7,9 @@ use std::collections::HashSet;
 pub(super) struct RefIndex {
     remote: HashSet<String>,
     pub head: Option<usize>,
+    // Per repository and session, just like the selected row and history filters.
+    pub follow: bool,
+    pub seen: Option<String>,
 }
 
 fn is_head(reference: &str) -> bool {
@@ -134,6 +137,37 @@ impl HistoryLayout {
     }
 }
 
+// Keep the first visible commit at the same fractional row while new rows
+// arrive above it, even when the pane is resized across a layout breakpoint.
+#[derive(Clone, Default)]
+pub(super) struct ScrollAnchor {
+    pub offset_y: f32,
+    row: f32,
+    hash: Option<egui::Id>,
+}
+
+impl ScrollAnchor {
+    pub fn new(commits: &[Commit], offset_y: f32, height: f32) -> Self {
+        let row = offset_y / height;
+        let hash = commits.get(row as usize).map(|c| egui::Id::new(&c.hash));
+        Self { offset_y, row, hash }
+    }
+
+    pub fn offset(&self, commits: &[Commit], height: f32) -> f32 {
+        let mut row = self.row;
+        // At the top, show incoming commits immediately. Otherwise resolve by
+        // identity only when the list has actually shifted underneath us.
+        if let Some(hash) = self.hash.filter(|_| row > 0.) {
+            if commits.get(row as usize).is_none_or(|c| egui::Id::new(&c.hash) != hash) {
+                if let Some(index) = commits.iter().position(|c| egui::Id::new(&c.hash) == hash) {
+                    row = index as f32 + row.fract();
+                }
+            }
+        }
+        row * height
+    }
+}
+
 fn label(p: &egui::Painter, x: f32, end: f32, y: f32, text: &str, font: FontId, color: Color32) {
     if end <= x + 6. {
         return;
@@ -145,6 +179,62 @@ fn label(p: &egui::Painter, x: f32, end: f32, y: f32, text: &str, font: FontId, 
 }
 
 impl GitView {
+    // Branches and log are read independently. Never jump from a half-updated
+    // pair or replace an active comparison, working tree view, or diff.
+    pub(super) fn sync_history_head(&mut self) {
+        if !matches!(self.sel, Sel::Commit(_) | Sel::None) || self.compare_anchor.is_some() || self.diff.is_some() {
+            self.history_refs.follow = false;
+        }
+        if self.loading_log || self.branches_loading || self.query_at.is_some() {
+            return;
+        }
+        let Some(head) = self.history_refs.head.and_then(|i| self.commits.get(i)) else {
+            self.history_refs.follow = false;
+            return;
+        };
+        if self.history_refs.seen.is_none() {
+            self.history_refs.seen = Some(head.hash.clone());
+        } else if self.history_refs.follow && self.history_refs.seen.as_ref() != Some(&head.hash) {
+            self.locate_head();
+        }
+    }
+
+    pub(super) fn head_controls(&mut self, ui: &mut Ui, reserve: f32) {
+        let Some(head) = self.history_refs.head.and_then(|i| self.commits.get(i)) else { return };
+        let updated = self.history_refs.seen.as_ref().is_some_and(|h| h != &head.hash);
+        let update = t("HEAD 已更新");
+        let width = ui.painter().layout_no_wrap(update.clone(), FontId::monospace(11.5), TEXT()).size().x;
+        let compact = ui.available_width() - reserve < width + 62.;
+        let label = if updated && !compact { &update } else { "HEAD" };
+        let response = hash_chip(ui, label, if updated { OK() } else { ACCENT() });
+        let mut tip = t("在历史中定位 HEAD");
+        if updated {
+            if compact {
+                ui.painter().circle_filled(response.rect.right_top() + vec2(-1., 1.), 3., OK());
+            }
+            tip = format!("{update}\n{tip}");
+        }
+        if response.on_hover_text(tip).clicked() {
+            self.locate_head();
+        }
+
+        let follow = t("跟随 HEAD");
+        let help = t("HEAD 变化时自动定位。查看其他提交、工作区或差异时停止跟随。");
+        let width = ui.painter().layout_no_wrap(follow.clone(), FontId::proportional(12.), TEXT()).size().x;
+        let mut on = self.history_refs.follow;
+        if ui.available_width() - reserve >= width + 36. {
+            ui.checkbox(&mut on, RichText::new(follow).size(12.)).on_hover_text(help);
+        } else if icon_button(ui, Icon::Pulse, &format!("{follow}\n{help}"), on).clicked() {
+            on = !on;
+        }
+        if on != self.history_refs.follow {
+            self.history_refs.follow = on;
+            if on {
+                self.locate_head();
+            }
+        }
+    }
+
     /// The navigation button selects a loaded row only. In particular this
     /// does not arm history double-click checkout or alter the query.
     pub(super) fn locate_head(&mut self) {
@@ -156,7 +246,7 @@ impl GitView {
         }
     }
 
-    pub(super) fn history_row(&self, ui: &mut Ui, index: usize, layout: HistoryLayout, now: i64) -> egui::Response {
+    pub(super) fn history_row(&self, ui: &mut Ui, index: usize, layout: HistoryLayout, now: i64) -> (egui::Response, bool) {
         let c = &self.commits[index];
         let g = &self.rows[index];
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), layout.height), Sense::click());
@@ -191,6 +281,19 @@ impl GitView {
         let left = track.right() + 9.;
         let mut right = rect.right() - 12.;
         let center = rect.center().y;
+        let target = matches!(&self.sel, Sel::Compare(pair) if pair.target == c.hash);
+        let badge = Rect::from_center_size(pos2(right - 9., center), vec2(23., 23.));
+        let show_badge = (hot || base || target) && right - left > 76.;
+        let pick_a = show_badge && self.compare_anchor.is_none() && !base && !target && resp.hover_pos().is_some_and(|pos| badge.contains(pos));
+        if show_badge {
+            let is_a = base || (!target && self.compare_anchor.is_none());
+            let color = if is_a { VIOLET() } else { ACCENT() };
+            let fill = if pick_a || base || target { 0.22 } else { 0.10 };
+            p.rect(badge, 5., color.gamma_multiply(fill), st(1., color.gamma_multiply(0.4)), egui::StrokeKind::Inside);
+            p.text(badge.center(), Align2::CENTER_CENTER, if is_a { "A" } else { "B" }, FontId::new(12., mono_bold()), color);
+            right -= 30.;
+        }
+        let title_right = right;
         let meta = center + if layout.stacked { 10. } else { 0. };
         if right - left >= 106. {
             let hash_color = if selected || base || hot { accent } else { TEXT3() };
@@ -242,12 +345,17 @@ impl GitView {
         }
         let title_y = if layout.stacked { center - 9. } else { center };
         let title_x = if layout.stacked { left } else { x };
-        let end = if layout.stacked { rect.right() - 12. } else { subject_end };
+        let end = if layout.stacked { title_right } else { subject_end };
         let font = if selected || base || head { FontId::new(13., bold()) } else { FontId::proportional(13.) };
         label(p, title_x, end, title_y, &c.subject, font, if selected || base || hot || head { TEXT() } else { LOG_TEXT() });
 
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
+        let response = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
             ui.set_max_width(380.);
+            if pick_a {
+                ui.colored_label(VIOLET(), t("设为比较起点 A"));
+            } else if self.compare_anchor.is_some() {
+                ui.colored_label(accent, if base { t("取消选择") } else { t("单击另一条提交作为 B") });
+            }
             ui.strong(&c.subject);
             ui.weak(format!("{} · {}", c.author, absolute(c.time)));
             ui.monospace(&c.hash);
@@ -258,7 +366,8 @@ impl GitView {
                     ui.weak(format!("+{}", c.refs.len() - shown));
                 }
             }
-        })
+        });
+        (response, pick_a)
     }
 }
 
@@ -369,6 +478,102 @@ mod tests {
         view.commits[1].refs = vec!["HEAD".into()];
         view.history_refs.locate_head(&[], &view.commits);
         assert_eq!(view.history_refs.head, Some(1));
+    }
+
+    #[test]
+    fn follow_is_opt_in_waits_for_both_workers_and_stops_on_manual_navigation() {
+        for (follow, log_first) in [(false, true), (true, true), (true, false)] {
+            let mut view = fixture(&egui::Context::default());
+            view.query = "author:Engineer".into();
+            view.scope = Some(view.branches[0].clone());
+            view.locate_head();
+            view.history_refs.follow = follow;
+            view.scroll_to_sel = false;
+            view.loading_log = true;
+            view.branches_loading = true;
+            let mut branches = view.branches.clone();
+            branches[0].hash = "new-head".into();
+            let mut commits = view.commits.clone();
+            commits.insert(
+                0,
+                Commit {
+                    hash: "new-head".into(),
+                    ..Default::default()
+                },
+            );
+            let log = Msg::Log(view.log_gen, Ok(commits), None);
+            let refs = Msg::Branches(view.branches_gen, Ok(branches));
+            let (first, second) = if log_first { (log, refs) } else { (refs, log) };
+            view.tx.send((view.repo_gen, first)).unwrap();
+            view.poll();
+            assert!(view.sel == Sel::Commit("11223344".into()) && !view.scroll_to_sel);
+            view.tx.send((view.repo_gen, second)).unwrap();
+            view.poll();
+            let expected = if follow { "new-head" } else { "11223344" };
+            assert!(view.sel == Sel::Commit(expected.into()));
+            assert_eq!(view.history_refs.seen.as_deref(), Some(expected));
+            assert_eq!(view.scroll_to_sel, follow);
+            assert!(view.confirm.is_none() && view.busy.is_none() && view.history_click.is_none());
+            assert_eq!(view.scope.as_ref().unwrap().name, "feature/very-long-firmware-branch-name");
+            assert_eq!(view.query, "author:Engineer");
+            view.select_commit("abcd1234");
+            assert!(!view.history_refs.follow);
+            view.locate_head();
+            assert_eq!(view.history_refs.seen.as_deref(), Some("new-head"));
+            assert!(!view.history_refs.follow);
+        }
+    }
+
+    #[test]
+    fn follow_never_displaces_work_or_comparison() {
+        let mut view = fixture(&egui::Context::default());
+        view.history_refs.follow = true;
+        view.show_work();
+        assert!(!view.history_refs.follow);
+        view.locate_head();
+        view.history_refs.follow = true;
+        view.compare_action("abcd1234".into(), history_compare::Action::Head);
+        view.history_refs.head = Some(0);
+        view.poll();
+        assert!(!view.history_refs.follow);
+        assert!(matches!(view.sel, Sel::Compare(_)));
+    }
+
+    #[test]
+    fn history_keeps_the_visible_commit_during_insertions_and_resize() {
+        let mut view = fixture(&egui::Context::default());
+        let top = ScrollAnchor::new(&view.commits, 0., 34.);
+        let midway = ScrollAnchor::new(&view.commits, 1.5 * 34., 34.);
+        view.commits.insert(
+            0,
+            Commit {
+                hash: "another".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(top.offset(&view.commits, 46.), 0.);
+        assert_eq!(midway.offset(&view.commits, 46.), 2.5 * 46.);
+    }
+
+    #[test]
+    fn updated_head_controls_fit_a_compact_toolbar() {
+        for width in [96., 200., 560.] {
+            let ctx = egui::Context::default();
+            crate::theme::load_fonts(&ctx);
+            let mut view = fixture(&ctx);
+            view.history_refs.seen = Some("old".into());
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 80.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    assert_eq!(ui.available_width(), width);
+                    let controls = ui.horizontal(|ui| view.head_controls(ui, 0.));
+                    assert!(controls.response.rect.width() <= width + 1., "toolbar {:?} exceeds {width}", controls.response.rect);
+                });
+            });
+        }
     }
 
     #[test]

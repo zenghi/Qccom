@@ -20,6 +20,59 @@ pub(super) fn verify_tip(root: &Path, expected: &Branch, args: &[String]) -> Res
 }
 
 impl GitView {
+    pub(super) fn checkout_error_panel(&mut self, ctx: &egui::Context) {
+        let Some(message) = self.checkout_error.take() else { return };
+        let overwrite = message.contains("would be overwritten by checkout") || message.contains("被检出操作覆盖") || message.contains("因为检出操作而被覆盖");
+        let conflict = message.contains("resolve your current index first") || message.contains("先解决当前索引的冲突");
+        let unsaved = message.contains(tr("请先保存未保存的文件"));
+        let mut dismiss = false;
+        let dialog = egui::Modal::new(egui::Id::new("git-checkout-error"))
+            .frame(egui::Frame::popup(&ctx.style()).inner_margin(egui::Margin::same(16)).corner_radius(R_CARD))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 56.).clamp(160., 480.));
+                ui.heading(t("切换分支失败"));
+                ui.add_space(6.);
+                egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() * 0.48).min(300.)).show(ui, |ui| {
+                    if overwrite {
+                        ui.colored_label(WARN(), t("切换会覆盖本地文件，请先检查工作区更改。"));
+                    }
+                    ui.add(egui::Label::new(RichText::new(&message).monospace().color(TEXT2())).wrap().selectable(true));
+                    // Never open an arbitrary path parsed out of Git's stderr.
+                    if let Some(root) = self.root.as_ref().filter(|_| unsaved) {
+                        for path in &self.unsaved {
+                            let Ok(rel) = path.strip_prefix(root) else { continue };
+                            if ui.link(format!("{} · {}", t("未保存"), rel.display())).clicked() {
+                                self.events.push(GitEvt::OpenFile(path.clone(), 0));
+                                dismiss = true;
+                            }
+                        }
+                    }
+                });
+                ui.add_space(10.);
+                ui.horizontal_wrapped(|ui| {
+                    if (overwrite || conflict || self.dirty_count() > 0) && ui.button(t("工作区更改")).clicked() {
+                        self.show_work();
+                        self.diff = None;
+                        self.file_sel = None;
+                        self.load_status();
+                        dismiss = true;
+                    }
+                    if ui.button(t("刷新仓库")).clicked() {
+                        self.refresh();
+                        dismiss = true;
+                    }
+                    if ui.button(t("复制错误")).clicked() {
+                        ctx.copy_text(message.clone());
+                        self.toast(t("已复制"), OK());
+                    }
+                    dismiss |= ui.button(t("关闭")).clicked();
+                });
+            });
+        if !dismiss && !dialog.should_close() {
+            self.checkout_error = Some(message);
+        }
+    }
+
     pub(super) fn request_history_checkout(&mut self, hash: String) {
         if self.busy.is_some() || self.ops.checking || self.confirm.is_some() {
             return;
@@ -88,6 +141,28 @@ impl GitView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_error_dismissal_preserves_draft_without_retrying() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let mut view = GitView::new(GitSettings::default(), ctx.clone());
+        view.ops.msg = "draft".into();
+        view.checkout_error = Some("error: local changes would be overwritten by checkout".into());
+        let _ = ctx.run(Default::default(), |ctx| view.checkout_error_panel(ctx));
+        assert!(view.checkout_error.is_some());
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = ctx.run(input, |ctx| view.checkout_error_panel(ctx));
+        assert!(view.checkout_error.is_none() && view.busy.is_none() && view.events.is_empty());
+        assert_eq!(view.ops.msg, "draft");
+    }
 
     #[test]
     fn choosing_a_dirty_tip_requires_a_separate_confirmation_gesture() {

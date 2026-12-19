@@ -17,13 +17,26 @@ use crate::i18n::{t as tr, tf};
 use crate::keymap::Act;
 use crate::theme::*;
 
+mod archive;
 mod diff_ui;
+mod evolution;
+mod inspector;
+mod matrix;
+mod recovery;
+mod registers;
+mod split;
+mod stashes;
+
+use inspector::{Inspector, Tool};
+mod divergence;
 mod history_checkout;
 mod history_compare;
 mod history_ui;
 mod ops;
 mod svn;
 mod watch;
+
+pub(crate) use watch::watch_dirs;
 
 const BRANCH_ROW_H: f32 = 28.0;
 const LANE_W: f32 = 14.0;
@@ -62,7 +75,10 @@ impl Default for GitSettings {
 }
 
 pub enum GitEvt {
+    TraceSelection,
     Toast(String, Color32),
+    /// 写操作已结束。即使命令报错，索引或工作区也可能已经变化。
+    WorkspaceChanged,
     /// 在代码查看里打开文件（行号从 0 开始）
     OpenFile(PathBuf, usize),
     /// 在 Git 页打开了别的文件夹：代码页跟着换工程
@@ -75,7 +91,7 @@ pub enum GitEvt {
 
 enum Msg {
     Branches(u64, Result<Vec<Branch>, String>),
-    Log(u64, Result<Vec<Commit>, String>),
+    Log(u64, Result<Vec<Commit>, String>, Option<divergence::Divergence>),
     Info(String, Result<history_ui::Details, String>),
     Comparison(u64, Result<(String, git::ComparedFiles), String>),
     Diff(u64, Result<DiffContent, String>),
@@ -160,6 +176,7 @@ struct Confirm {
 }
 
 pub struct GitView {
+    inspector: Option<Box<Inspector>>,
     pub s: GitSettings,
     ctx: egui::Context,
     root: Option<PathBuf>,
@@ -169,10 +186,10 @@ pub struct GitView {
     rx: Receiver<(u64, Msg)>,
     repo_gen: u64,
     watcher: Option<watch::RepoWatch>,
-    dirty: u8,
-    refresh_at: Option<Instant>,
+    pending_refresh: Option<watch::Pending>,
     fallback_at: Instant,
     status_gen: u64,
+    status_loading: bool,
     branches: Vec<Branch>,
     branches_gen: u64,
     branches_loading: bool,
@@ -189,6 +206,8 @@ pub struct GitView {
     loading_log: bool,
     limit: usize,
     scope: Option<Branch>,
+    divergence: Option<divergence::Divergence>,
+    direction: divergence::Direction,
     query: String,
     query_sent: String,
     query_at: Option<Instant>,
@@ -226,6 +245,7 @@ impl GitView {
     pub fn new(s: GitSettings, ctx: egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            inspector: None,
             s,
             ctx,
             root: None,
@@ -235,10 +255,10 @@ impl GitView {
             rx,
             repo_gen: 0,
             watcher: None,
-            dirty: 0,
-            refresh_at: None,
+            pending_refresh: None,
             fallback_at: Instant::now(),
             status_gen: 0,
+            status_loading: false,
             branches: vec![],
             branches_gen: 0,
             branches_loading: false,
@@ -255,6 +275,8 @@ impl GitView {
             loading_log: false,
             limit: PAGE,
             scope: None,
+            divergence: None,
+            direction: Default::default(),
             query: String::new(),
             query_sent: String::new(),
             query_at: None,
@@ -326,6 +348,7 @@ impl GitView {
 
     fn set_repo(&mut self, root: Option<PathBuf>, svn: bool) {
         self.blame_target = None;
+        self.inspector = None;
         self.repo_gen += 1;
         self.s.root = root.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         self.show_narrow_commit = false;
@@ -341,6 +364,8 @@ impl GitView {
         self.work_filter.clear();
         self.work_groups_open = [true; 4];
         self.scope = None;
+        self.divergence = None;
+        self.direction = Default::default();
         self.log_scroll_id += 1;
         self.query.clear();
         self.query_sent.clear();
@@ -363,8 +388,10 @@ impl GitView {
         self.busy = None;
         self.ops = Default::default();
         self.watcher = None;
-        self.dirty = 0;
-        self.refresh_at = None;
+        self.pending_refresh = None;
+        self.status_loading = false;
+        self.branches_loading = false;
+        self.loading_log = false;
         if self.svn.is_some() {
             self.load_svn();
         } else if let Some(root) = &self.root {
@@ -415,11 +442,36 @@ impl GitView {
         self.refresh_parts(watch::ALL);
     }
 
+    /// Focus and local shell hints use the same queue as OS notifications.
+    /// A hidden Git view waits until it is shown instead of running git on every command.
+    pub(crate) fn request_refresh(&mut self) {
+        if self.watcher.is_some() {
+            let now = Instant::now();
+            let due = watch::Pending::queue(&mut self.pending_refresh, now, watch::ALL);
+            self.ctx.request_repaint_after(due.saturating_duration_since(now));
+        }
+    }
+
+    // A checkout may finish after the user has switched back to the editor.
+    pub(crate) fn poll_pending_operation(&mut self) {
+        if self.busy.is_some() || self.ops.checking {
+            self.poll();
+        }
+    }
+
+    fn finish_write(&mut self) {
+        self.events.push(GitEvt::WorkspaceChanged);
+        self.refresh();
+    }
+
     fn refresh_parts(&mut self, changes: u8) {
-        self.dirty = 0;
-        self.refresh_at = None;
-        self.fallback_at = Instant::now() + Duration::from_secs(3);
-        self.load_status();
+        self.pending_refresh = None;
+        if changes == watch::ALL {
+            self.fallback_at = Instant::now() + Duration::from_secs(3);
+        }
+        if changes & (watch::WORK | watch::REFS) != 0 {
+            self.load_status();
+        }
         if changes & watch::REFS != 0 {
             self.load_branches();
             self.load_log();
@@ -434,25 +486,26 @@ impl GitView {
         let now = Instant::now();
         let changes = watcher.take();
         if changes != 0 {
-            self.dirty |= changes;
-            self.refresh_at.get_or_insert(now + Duration::from_millis(230));
+            watch::Pending::queue(&mut self.pending_refresh, now, changes);
         }
         if !watcher.active() {
             if now >= self.fallback_at {
-                self.dirty |= watch::ALL;
-                self.refresh_at = Some(now);
+                self.pending_refresh = Some(watch::Pending::immediate(now));
             } else {
                 self.ctx.request_repaint_after(self.fallback_at - now);
             }
         }
-        if self.busy.is_none() && !self.ops.checking {
-            if let Some(at) = self.refresh_at {
-                if now >= at {
-                    self.refresh_parts(self.dirty);
-                } else {
-                    self.ctx.request_repaint_after(at - now);
-                }
-            }
+        let Some(batch) = &self.pending_refresh else { return };
+        if now < batch.due {
+            self.ctx.request_repaint_after(batch.due - now);
+            return;
+        }
+        // Every worker wakes us on completion. Avoid launching overlapping
+        // reads that invalidate one another indefinitely on large repositories.
+        let reading_work = self.status_loading || (self.sel == Sel::Work && self.diff.as_ref().is_some_and(|d| d.loading));
+        let reading_refs = batch.changes & watch::REFS != 0 && (self.branches_loading || self.loading_log);
+        if self.busy.is_none() && !self.ops.checking && !reading_work && !reading_refs {
+            self.refresh_parts(batch.changes);
         }
     }
 
@@ -464,6 +517,7 @@ impl GitView {
     }
 
     fn load_status(&mut self) {
+        self.status_loading = true;
         self.status_gen += 1;
         let g = self.status_gen;
         self.spawn(move |r| Msg::Status(g, git::status(&r)));
@@ -487,6 +541,7 @@ impl GitView {
     }
 
     fn reset_log(&mut self) {
+        self.history_refs.follow = false;
         self.log_scroll_id += 1;
         self.limit = PAGE;
         self.load_log();
@@ -495,8 +550,12 @@ impl GitView {
     fn load_log(&mut self) {
         self.log_gen += 1;
         self.loading_log = true;
-        let (g, scope, limit, q) = (self.log_gen, self.scope.as_ref().map(|b| b.refname.clone()), self.limit, self.query_sent.clone());
-        self.spawn(move |r| Msg::Log(g, git::log(&r, scope.as_deref(), limit, &q)));
+        if self.scope.as_ref().is_none_or(|b| b.head || b.kind == RefKind::Tag) {
+            self.direction = Default::default();
+            self.divergence = None;
+        }
+        let (g, scope, mode, limit, query) = (self.log_gen, self.scope.clone(), self.direction, self.limit, self.query_sent.clone());
+        self.spawn(move |root| divergence::read_log(&root, g, scope.as_ref(), mode, limit, &query));
     }
 
     fn load_info(&self, hash: &str) {
@@ -542,6 +601,11 @@ impl GitView {
     }
 
     fn select_commit(&mut self, hash: &str) {
+        if self.history_refs.head.and_then(|i| self.commits.get(i)).is_some_and(|c| c.hash == hash) {
+            self.history_refs.seen = Some(hash.to_owned());
+        } else if self.sel != Sel::None {
+            self.history_refs.follow = false;
+        }
         if self.sel == Sel::Commit(hash.into()) {
             return;
         }
@@ -554,6 +618,7 @@ impl GitView {
     }
 
     fn open_diff(&mut self, title: String, path: String, work: Option<git::StatusFile>, job: impl FnOnce(PathBuf) -> Result<(String, usize), String> + Send + 'static) {
+        self.history_refs.follow = false;
         self.diff_gen += 1;
         self.diff_scroll_id += 1;
         let g = self.diff_gen;
@@ -615,8 +680,9 @@ impl GitView {
             match m {
                 Msg::Branches(g, Ok(branches)) if g == self.branches_gen => {
                     if let Some(scope) = &self.scope {
+                        let was_head = scope.head;
                         self.scope = branches.iter().find(|b| b.refname == scope.refname).cloned();
-                        if self.scope.is_none() {
+                        if self.scope.as_ref().is_none_or(|b| b.head != was_head) {
                             self.load_log();
                         }
                     }
@@ -630,10 +696,13 @@ impl GitView {
                     self.branches_error = Some(e);
                 }
                 Msg::Branches(..) => {}
-                Msg::Status(g, result) if g == self.status_gen => match result {
-                    Ok(status) => self.update_status(status),
-                    Err(e) => self.err = Some(e),
-                },
+                Msg::Status(g, result) if g == self.status_gen => {
+                    self.status_loading = false;
+                    match result {
+                        Ok(status) => self.update_status(status),
+                        Err(e) => self.err = Some(e),
+                    }
+                }
                 Msg::Status(..) => {}
                 Msg::SvnStatus(result) => {
                     if let Some(svn) = &mut self.svn {
@@ -643,8 +712,12 @@ impl GitView {
                 }
                 Msg::SvnCompare(Ok(event)) => self.events.push(event),
                 Msg::SvnCompare(Err(error)) => self.toast(error, ERR()),
-                Msg::Log(g, r) if g == self.log_gen => {
+                Msg::Log(g, r, delta) if g == self.log_gen => {
                     self.loading_log = false;
+                    self.divergence = delta;
+                    if self.divergence.is_none() {
+                        self.direction = Default::default();
+                    }
                     match r {
                         Ok(c) => {
                             self.rows = git::graph(&c);
@@ -680,9 +753,13 @@ impl GitView {
                     }
                 }
                 Msg::Comparison(id, result) => {
+                    let target_label = result.as_ref().ok().map(|(resolved, _)| self.comparison_label(resolved));
                     if let Sel::Compare(c) = &mut self.sel {
                         if c.id == id && c.result.is_none() {
                             c.result = Some(result.map(|(resolved, changes)| {
+                                if c.target == "HEAD" {
+                                    Arc::make_mut(&mut c.labels)[1] = target_label.unwrap_or_default();
+                                }
                                 c.target = resolved;
                                 Arc::new(changes)
                             }));
@@ -708,11 +785,18 @@ impl GitView {
                 }
                 Msg::Diff(..) => {}
                 Msg::HistoryRefs(hash, result, status) => {
+                    // Invalidate both background reads that predate the checkout check.
                     self.status_gen += 1;
-                    self.status = status.map(Arc::new);
+                    self.status_loading = false;
+                    if let Some(status) = status {
+                        self.update_status(status);
+                    } else {
+                        self.status = None;
+                    }
                     self.busy = None;
                     match result {
                         Ok(branches) => {
+                            self.branches_gen += 1;
                             self.branches_loading = false;
                             self.branches_error = None;
                             self.history_refs.refresh_branches(&branches, &self.commits);
@@ -739,7 +823,7 @@ impl GitView {
                         }
                         Err(e) => self.checkout_error = Some(tf("{} 失败：{}", &[&label, &e])),
                     }
-                    self.refresh();
+                    self.finish_write();
                 }
                 Msg::Op(label, r) => {
                     self.busy = None;
@@ -747,11 +831,12 @@ impl GitView {
                         Ok(_) => self.toast(tf("{} 完成", &[&label]), OK()),
                         Err(e) => self.toast(tf("{} 失败：{}", &[&label, &friendly_err(&e)]), ERR()),
                     }
-                    self.refresh();
+                    self.finish_write();
                 }
                 Msg::Ops(m) => self.on_ops(m),
             }
         }
+        self.sync_history_head();
         self.poll_watch();
         // 搜索框停止输入 350ms 后再查
         if let Some(at) = self.query_at {
@@ -937,18 +1022,8 @@ impl GitView {
                 self.commit_list(ui, !sidebar, narrow);
             }
         });
-        if let Some(message) = &self.checkout_error {
-            let mut open = true;
-            egui::Window::new(t("切换分支失败")).open(&mut open).collapsible(false).show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    ui.label(message.as_str());
-                });
-            });
-            if !open {
-                self.checkout_error = None;
-            }
-        }
-        let had_dialog = self.confirm.is_some() || self.occupied_worktree.is_some() || !self.history_choices.is_empty();
+        let had_dialog = self.inspector.is_some() || self.checkout_error.is_some() || self.confirm.is_some() || self.occupied_worktree.is_some() || !self.history_choices.is_empty();
+        self.checkout_error_panel(ctx);
         self.history_choice_window(ctx);
         self.occupied_worktree_modal(ctx);
         self.confirm_modal(ctx);
@@ -1118,6 +1193,10 @@ impl GitView {
             if r.clicked() {
                 self.show_history();
             }
+            if nav_row(ui, Icon::Toolbox, tr("Git 工具"), Some("›".into()), false, VIOLET()).clicked() {
+                self.open_tool(Tool::Home, None);
+                ui.close_menu();
+            }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
@@ -1221,6 +1300,8 @@ impl GitView {
                 self.ask_checkout(&b);
             } else {
                 self.show_narrow_commit = false;
+                self.divergence = None;
+                self.direction = Default::default();
                 self.scope = Some(b.clone());
                 self.reset_log();
                 self.sel = Sel::None;
@@ -1232,6 +1313,7 @@ impl GitView {
     }
 
     fn show_work(&mut self) {
+        self.history_refs.follow = false;
         self.blame_target = None;
         self.history_click = None;
         if self.sel != Sel::Work {
@@ -1288,20 +1370,36 @@ impl GitView {
             let stacked = ui.available_width() < 560.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.;
-                ui.label(RichText::new(t("提交历史")).font(FontId::new(14.0, bold())).color(TEXT()));
-                let n = self.commits.len();
-                if self.history_refs.head.is_some() && hash_chip(ui, "HEAD", ACCENT()).on_hover_text(t("在历史中定位 HEAD")).clicked() {
-                    self.locate_head();
-                }
-                let available = ui.available_width() - if stacked { 0. } else { 248. };
-                if available > 32. {
-                    let count = if self.loading_log && n == 0 { t("加载中…") } else { tf("{} 个提交", &[&n]) };
-                    let label = if self.scope.is_none() && available >= 200. {
-                        format!("{}  ·  {count}", t("全部分支"))
-                    } else {
-                        count
-                    };
-                    ui.add_sized(vec2(available.min(215.), 22.), egui::Label::new(RichText::new(label).size(11.5).color(TEXT3())).truncate());
+                let search_width = if stacked { 0. } else { 248. };
+                if self.compare_anchor.is_some() {
+                    // Keep the toolbar and rows in place between choosing A and B.
+                    ui.scope(|ui| {
+                        ui.set_max_width(ui.available_width() - search_width);
+                        self.comparison_banner(ui);
+                    });
+                } else {
+                    let reserve = search_width + 52.;
+                    let title_width = ui.available_width() - reserve - if self.history_refs.head.is_some() { 92. } else { 0. };
+                    if title_width >= 36. {
+                        let title = RichText::new(t("提交历史")).font(FontId::new(14.0, bold())).color(TEXT());
+                        ui.scope(|ui| {
+                            ui.set_max_width(title_width);
+                            ui.add(egui::Label::new(title).truncate());
+                        });
+                    }
+                    let n = self.commits.len();
+                    self.head_controls(ui, reserve);
+                    self.comparison_button(ui);
+                    let available = ui.available_width() - if stacked { 0. } else { 248. };
+                    if available > 32. {
+                        let count = if self.loading_log && n == 0 { t("加载中…") } else { tf("{} 个提交", &[&n]) };
+                        let label = if self.scope.is_none() && available >= 200. {
+                            format!("{}  ·  {count}", t("全部分支"))
+                        } else {
+                            count
+                        };
+                        ui.add_sized(vec2(available.min(215.), 22.), egui::Label::new(RichText::new(label).size(11.5).color(TEXT3())).truncate());
+                    }
                 }
                 if !stacked {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1322,8 +1420,8 @@ impl GitView {
                     }
                     ui.add(egui::Label::new(RichText::new(&branch.name).monospace().color(VIOLET())).truncate()).on_hover_text(&branch.name);
                 });
+                self.branch_comparison(ui, &branch);
             }
-            self.comparison_banner(ui);
             if stacked && search_box(ui, &mut self.query, &t("提交说明、author: 或 path:"), ui.available_width()) {
                 self.query_at = Some(Instant::now());
             }
@@ -1347,7 +1445,7 @@ impl GitView {
 
         // 键盘上下切换提交
         let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
-        if (up || down) && ui.ctx().memory(|m| m.focused().is_none()) && self.confirm.is_none() {
+        if (up || down) && ui.ctx().memory(|m| m.focused().is_none()) && self.confirm.is_none() && !self.inspecting() {
             let sel_idx = match &self.sel {
                 Sel::Commit(h) => self.commits.iter().position(|c| &c.hash == h),
                 _ => None,
@@ -1372,9 +1470,9 @@ impl GitView {
         let mut compare = None;
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("git-log", self.log_scroll_id));
         let offset_id = ui.make_persistent_id(("git-log-offset", self.log_scroll_id));
-        let (top_row, previous_height) = ui.data(|d| d.get_temp::<(f32, f32)>(offset_id)).unwrap_or((0., layout.height));
-        let offset = top_row * layout.height;
-        if previous_height != layout.height {
+        let previous = ui.data(|d| d.get_temp::<history_ui::ScrollAnchor>(offset_id)).unwrap_or_default();
+        let offset = previous.offset(&self.commits, layout.height);
+        if (offset - previous.offset_y).abs() > 0.1 {
             sa = sa.vertical_scroll_offset(offset);
         }
         if std::mem::take(&mut self.scroll_to_sel) {
@@ -1393,13 +1491,26 @@ impl GitView {
         let out = sa.show_rows(ui, layout.height, total, |ui, range| {
             for i in range.clone() {
                 let c = &self.commits[i];
-                let resp = self.history_row(ui, i, layout, now);
-                if resp.double_clicked() && self.history_click.as_ref().is_some_and(|(hash, at)| hash == &c.hash && Instant::now() <= *at) {
-                    menu = Some((i, 2));
-                } else if resp.clicked() {
-                    clicked = Some(i);
+                let (resp, pick_a) = self.history_row(ui, i, layout, now);
+                if resp.clicked() {
+                    if let Some(action) = history_compare::row_action(&c.hash, self.compare_anchor.as_deref(), pick_a) {
+                        compare = Some((c.hash.clone(), action));
+                    } else if resp.double_clicked() && self.history_click.as_ref().is_some_and(|(hash, at)| hash == &c.hash && Instant::now() <= *at) {
+                        menu = Some((i, 2));
+                    } else if !resp.double_clicked() || !matches!(self.sel, Sel::Compare(_)) {
+                        clicked = Some(i);
+                    }
                 }
                 resp.context_menu(|ui| {
+                    if ui.button(tr("浏览此版本")).clicked() {
+                        menu = Some((i, 3));
+                        ui.close_menu();
+                    }
+                    if ui.button(tr("分支修复矩阵")).clicked() {
+                        menu = Some((i, 4));
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     if ui.button(t("复制提交哈希")).clicked() {
                         menu = Some((i, 0));
                         ui.close_menu();
@@ -1425,7 +1536,8 @@ impl GitView {
                 self.load_log();
             }
         });
-        ui.data_mut(|d| d.insert_temp(offset_id, (out.state.offset.y / layout.height, layout.height)));
+        let anchor = history_ui::ScrollAnchor::new(&self.commits, out.state.offset.y, layout.height);
+        ui.data_mut(|d| d.insert_temp(offset_id, anchor));
         if let Some(i) = clicked {
             let hash = self.commits[i].hash.clone();
             let delay = Duration::from_secs_f64(ui.ctx().options(|o| o.input_options.max_double_click_delay));
@@ -1459,6 +1571,7 @@ impl GitView {
                     ui.ctx().copy_text(c.subject.clone());
                     self.toast(t("已复制"), OK());
                 }
+                3 | 4 => self.open_tool(if what == 3 { Tool::Archive } else { Tool::Matrix }, Some(c.hash.clone())),
                 _ => {
                     self.request_history_checkout(c.hash.clone());
                 }
@@ -1518,6 +1631,12 @@ impl GitView {
                         ui.menu_button(t("比较"), |ui| {
                             compare = history_compare::menu(ui, hash, self.compare_anchor.as_deref());
                         });
+                        if icon_button(ui, Icon::Folder, tr("浏览此版本"), false).clicked() {
+                            self.open_tool(Tool::Archive, Some(c.hash.clone()));
+                        }
+                        if icon_button(ui, Icon::Relations, tr("分支修复矩阵"), false).clicked() {
+                            self.open_tool(Tool::Matrix, Some(c.hash.clone()));
+                        }
                         if ui.small_button(t("检出此提交…")).clicked() {
                             self.request_history_checkout(c.hash.clone());
                         }
@@ -1880,6 +1999,9 @@ impl GitView {
             ui.vertical_centered(|ui| ui.label(RichText::new(t("没有文本差异（可能是二进制文件或只改了权限）")).color(TEXT3())));
         } else {
             d.body(ui, self.diff_scroll_id, trace.map(|t| t.line), comparison, &mut to_code, hunk_act);
+        }
+        if let Some(panel) = d.reader.register_request.take() {
+            self.inspector = Some(Box::new(Inspector::Registers(panel)));
         }
         let path = d.path.clone();
         if back {
@@ -2452,7 +2574,7 @@ mod branch_layout_tests {
         let hash = target.commit.hash.clone();
         view.sel = Sel::Commit(hash.clone());
         view.blame_target = Some(target);
-        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![])))).unwrap();
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![]), None))).unwrap();
         view.poll();
         assert!(view.sel == Sel::Commit(hash.clone()));
         assert!(view.visible_commit(&hash).is_some());
@@ -2486,17 +2608,18 @@ mod branch_layout_tests {
                         hash: "new".into(),
                         ..Default::default()
                     }]),
+                    None,
                 ),
             ))
             .unwrap();
         view.poll();
         assert!(view.sel == Sel::Commit("new".into()));
         assert!(view.file_sel.is_none() && !view.show_narrow_commit);
-        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![])))).unwrap();
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![]), None))).unwrap();
         view.poll();
         assert!(view.sel == Sel::None);
         view.sel = Sel::Work;
-        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![])))).unwrap();
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![]), None))).unwrap();
         view.poll();
         assert!(view.sel == Sel::Work);
     }

@@ -19,6 +19,7 @@ use crate::editor::{Buf, Editor, View};
 mod c_indent;
 mod changes;
 mod editx;
+mod evolution;
 mod fileops;
 mod finder;
 mod format;
@@ -192,6 +193,9 @@ struct Doc {
     bom: bool,
     /// 磁盘上文件的修改时间（发现外部修改用）
     mtime: Option<std::time::SystemTime>,
+    /// 原始字节，避免把保留时间戳的替换、纯编码变更当成未修改。
+    saved_hash: crate::history::Hash,
+    missing: bool,
     /// 外部改了文件，而编辑器里也有没保存的修改：等用户选
     ext_changed: bool,
     /// 上次读盘或保存时的内容（外部修改冲突时做三方合并的基准）
@@ -221,15 +225,30 @@ struct Doc {
 }
 
 impl Doc {
-    fn load(path: &Path, root: &Path) -> Result<Doc, String> {
-        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    fn read_bytes(path: &Path, meta: &std::fs::Metadata) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        if !meta.is_file() {
+            return Err(tf("无法读取文件：{}", &[&path.display()]));
+        }
         let big_ok = is_firmware(path) || path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "csv" | "tsv"));
         let limit = if big_ok { 64 } else { 8 };
-        if meta.len() > limit * 1024 * 1024 {
-            return Err(tf("文件太大（{}），超过 {} MB 不打开", &[&crate::app::human_bytes(meta.len()), &limit]));
+        let max = limit * 1024 * 1024;
+        let too_large = || tf("文件太大（{}），超过 {} MB 不打开", &[&crate::app::human_bytes(meta.len()), &limit]);
+        if meta.len() > max {
+            return Err(too_large());
         }
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let decoded = if meta.len() > 8 * 1024 * 1024 { None } else { cindex::decode(&bytes) };
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        std::fs::File::open(path).and_then(|f| f.take(max + 1).read_to_end(&mut bytes)).map_err(crate::history::io_msg)?;
+        if bytes.len() as u64 > max {
+            return Err(too_large());
+        }
+        Ok(bytes)
+    }
+
+    fn load(path: &Path, root: &Path) -> Result<Doc, String> {
+        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        let bytes = Self::read_bytes(path, &meta)?;
+        let decoded = if bytes.len() > 8 * 1024 * 1024 { None } else { cindex::decode(&bytes) };
         let special = Special::detect(path, &bytes, decoded.as_ref().map(|(t, _)| t.as_str()));
         let (text, gbk) = match (decoded, &special) {
             (Some(d), _) => d,
@@ -259,6 +278,8 @@ impl Doc {
             cursor: (0, 0),
             bom,
             mtime: meta.modified().ok(),
+            saved_hash: Self::content_hash(&bytes),
+            missing: false,
             ext_changed: false,
             saved: String::new(),
             edited_at: None,
@@ -339,63 +360,137 @@ impl Doc {
         self.buf.word_at(b).map(|(s, e)| (s, e, &self.buf.text[s..e]))
     }
 
-    /// 外部修改后重新读盘：只替换变了的那一段，光标和撤销历史都留着（Ctrl+Z 能回到旧内容）
+    fn disk_meta(&mut self) -> Result<std::fs::Metadata, String> {
+        match std::fs::metadata(&self.path) {
+            Ok(m) => Ok(m),
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    self.missing = true;
+                    self.ext_changed = true;
+                    self.mtime = None;
+                }
+                Err(crate::history::io_msg(e))
+            }
+        }
+    }
+
+    /// 快速轮询只看修改时间。文件通知或显式同步时也校验文本内容。
+    fn check_disk(&mut self, now: f64, force: bool) -> Result<bool, String> {
+        let meta = self.disk_meta()?;
+        let mtime = meta.modified().ok();
+        let same_stamp = mtime.is_some() && self.mtime == mtime;
+        let verify_bytes = force && meta.len() <= 8 << 20;
+        if !self.missing && same_stamp && !verify_bytes && (!self.ext_changed || self.dirty()) {
+            return Ok(false);
+        }
+        let bytes = Self::read_bytes(&self.path, &meta)?;
+        let hash = Self::content_hash(&bytes);
+        if !hash.is_empty() && hash == self.saved_hash {
+            self.mtime = mtime;
+            self.ext_changed = false;
+            self.missing = false;
+            return Ok(false);
+        }
+        if self.dirty() {
+            // A format tool may have written exactly the version we are editing.
+            if self.textual() && encoded_bytes(self.buf.text.clone(), self.crlf, self.gbk, self.bom) == bytes {
+                self.mark_saved(hash, mtime);
+                return Ok(true);
+            }
+            self.mtime = mtime;
+            self.ext_changed = true;
+            self.missing = false;
+            return Ok(false);
+        }
+        self.apply_disk(now, &bytes, mtime, hash)?;
+        Ok(true)
+    }
+
+    // 大型固件和数据表只用查看器打开，不在每次切回窗口时重新读取。
+    fn content_hash(bytes: &[u8]) -> crate::history::Hash {
+        if bytes.len() <= 8 << 20 {
+            crate::history::store::hash_of(bytes)
+        } else {
+            String::new()
+        }
+    }
+
     fn reload(&mut self, now: f64) -> Result<(), String> {
         if self.virt {
             return Ok(());
         }
-        let bytes = std::fs::read(&self.path).map_err(|e| e.to_string())?;
-        if self.special.is_some() {
-            // 重新编译后 map / elf / hex 变了：查看器跟着刷新
-            let decoded = cindex::decode(&bytes);
-            self.special = Special::detect(&self.path, &bytes, decoded.as_ref().map(|(t, _)| t.as_str()));
-            self.show_special &= self.special.is_some();
-            if decoded.is_none() {
-                self.mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
-                return Ok(());
+        let meta = self.disk_meta()?;
+        let bytes = Self::read_bytes(&self.path, &meta)?;
+        self.apply_disk(now, &bytes, meta.modified().ok(), Self::content_hash(&bytes))
+    }
+
+    /// 只替换变了的那一段，保留光标和撤销历史。
+    fn apply_disk(&mut self, now: f64, bytes: &[u8], mtime: Option<std::time::SystemTime>, hash: crate::history::Hash) -> Result<(), String> {
+        let decoded = if bytes.len() > 8 << 20 { None } else { cindex::decode(bytes) };
+        let special = if self.special.is_some() {
+            Special::detect(&self.path, bytes, decoded.as_ref().map(|(t, _)| t.as_str()))
+        } else {
+            None
+        };
+        if let Some((text, gbk)) = decoded {
+            self.bom = bytes.starts_with(b"\xef\xbb\xbf");
+            self.crlf = text.contains("\r\n");
+            self.gbk = gbk;
+            let new = if self.crlf { text.replace("\r\n", "\n") } else { text };
+            if let Some(edit) = editx::middle_diff(&self.buf.text, &new) {
+                self.ed.replace_keep(&mut self.buf, vec![edit], now);
+                self.ed.clamp(&self.buf);
+                self.goto = None;
+                self.cursor = self.tab_location();
+                self.reparse();
             }
+        } else if special.is_none() || self.textual() {
+            return Err(t("这是二进制文件，无法以文本方式查看").to_string());
         }
-        let (text, gbk) = cindex::decode(&bytes).ok_or_else(|| t("这是二进制文件，无法以文本方式查看").to_string())?;
-        self.bom = bytes.starts_with(b"\xef\xbb\xbf");
-        self.crlf = text.contains("\r\n");
-        self.gbk = gbk;
-        let new = if self.crlf { text.replace("\r\n", "\n") } else { text };
-        let old = self.buf.text.clone();
-        if old != new {
-            let (a, b) = (old.as_bytes(), new.as_bytes());
-            let mut pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-            while !old.is_char_boundary(pre) {
-                pre -= 1;
-            }
-            let max_suf = a.len().min(b.len()) - pre;
-            let mut suf = a.iter().rev().zip(b.iter().rev()).take(max_suf).take_while(|(x, y)| x == y).count();
-            while !old.is_char_boundary(a.len() - suf) || !new.is_char_boundary(b.len() - suf) {
-                suf -= 1;
-            }
-            let keep = self.ed.head();
-            let ins = new[pre..b.len() - suf].to_string();
-            let delta = ins.len() as isize - (a.len() - suf - pre) as isize;
-            self.ed.replace_ranges(&mut self.buf, vec![(pre..a.len() - suf, ins)], now);
-            let h = if keep <= pre {
-                keep
-            } else if keep >= a.len() - suf {
-                (keep as isize + delta) as usize
-            } else {
-                pre
-            };
-            self.ed.select(h, h);
-            self.ed.clamp(&self.buf);
+        self.special = special;
+        self.show_special &= self.special.is_some();
+        self.mark_saved(hash, mtime);
+        Ok(())
+    }
+
+    /// 把新磁盘版本设为合并基准，再撤销这一步，保留本地编辑和原选区。
+    /// 直到下次手动保存或继续编辑前都不主动写入磁盘。
+    fn keep_local(&mut self, now: f64) -> Result<(), String> {
+        let version = self.buf.ver;
+        let encoding = (self.gbk, self.crlf, self.bom);
+        self.reload(now)?;
+        if self.buf.ver != version && self.ed.undo(&mut self.buf) {
+            (self.gbk, self.crlf, self.bom) = encoding;
+            self.cursor = self.tab_location();
             self.reparse();
         }
+        Ok(())
+    }
+
+    fn mark_saved(&mut self, hash: crate::history::Hash, mtime: Option<std::time::SystemTime>) {
         self.ed.mark_clean();
-        self.saved = self.buf.text.clone();
-        self.mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        self.saved.clone_from(&self.buf.text);
+        self.saved_hash = hash;
+        self.mtime = mtime;
+        self.missing = false;
         self.ext_changed = false;
         self.edited_at = None;
         self.git_ver = None;
         self.blame = None;
         self.blame_req = false;
-        Ok(())
+    }
+
+    /// 所有保存入口都在写入前复核一次，避免在监听去抖期间覆盖外部修改。
+    fn verify_saved(&mut self) -> Result<(), String> {
+        let meta = self.disk_meta()?;
+        let bytes = Self::read_bytes(&self.path, &meta)?;
+        self.missing = false;
+        self.ext_changed = self.saved_hash.is_empty() || Self::content_hash(&bytes) != self.saved_hash;
+        if self.ext_changed {
+            Err(tf("{} 已在外部更改，已暂停保存", &[&self.rel]))
+        } else {
+            Ok(())
+        }
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -403,15 +498,25 @@ impl Doc {
             return Ok(());
         }
         let bytes = encoded_bytes(self.buf.text.clone(), self.crlf, self.gbk, self.bom);
+        self.verify_saved()?;
         crate::history::save_tracked(&self.path, &bytes)?;
-        self.ed.mark_clean();
-        self.saved = self.buf.text.clone();
-        self.mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
-        self.ext_changed = false;
-        self.edited_at = None;
-        self.git_ver = None;
-        self.blame = None;
-        self.blame_req = false;
+        self.mark_saved(Self::content_hash(&bytes), std::fs::metadata(&self.path).and_then(|m| m.modified()).ok());
+        Ok(())
+    }
+
+    fn restore_missing(&mut self) -> Result<(), String> {
+        use std::io::Write;
+        if !self.missing || !self.textual() {
+            return Err(t("保存失败").to_string());
+        }
+        let bytes = encoded_bytes(self.buf.text.clone(), self.crlf, self.gbk, self.bom);
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(crate::history::io_msg)?;
+        tmp.write_all(&bytes).and_then(|_| tmp.as_file().sync_all()).map_err(crate::history::io_msg)?;
+        // 如果 Git 切换分支或外部程序在用户点击前已重新创建文件，就不能覆盖它。
+        tmp.persist_noclobber(&self.path).map_err(|e| crate::history::io_msg(e.error))?;
+        crate::history::saved(&self.path, &bytes);
+        self.mark_saved(Self::content_hash(&bytes), std::fs::metadata(&self.path).and_then(|m| m.modified()).ok());
         Ok(())
     }
 }
@@ -549,6 +654,7 @@ struct Hover {
 
 pub enum CodeEvt {
     GitBlame(git::BlameTarget),
+    GitEvolution(PathBuf, usize, usize, String),
     Toast(String, Color32),
     /// 打开了另一个工程（Git 页、终端跟着换）
     Project(PathBuf),
@@ -591,6 +697,8 @@ pub struct CodeView {
     index: Option<Arc<Index>>,
     index_rx: Option<Receiver<Index>>,
     disk_watch: Option<watch::ProjectWatch>,
+    refresh_requested: bool,
+    git_pending: bool,
     index_dirty_at: Option<Instant>,
     index_prog: Option<Arc<Progress>>,
     index_t: Option<Instant>,
@@ -712,6 +820,8 @@ impl CodeView {
             index: None,
             index_rx: None,
             disk_watch: None,
+            refresh_requested: false,
+            git_pending: false,
             index_dirty_at: None,
             index_prog: None,
             index_t: None,
@@ -845,12 +955,7 @@ impl CodeView {
         // not have noticed a conflicting external edit when Build is clicked.
         for &index in &pending {
             let doc = &mut self.tabs[index];
-            let unchanged = std::fs::read(&doc.path).ok().is_some_and(|bytes| {
-                doc.bom == bytes.starts_with(b"\xef\xbb\xbf")
-                    && cindex::decode(&bytes).is_some_and(|(text, gbk)| doc.gbk == gbk && doc.crlf == text.contains("\r\n") && doc.saved == text.replace("\r\n", "\n"))
-            });
-            if doc.ext_changed || !unchanged {
-                doc.ext_changed = true;
+            if doc.verify_saved().is_err() {
                 self.active = index;
                 return Err(tf("编译已暂停：{} 在磁盘上的内容已更改，请处理冲突后重试", &[&doc.rel]));
             }
@@ -891,7 +996,12 @@ impl CodeView {
         self.snapshot();
         for i in (0..self.tabs.len()).rev() {
             if self.tabs[i].dirty() && !self.tabs[i].virt {
-                let _ = self.tabs[i].save();
+                if let Err(e) = self.tabs[i].save() {
+                    self.active = i;
+                    self.toast(tf("保存失败：{}", &[&e]), ERR());
+                    return;
+                }
+                drop_backup(&mut self.tabs[i]);
             }
         }
         self.split = None;
@@ -917,6 +1027,11 @@ impl CodeView {
         self.sem = None;
         self.root = Some(p.clone());
         self.disk_watch = None;
+        self.refresh_requested = false;
+        self.git_pending = false;
+        self.git_rx = None;
+        self.git_marks.clear();
+        self.git_branch.clear();
         self.index_dirty_at = None;
         self.hist_restart = true;
         self.reindex();
@@ -953,7 +1068,11 @@ impl CodeView {
     }
 
     fn refresh_git(&mut self) {
-        let Some(root) = self.root.clone() else { return };
+        self.invalidate_git_lines();
+        self.queue_git_refresh();
+    }
+
+    fn invalidate_git_lines(&mut self) {
         if let Some((tx, _)) = &self.git_jobs {
             let _ = tx.send(GitJob::Reset);
         }
@@ -963,6 +1082,15 @@ impl CodeView {
                 d.blame_req = false;
             }
         }
+    }
+
+    fn queue_git_refresh(&mut self) {
+        let Some(root) = self.root.clone() else { return };
+        if self.git_rx.is_some() {
+            self.git_pending = true;
+            return;
+        }
+        self.git_pending = false;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut m = HashMap::new();
@@ -1662,7 +1790,7 @@ impl CodeView {
                         self.events.push(CodeEvt::Toast(e, ERR()));
                     }
                 }
-            } else if self.s.autosave && d.dirty() && d.edited_at.is_some() {
+            } else if self.s.autosave && d.dirty() && !d.ext_changed && d.edited_at.is_some() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(300));
             }
         }
@@ -1687,7 +1815,7 @@ impl CodeView {
     }
 
     /// 没保存的文件停手 2 秒后备份一份（崩溃 / 断电后能找回）；每隔 1.5 秒看一眼打开的文件有没有被外部改过
-    fn poll_disk(&mut self, ctx: &egui::Context) {
+    fn poll_disk(&mut self, ctx: &egui::Context, force: bool, touched: &HashSet<PathBuf>) {
         let now = ctx.input(|i| i.time);
         for d in &mut self.tabs {
             if d.dirty() {
@@ -1706,32 +1834,44 @@ impl CodeView {
         if !self.tabs.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(1500));
         }
-        if now - self.last_stat < 1.5 {
+        let periodic = now - self.last_stat >= 1.5;
+        if !force && !periodic && touched.is_empty() {
             return;
         }
-        self.last_stat = now;
+        if periodic || force {
+            self.last_stat = now;
+        }
         let mut reloaded = false;
         for d in self.tabs.iter_mut().filter(|d| !d.virt) {
-            let Ok(m) = std::fs::metadata(&d.path).and_then(|m| m.modified()) else { continue };
-            if d.mtime == Some(m) {
+            let verify = force || touched.contains(&d.path);
+            if !verify && !periodic {
                 continue;
             }
-            if d.dirty() {
-                d.mtime = Some(m);
-                d.ext_changed = true;
-            } else if d.reload(now).is_ok() {
+            let missing = d.missing;
+            let changed = d.check_disk(now, verify);
+            if matches!(changed, Ok(true)) || missing != d.missing {
                 reloaded = true;
                 if let Some(lsp) = &mut self.lsp {
                     lsp.close(&d.path);
                 }
             }
+            if let Err(e) = changed {
+                if !d.ext_changed {
+                    self.events.push(CodeEvt::Toast(tf("无法读取文件：{}", &[&e]), WARN()));
+                    d.ext_changed = true;
+                }
+            }
         }
         if reloaded {
+            self.update_find();
             self.insight_reset();
             if self.index_dirty_at.is_none() {
                 self.index_dirty_at = Some(Instant::now());
             }
-            self.refresh_git();
+            // Forced refreshes already schedule Git in the workspace or toolbar.
+            if !force && touched.is_empty() {
+                self.queue_git_refresh();
+            }
         }
     }
 
@@ -1783,37 +1923,51 @@ impl CodeView {
         self.hist_notice(ui);
         self.editx_notice(ui);
         let Some(d) = self.tabs.get_mut(self.active) else { return };
-        if d.ext_changed {
-            let now = ui.input(|i| i.time);
-            let dirty = d.dirty();
-            let btns = if dirty {
-                vec![t("合并…"), t("重新加载"), t("保留我的修改")]
-            } else {
-                vec![t("重新加载"), t("保留我的修改")]
-            };
-            let msg = if dirty {
-                tf("{} 已在外部修改，你这里也有没保存的修改", &[&d.rel])
-            } else {
-                tf("{} 已在外部修改", &[&d.rel])
-            };
-            let pick = notice_bar(ui, &msg, &btns).map(|i| if dirty { i } else { i + 1 });
-            if pick == Some(0) {
-                self.merge_external(now);
+        if !d.ext_changed {
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        let result = if d.missing {
+            let msg = tf("{} 已被移走或删除，编辑器仍保留内容", &[&d.rel]);
+            let buttons = [t("重试"), t("在原路径恢复")];
+            match notice_bar(ui, &msg, &buttons[..if d.textual() { 2 } else { 1 }]) {
+                Some(0) => d.check_disk(now, true).map(|_| ()),
+                Some(1) => d.restore_missing(),
+                _ => return,
+            }
+        } else if d.dirty() {
+            let msg = tf("{} 已在外部修改，你这里也有没保存的修改", &[&d.rel]);
+            match notice_bar(ui, &msg, &[t("比较"), t("合并…"), t("重新加载"), t("保留我的修改")]) {
+                Some(0) => {
+                    self.compare_saved(self.active);
+                    return;
+                }
+                Some(1) => {
+                    self.merge_external(now);
+                    self.update_find();
+                    return;
+                }
+                Some(2) => d.reload(now),
+                Some(3) => d.keep_local(now),
+                _ => return,
+            }
+        } else {
+            let msg = tf("{} 已在外部修改", &[&d.rel]);
+            if notice_bar(ui, &msg, &[t("重新加载")]).is_none() {
                 return;
             }
-            let Some(d) = self.tabs.get_mut(self.active) else { return };
-            match pick.map(|i| i - 1) {
-                Some(0) => {
-                    if let Err(e) = d.reload(now) {
-                        self.events.push(CodeEvt::Toast(e, ERR()));
-                    } else {
-                        self.insight_reset();
-                    }
-                    self.refresh_git();
+            d.reload(now)
+        };
+        match result {
+            Ok(()) => {
+                if let Some(lsp) = &mut self.lsp {
+                    lsp.close(&d.path);
                 }
-                Some(1) => d.ext_changed = false,
-                _ => {}
+                self.update_find();
+                self.insight_reset();
+                self.queue_git_refresh();
             }
+            Err(e) => self.toast(e, ERR()),
         }
     }
 
@@ -1932,11 +2086,15 @@ impl CodeView {
                     "w" | "wa" | "wq" | "x" | "wqa" | "xa" => {
                         let all = cmd.ends_with('a');
                         let mut saved = vec![];
+                        let mut failed = None;
                         for (i, d) in self.tabs.iter_mut().enumerate() {
                             if (all || i == self.active) && d.dirty() {
                                 match d.save() {
                                     Ok(()) => saved.push(d.path.clone()),
-                                    Err(e) => self.events.push(CodeEvt::Toast(e, ERR())),
+                                    Err(e) => {
+                                        failed = Some((i, e));
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -1946,6 +2104,11 @@ impl CodeView {
                         if !saved.is_empty() {
                             self.toast(t("已保存"), OK());
                             self.refresh_git();
+                        }
+                        if let Some((i, error)) = failed {
+                            self.active = i;
+                            self.toast(error, ERR());
+                            return;
                         }
                         if cmd.starts_with("wq") || cmd.starts_with('x') {
                             self.close_tab(self.active);
@@ -2066,16 +2229,6 @@ impl CodeView {
                 }
             }
         }
-        if self.disk_watch.is_none() {
-            if let Some(root) = self.root.clone() {
-                self.disk_watch = Some(watch::ProjectWatch::start(root, ctx.clone()));
-            }
-        }
-        if self.disk_watch.as_ref().is_some_and(watch::ProjectWatch::changed) {
-            self.last_stat = f64::NEG_INFINITY;
-            self.index_dirty_at = Some(Instant::now());
-        }
-        self.poll_disk(ctx);
         self.poll_formats(ctx);
         if let Some(dirty) = self.index_dirty_at {
             if self.index_rx.is_none() && dirty.elapsed() >= std::time::Duration::from_millis(220) {
@@ -2109,21 +2262,17 @@ impl CodeView {
                     }
                     self.sem = Some(Arc::new(sem));
                     self.insight_reset();
+                    let changed = self.index.is_some();
                     self.index = Some(Arc::new(idx));
                     self.index_rx = None;
+                    if changed {
+                        self.refresh_search_results(ctx);
+                    }
                     self.index_prog = None;
                     log_index(n, ms);
                 }
                 Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
                 Err(_) => self.index_rx = None,
-            }
-        }
-        if let Some(rx) = &self.git_rx {
-            if let Ok(mut m) = rx.try_recv() {
-                self.git_branch = m.keys().find_map(|k| k.strip_prefix('\u{2}').map(String::from)).unwrap_or_default();
-                m.retain(|k, _| !k.starts_with(['\u{1}', '\u{2}']) && !k.is_empty());
-                self.git_marks = m;
-                self.git_rx = None;
             }
         }
         self.poll_search(ctx);
@@ -2586,10 +2735,8 @@ impl CodeView {
                         self.expanded.retain(|p| Some(p) == r.as_ref());
                     }
                     if icon_button(ui, Icon::Refresh, t("刷新（重新读取文件和索引）"), false).clicked() {
-                        let dirs: Vec<PathBuf> = self.tree.keys().cloned().collect();
-                        for d in dirs {
-                            self.load_dir(&d);
-                        }
+                        self.tree.clear();
+                        self.poll_disk(ui.ctx(), true, &HashSet::new());
                         self.reindex();
                         self.refresh_git();
                     }
@@ -4010,7 +4157,9 @@ impl CodeView {
                 ui.set_width((ui.ctx().screen_rect().width() - 48.0).clamp(120.0, 380.0));
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (i, doc) in self.tabs.iter().enumerate() {
-                        let text = if doc.dirty() {
+                        let text = if doc.ext_changed {
+                            RichText::new(format!("!  {}", doc.rel)).color(WARN())
+                        } else if doc.dirty() {
                             RichText::new(format!("●  {}", doc.rel)).color(WARN())
                         } else {
                             RichText::new(&doc.rel)
@@ -4095,7 +4244,9 @@ impl CodeView {
                             // 分屏另一侧正在显示
                             p.hline(r.x_range().shrink(10.0), r.top() + 1.0, st(1.5, TEXT3()));
                         }
-                        if d.dirty() && !xh {
+                        if d.ext_changed && !xh {
+                            p.text(xr.center(), Align2::CENTER_CENTER, "!", FontId::proportional(14.0), WARN());
+                        } else if d.dirty() && !xh {
                             p.circle_filled(xr.center(), 4.0, WARN());
                         } else if on || resp.hovered() {
                             if xh {
@@ -4115,6 +4266,9 @@ impl CodeView {
                         }
                         resp.on_hover_ui(|ui| {
                             ui.label(if xh { t("关闭标签页") } else { &d.rel });
+                            if d.ext_changed {
+                                ui.colored_label(WARN(), if d.missing { t("文件不存在") } else { t("外部修改") });
+                            }
                             if d.dirty() {
                                 ui.colored_label(WARN(), t("未保存"));
                             }
@@ -5660,17 +5814,35 @@ fn notice_bar(ui: &mut Ui, msg: &str, buttons: &[&str]) -> Option<usize> {
     let mut hit = None;
     egui::Frame::new().fill(BG2()).inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        let width = |s: &str, font| ui.fonts(|f| f.layout_no_wrap(s.to_owned(), font, TEXT()).size().x);
+        let button_font = egui::TextStyle::Button.resolve(ui.style());
+        let buttons_width: f32 = buttons
+            .iter()
+            .map(|s| width(s, button_font.clone()) + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x)
+            .sum();
+        let stacked = width(msg, FontId::proportional(12.5)) + buttons_width + 32.0 > ui.available_width();
         ui.horizontal(|ui| {
             ui.label(RichText::new("●").size(10.0).color(WARN()));
-            ui.label(RichText::new(msg).size(12.5).color(TEXT()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (i, b) in buttons.iter().enumerate().rev() {
+            ui.add(egui::Label::new(RichText::new(msg).size(12.5).color(TEXT())).truncate()).on_hover_text(msg);
+            if !stacked {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (i, b) in buttons.iter().enumerate().rev() {
+                        if ui.button(*b).clicked() {
+                            hit = Some(i);
+                        }
+                    }
+                });
+            }
+        });
+        if stacked {
+            ui.horizontal_wrapped(|ui| {
+                for (i, b) in buttons.iter().enumerate() {
                     if ui.button(*b).clicked() {
                         hit = Some(i);
                     }
                 }
             });
-        });
+        }
     });
     let r = ui.min_rect();
     ui.painter().hline(r.x_range(), ui.cursor().top() - 0.5, st(1.0, LINE()));
@@ -5764,6 +5936,136 @@ mod blame_tests {
         view.pending_blame = Some(pending(0, version));
         view.poll_blame();
         assert!(matches!(view.events.as_slice(), [CodeEvt::GitBlame(_)]));
+    }
+}
+
+#[cfg(test)]
+mod external_edit_tests {
+    use super::*;
+
+    fn setup(text: &str) -> (tempfile::TempDir, Doc) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.c");
+        std::fs::write(&path, text).unwrap();
+        let doc = Doc::load(&path, dir.path()).unwrap();
+        (dir, doc)
+    }
+
+    fn local_edit(d: &mut Doc) {
+        d.ed.replace_ranges(&mut d.buf, vec![(0..0, "// local\n".into())], 0.0);
+        d.edited_at = Some(0.0);
+    }
+
+    #[test]
+    fn forced_check_catches_same_length_same_mtime_replacement_and_updates_find() {
+        let (_dir, mut d) = setup("int foo;\n");
+        let original_time = d.mtime.unwrap();
+        d.ed.select(4, 7);
+        let path = d.path.clone();
+        let mut view = CodeView::new(CodeSettings::default());
+        view.tabs.push(d);
+        view.vim_command("/", 0.);
+        view.find.as_mut().unwrap().pat.q = "foo".into();
+        view.update_find();
+        assert_eq!(view.find.as_ref().unwrap().hits.len(), 1);
+
+        std::fs::write(&path, "int bar;\n").unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(original_time).unwrap();
+        let ctx = egui::Context::default();
+        view.last_stat = ctx.input(|i| i.time);
+        view.poll_disk(&ctx, true, &HashSet::new());
+        assert!(view.find.as_ref().unwrap().hits.is_empty());
+        let d = &mut view.tabs[0];
+        assert_eq!(d.buf.text, "int bar;\n");
+        assert_eq!(d.ed.selected_text(&d.buf), "bar");
+        assert!(!d.dirty());
+        let version = d.buf.ver;
+        assert!(!d.check_disk(1.0, true).unwrap());
+        assert_eq!(d.buf.ver, version);
+        assert!(d.ed.undo(&mut d.buf));
+        assert_eq!(d.buf.text, "int foo;\n");
+        assert!(d.dirty());
+    }
+
+    #[test]
+    fn clean_deleted_file_stays_open_until_recreated_by_a_branch_switch() {
+        let (_dir, mut d) = setup("int before;\n");
+        std::fs::remove_file(&d.path).unwrap();
+        assert!(d.check_disk(1.0, true).is_err());
+        assert!(d.missing && d.ext_changed && !d.dirty());
+        assert_eq!(d.buf.text, "int before;\n");
+        std::fs::write(&d.path, "int after;\n").unwrap();
+        assert!(d.check_disk(2., false).unwrap());
+        assert_eq!(d.buf.text, "int after;\n");
+        assert!(!d.ext_changed && !d.missing && !d.dirty());
+    }
+
+    #[test]
+    fn missing_file_requires_explicit_restore_and_never_overwrites_a_returning_file() {
+        let (_dir, mut d) = setup("\u{feff}int value;\r\n");
+        local_edit(&mut d);
+        std::fs::remove_file(&d.path).unwrap();
+        assert!(d.save().is_err());
+        assert!(!d.path.exists() && d.missing && d.dirty());
+        std::fs::write(&d.path, "from another branch").unwrap();
+        assert!(d.restore_missing().is_err());
+        assert_eq!(std::fs::read_to_string(&d.path).unwrap(), "from another branch");
+        assert!(!d.check_disk(1., false).unwrap());
+        assert!(d.ext_changed && !d.missing && d.dirty());
+        assert!(d.save().is_err());
+        std::fs::remove_file(&d.path).unwrap();
+        assert!(d.check_disk(2., false).is_err());
+        d.restore_missing().unwrap();
+        assert_eq!(std::fs::read_to_string(&d.path).unwrap(), "\u{feff}// local\r\nint value;\r\n");
+        assert!(!d.missing && !d.ext_changed && !d.dirty());
+    }
+
+    #[test]
+    fn keep_local_acknowledges_only_one_disk_version_without_writing_it() {
+        let (_dir, mut d) = setup("int first;\n");
+        local_edit(&mut d);
+        let local = d.buf.text.clone();
+        std::fs::write(&d.path, "int first;\n").unwrap();
+        assert!(!d.check_disk(1.0, true).unwrap());
+        assert!(!d.ext_changed);
+        std::fs::write(&d.path, "int second;\n").unwrap();
+        assert!(!d.check_disk(2.0, true).unwrap());
+        assert!(d.ext_changed && d.dirty());
+        assert_eq!(d.saved, "int first;\n");
+        d.keep_local(3.).unwrap();
+        assert!(d.dirty() && !d.ext_changed && d.edited_at.is_none());
+        assert_eq!(d.buf.text, local);
+        assert_eq!(d.saved, "int second;\n");
+        assert_eq!(std::fs::read_to_string(&d.path).unwrap(), "int second;\n");
+        std::fs::write(&d.path, "int third;\n").unwrap();
+        assert!(d.save().is_err());
+        assert_eq!(std::fs::read_to_string(&d.path).unwrap(), "int third;\n");
+        d.keep_local(4.).unwrap();
+        d.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&d.path).unwrap(), local);
+        assert!(!d.dirty());
+    }
+
+    #[test]
+    fn early_save_vim_write_quit_and_project_switch_preserve_conflicts() {
+        let (dir, mut d) = setup("int value;\n");
+        local_edit(&mut d);
+        let path = d.path.clone();
+        let local = d.buf.text.clone();
+        let mut view = CodeView::new(CodeSettings::default());
+        view.root = Some(dir.path().to_path_buf());
+        view.tabs.push(d);
+        std::fs::write(&path, "int value;\r\n").unwrap();
+        view.shortcuts(&egui::Context::default(), &[Act::SaveFile]);
+        assert!(view.tabs[0].ext_changed);
+        view.vim_command(":wq", 1.);
+        let other = tempfile::tempdir().unwrap();
+        view.open_root(other.path().to_path_buf());
+        assert_eq!(view.root(), Some(dir.path()));
+        assert_eq!(view.tabs.len(), 1);
+        assert!(view.tabs[0].dirty());
+        assert_eq!(view.tabs[0].buf.text, local);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "int value;\r\n");
     }
 }
 

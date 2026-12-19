@@ -195,6 +195,12 @@ pub(super) struct Finder {
 }
 
 impl Finder {
+    pub(super) fn refresh(&mut self, now: f64, git_only: bool) {
+        if (!git_only || self.filters.changed_only) && !self.query.trim().is_empty() {
+            self.changed(now);
+        }
+    }
+
     fn changed(&mut self, now: f64) {
         self.task = None;
         self.selected = 0;

@@ -190,6 +190,16 @@ impl CompareView {
         self.tabs.get(i).map(|t| t.title().0)
     }
 
+    pub(crate) fn unsaved_paths(&self, paths: &mut Vec<PathBuf>) {
+        for tab in &self.tabs {
+            match tab {
+                Tab::Text(view) => view.unsaved_paths(paths),
+                Tab::Merge(view) if !view.saved => paths.push(view.out.clone()),
+                _ => {}
+            }
+        }
+    }
+
     pub fn has_unsaved(&self) -> bool {
         self.tabs.iter().any(|t| t.title().2)
     }

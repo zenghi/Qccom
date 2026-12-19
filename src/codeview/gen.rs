@@ -1171,6 +1171,12 @@ impl CodeView {
             self.request_blame(ui.ctx());
             ui.close_menu();
         }
+        if self.tabs.get(self.active).is_some_and(|d| d.textual()) && menu_item(ui, t("追踪函数或选区演变"), "Git") {
+            if let Some((path, start, end, text)) = self.evolution_range() {
+                self.events.push(CodeEvt::GitEvolution(path, start, end, text));
+            }
+            ui.close_menu();
+        }
         item(ui, Act::FindRefs, t("查找引用"));
         self.format_menu(ui, km);
         ui.separator();
@@ -1326,7 +1332,7 @@ impl CodeView {
 }
 
 /// 光标所在的函数：(名字, 起始行, 函数体最后一行)
-fn enclosing_func(d: &Doc, l: usize) -> Option<(String, usize, usize)> {
+pub(super) fn enclosing_func(d: &Doc, l: usize) -> Option<(String, usize, usize)> {
     let mut cands: Vec<&Sym> = d.syms.iter().filter(|s| s.kind == Kind::Func && (s.line as usize) <= l).collect();
     cands.sort_by_key(|s| std::cmp::Reverse(s.line));
     for s in cands.into_iter().take(3) {

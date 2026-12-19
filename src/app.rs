@@ -1045,7 +1045,9 @@ impl App {
         // Never interpret binary float packets as terminal escape sequences.
         if !self.plot.lab.binary_stream() {
             let r = self.tv.feed(&d);
-            if !r.is_empty() {
+            // Keep scrollback for a later switch to Terminal, but random bytes
+            // in a passive serial log must not elicit VT device replies.
+            if !r.is_empty() && (self.s.transport != Transport::Serial || self.s.terminal) {
                 self.send_raw(r);
             }
         }
@@ -7890,6 +7892,32 @@ mod tests {
             assert_eq!(app.reconnect.is_some(), quiet);
             assert_eq!(app.last_error.is_some(), !quiet);
         }
+    }
+
+    #[test]
+    fn serial_log_does_not_reply_to_terminal_queries() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        let (cmd, commands) = mpsc::channel();
+        app.connected = Some("COM3".into());
+        app.conn = Some(Connection { cmd });
+        app.s.terminal = false;
+        for view in [ViewMode::Text, ViewMode::Hex, ViewMode::Mixed] {
+            app.s.view = view;
+            app.on_rx(b"serial log\x1b[c\x1b[6n\r\n".to_vec());
+            assert!(commands.try_recv().is_err());
+        }
+        assert_eq!(app.tx_bytes, 0);
+        assert!(app.tv.screen_text().contains("serial log"));
+        app.s.terminal = true;
+        app.on_rx(b"\x1b[c".to_vec());
+        assert!(matches!(commands.try_recv(), Ok(Cmd::Send(d)) if d == b"\x1b[?1;2c"));
+        assert_eq!(app.tx_bytes, 7);
     }
 
     #[test]

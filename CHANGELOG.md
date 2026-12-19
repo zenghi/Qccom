@@ -3,6 +3,7 @@
 ## 2.1.10
 
 - Start a new log automatically when a serial port opens or reconnects. Choose a directory once. Files include the port and local time, and use the existing recording size and duration limits.
+- Finish queued serial data before closing a recording. Keep the serial Log view from sending VT replies when binary data resembles a terminal query. Terminal mode still replies.
 - Set separate colors for variables, parameters, function definitions, function calls, methods and fields. Pick a shortcut or click a name in the preview to highlight matching uses. Classification follows language-specific syntax and can miss ambiguous expressions.
 - Explore 17 tasks in 51 illustrated steps with tips. Play, pause, replay or export the current task’s GIF from the Feature tour.
 - Locate HEAD in loaded Git history, read branch and tag labels in narrow panes and review change totals. Jump between diff hunks, show whitespace, inspect inline changes and copy a line or hunk patch.

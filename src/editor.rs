@@ -2875,7 +2875,7 @@ impl Editor {
 
         // ---- 顶部粘住的作用域（函数、结构体）
         let mut sticky_h = 0.0;
-        if !v.big && self.scroll.y > 1.0 {
+        if !v.big && self.scroll.y > 1.0 && text_rect.height() >= row_h * 6.0 {
             if disp.get(first).is_some() {
                 // 粘住 n 行时，第一行露出来的正文是 disp[first + n]；选让"它的外层作用域数 ≤ n"的最小 n
                 let scopes = |l: usize| -> Vec<usize> {
@@ -2905,7 +2905,12 @@ impl Editor {
                         break;
                     }
                 }
-                // 粘住的行下面那一行如果正好是作用域结尾附近就不显示，避免挡字
+                // A jump into a short pane must never land behind a sticky scope header.
+                let caret_y = row_of(self.head()) as f32 * row_h - self.scroll.y;
+                if caret_y >= 0.0 {
+                    chain.truncate((caret_y / row_h).floor() as usize);
+                }
+                chain.truncate((text_rect.height() / row_h).floor() as usize / 5);
                 if !chain.is_empty() {
                     let h = chain.len() as f32 * row_h;
                     sticky_h = h;

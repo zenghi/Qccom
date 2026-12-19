@@ -647,6 +647,9 @@ pub struct CodeView {
     /// Source Insight 式的上下文窗口和调用关系窗口
     pub relations: bool,
     ins: insight::Insight,
+    // The compact pane can temporarily hide the inspector without changing saved preferences.
+    short_context: bool,
+    context_shown: bool,
     /// 分屏：另一侧显示的文件（用路径记，标签增删、拖动都不受影响）
     split: Option<Split>,
     /// 资源管理器画在别处（比较页左边）时：点文件只记下来
@@ -754,6 +757,8 @@ impl CodeView {
             sem: None,
             relations: false,
             ins: insight::Insight::default(),
+            short_context: false,
+            context_shown: false,
             split: None,
             pick_mode: false,
             picked: vec![],
@@ -2132,6 +2137,18 @@ impl CodeView {
         }
     }
 
+    fn toggle_context_window(&mut self) {
+        self.s.context_win = !self.context_shown;
+        self.short_context = self.s.context_win;
+    }
+
+    fn context_limit(&self, height: f32, requested: bool) -> Option<f32> {
+        // Leave room for status, search and several lines even at 200% scale.
+        let reserve = 36. + (self.s.font_size * 1.5).round() * if requested { 4. } else { 9. };
+        let room = height - reserve;
+        (room >= 90.).then(|| (height * 0.42).max(90.).min(room))
+    }
+
     // ------------------------------------------------------------ 主界面
 
     pub fn ui(&mut self, ctx: &egui::Context, acts: &[Act], km: &crate::keymap::Keymap) {
@@ -2215,10 +2232,15 @@ impl CodeView {
             } else {
                 self.breadcrumbs(ui);
                 self.notice_bars(ui);
-                if self.s.context_win {
+                let available = ui.available_height();
+                if self.context_limit(available, false).is_some() {
+                    self.short_context = false;
+                }
+                let limit = self.context_limit(available, self.short_context || self.ins.ctx_pinned).filter(|_| self.s.context_win);
+                self.context_shown = limit.is_some();
+                if let Some(limit) = limit {
                     // egui 会把面板高度夹到当时可用空间并记住；这里自己记住想要的高度，
                     // 窗口变大后能恢复，拖动时才放开下限
-                    let limit = (ui.available_height() * 0.42).max(90.0);
                     let want = self.s.ctx_height.clamp(90.0, limit);
                     let dragging = ui.input(|i| i.pointer.any_down());
                     let r = egui::TopBottomPanel::bottom("code-ctx")
@@ -2355,7 +2377,7 @@ impl CodeView {
             self.quick = Some(Quick { q: "!".into(), sel: 0, focus: true });
         }
         if has(Act::ToggleContext) {
-            self.s.context_win = !self.s.context_win;
+            self.toggle_context_window();
         }
         if has(Act::ToggleRelations) {
             self.relations = !self.relations;
@@ -3885,7 +3907,7 @@ impl CodeView {
         let area = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - status_h));
         let now = ui.input(|i| i.time);
         let sem = self.sem.clone();
-        let (font_size, minimap) = (self.s.font_size, self.s.minimap);
+        let (font_size, minimap) = (self.s.font_size, self.s.minimap && area.width() >= 520.);
         let vim_on = self.s.vim;
         let marks = self.mark_colors();
         let live_words = self.open_completion_words(i);
@@ -4307,11 +4329,12 @@ impl CodeView {
         };
         let (nb, nf) = (!self.back.is_empty(), !self.fwd.is_empty());
         let rel_on = self.relations;
-        let ctx_on = self.s.context_win;
+        let ctx_on = self.context_shown;
+        let fits = self.context_limit(ui.available_height(), true).is_some();
         let split_on = self.split.is_some();
         let sp = btn(Icon::Split, t("拆分编辑器"), split_on, true);
         let rel = btn(Icon::Relations, t("调用关系"), rel_on, true);
-        let cx = btn(Icon::Context, t("上下文窗口"), ctx_on, true);
+        let cx = btn(Icon::Context, if fits { t("上下文窗口") } else { t("增大代码区域后可显示上下文窗口") }, ctx_on, fits);
         let f = btn(Icon::Forward, t("前进  Alt+→"), false, nf);
         let b = btn(Icon::Back, t("后退  Alt+←"), false, nb);
         // 特殊查看器和原文之间切换
@@ -4356,7 +4379,7 @@ impl CodeView {
             self.relations = !self.relations;
         }
         if cx {
-            self.s.context_win = !self.s.context_win;
+            self.toggle_context_window();
         }
         if b {
             self.nav(true);
@@ -4449,7 +4472,7 @@ impl CodeView {
         let view = View {
             lang: d.lang,
             font_size: self.s.font_size,
-            minimap: self.s.minimap,
+            minimap: self.s.minimap && area.width() >= 520.,
             find: &hits,
             find_cur,
             sem: sem.as_deref().filter(|_| d.lang == Lang::C || d.lang == Lang::Asm),
@@ -4570,7 +4593,7 @@ impl CodeView {
         }
 
         // ---- 查找浮层
-        let mini_w = if self.s.minimap { 72.0 } else { 0.0 };
+        let mini_w = if self.s.minimap && area.width() >= 520. { 72.0 } else { 0.0 };
         self.find_bar(ui, Rect::from_min_max(area.min, pos2(area.right() - mini_w - 10.0, area.bottom())));
 
         // ---- 状态行
@@ -4621,8 +4644,21 @@ impl CodeView {
         }
         let mut x = status_rect.right() - 12.0;
         let (mut enc_r, mut eol_r, mut chip_r) = (Rect::NOTHING, Rect::NOTHING, Rect::NOTHING);
-        for (s, c) in items.iter().rev() {
+        // Preserve in-progress edits and cursor information first. The index
+        // summary and optional file metadata must not overlap on small panes.
+        let gap = if status_rect.width() < 480. { 9. } else { 18. };
+        let available = (status_rect.width() - 24.).max(0.);
+        let mut used = 0.;
+        let mut visible = vec![];
+        for (s, c) in &items {
             let g = sp.layout_no_wrap(s.clone(), FontId::proportional(11.5), *c);
+            if used + g.size().x > available {
+                break;
+            }
+            used += g.size().x + gap;
+            visible.push((s, c, g));
+        }
+        for (s, c, g) in visible.into_iter().rev() {
             x -= g.size().x;
             let r = Rect::from_min_size(pos2(x, status_rect.center().y - g.size().y / 2.0), g.size());
             if s == "GBK" || s.starts_with("UTF-8") {
@@ -4633,12 +4669,12 @@ impl CodeView {
                 chip_r = r;
             }
             sp.galley(r.min, g, *c);
-            x -= 18.0;
+            x -= gap;
         }
-        if d.textual() {
+        if d.textual() && enc_r.is_positive() && eol_r.is_positive() {
             self.status_menus(ui, enc_r, eol_r);
         }
-        if chip.is_some() {
+        if chip_r.is_positive() {
             let r = ui.interact(chip_r.expand(3.0), egui::Id::new("st-chip"), Sense::click()).on_hover_text(self.chip_hint());
             if r.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4660,13 +4696,18 @@ impl CodeView {
         } else {
             (String::new(), TEXT3())
         };
-        sp.text(
-            pos2(status_rect.left() + 12.0, status_rect.center().y),
-            Align2::LEFT_CENTER,
-            idx_text.0,
-            FontId::proportional(11.5),
-            idx_text.1,
-        );
+        let width = x - status_rect.left() - 12.;
+        if width > 55. {
+            let mut job = egui::text::LayoutJob::simple_singleline(idx_text.0.clone(), FontId::proportional(11.5), idx_text.1);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+            let galley = sp.layout_job(job);
+            let pos = pos2(status_rect.left() + 12., status_rect.center().y - galley.size().y * 0.5);
+            if galley.elided {
+                ui.interact(Rect::from_min_size(pos, galley.size()), ui.id().with("index-status"), Sense::hover())
+                    .on_hover_text(idx_text.0);
+            }
+            sp.galley(pos, galley, idx_text.1);
+        }
 
         if let Some((w, at, b)) = want_def.or(hover_def) {
             self.hover = None;
@@ -5707,6 +5748,21 @@ mod blame_tests {
 #[cfg(test)]
 mod close_tests {
     use super::*;
+
+    #[test]
+    fn compact_context_protects_source_lines_and_remembers_preferred_size() {
+        let mut view = CodeView::new(CodeSettings::default());
+        let initial = view.s.ctx_height;
+        assert!(view.context_limit(160., true).is_none());
+        assert!(view.context_limit(245., false).is_none());
+        view.toggle_context_window();
+        assert!(view.s.context_win && view.short_context);
+        assert!(view.context_limit(245., true).is_some());
+        assert!(view.context_limit(580., false).unwrap() >= initial);
+        view.s.font_size = 26.;
+        assert!(view.context_limit(360., false).is_none());
+        assert_eq!(view.s.ctx_height, initial);
+    }
 
     #[test]
     fn mcu_build_saves_dirty_project_buffers_and_stops_on_external_conflict() {

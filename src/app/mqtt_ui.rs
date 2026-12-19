@@ -329,21 +329,22 @@ impl App {
             let label = ui.painter().layout_no_wrap(t("保存").into(), FontId::proportional(13.), TEXT());
             let width = (ui.available_width() - label.size().x - 29.).max(75.);
             ui.add_enabled_ui(!busy, |ui| {
-                egui::ComboBox::from_id_salt("mqtt-profile").width(width).selected_text(current).truncate().show_ui(ui, |ui| {
+                let profiles = egui::ComboBox::from_id_salt("mqtt-profile").width(width).selected_text(current).truncate().show_ui(ui, |ui| {
                     ui.set_min_width(width.max(170.));
                     if self.mq.book.connections.is_empty() {
                         ui.weak(t("未保存"));
                     }
                     for (key, profile) in &self.mq.book.connections {
-                        if ui
-                            .selectable_label(*key == self.s.mqtt_last, key)
-                            .on_hover_text(format!("{}:{}", profile.config.host, profile.config.port))
-                            .clicked()
-                        {
+                        let row = ui.selectable_label(*key == self.s.mqtt_last, key);
+                        if !self.s.identities.is_empty() {
+                            identity::stripe(ui, row.rect, identity::mqtt(&profile.config).and_then(|k| self.s.identities.color(&k)));
+                        }
+                        if row.on_hover_text(format!("{}:{}", profile.config.host, profile.config.port)).clicked() {
                             load = Some(key.clone());
                         }
                     }
                 });
+                identity::stripe(ui, profiles.response.rect, self.s.target_color());
             })
             .response
             .on_disabled_hover_text(t("请先断开连接"));

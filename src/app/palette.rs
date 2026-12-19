@@ -21,6 +21,7 @@ pub(super) enum Item {
     Side(super::work::Pane),
     /// 布局方案（下标：内置在前）
     Scheme(usize),
+    Tour,
     SaveLayout,
     ResetLayout,
 }
@@ -60,6 +61,7 @@ impl App {
             }
             Item::Side(p) => (t("并排").to_string(), p.label(), String::new()),
             Item::Scheme(i) => (t("布局").to_string(), self.all_schemes().get(i).map(|s| s.name.clone()).unwrap_or_default(), String::new()),
+            Item::Tour => (t("帮助").to_string(), t("功能导览").to_string(), String::new()),
             Item::SaveLayout => (t("布局").to_string(), t("保存当前布局").to_string(), String::new()),
             Item::ResetLayout => (t("布局").to_string(), t("重置布局（回到单页）").to_string(), String::new()),
         }
@@ -88,6 +90,7 @@ impl App {
                 .map(Item::Side),
         );
         v.extend((0..self.all_schemes().len()).map(Item::Scheme));
+        v.push(Item::Tour);
         v.push(Item::SaveLayout);
         v.push(Item::ResetLayout);
         v
@@ -258,6 +261,7 @@ impl App {
                     self.apply_scheme(&name);
                 }
             }
+            Item::Tour => self.open_tour(),
             Item::SaveLayout => {
                 let n = self.s.work.schemes.len() + 1;
                 let name = tf("我的布局 {}", &[&n]);
@@ -279,6 +283,7 @@ fn item_key(it: Item) -> String {
         Item::Host(i) => format!("host.{i}"),
         Item::Side(p) => format!("side.{p:?}"),
         Item::Scheme(i) => format!("scheme.{i}"),
+        Item::Tour => "guide.open".into(),
         Item::SaveLayout => "layout.save".into(),
         Item::ResetLayout => "layout.reset".into(),
     }

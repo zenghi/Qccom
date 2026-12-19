@@ -106,6 +106,7 @@ pub struct Settings {
     /// Startup view for the workbench preview.
     pub simple_serial: bool,
     pub shell_menu_noticed: bool,
+    tour_seen: bool,
     pub history: Vec<String>,
     pub keywords: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -158,6 +159,8 @@ pub struct Settings {
     /// 主题："system" 跟随系统 / "dark" / "light"
     pub theme: String,
     pub material: Material,
+    #[serde(skip_serializing_if = "identity::Identities::is_empty")]
+    identities: identity::Identities,
     /// 用户改过的快捷键
     pub keys: Overrides,
     #[serde(skip_serializing)]
@@ -282,6 +285,7 @@ impl Default for Settings {
             wrap_log: false,
             simple_serial: true,
             shell_menu_noticed: false,
+            tour_seen: false,
             history: vec![],
             keywords: String::new(),
             keyword_colors: BTreeMap::new(),
@@ -335,6 +339,7 @@ impl Default for Settings {
             rec_split_mb: crate::record::DEFAULT_SPLIT_MIB,
             rec_split_min: 0,
             aliases: Default::default(),
+            identities: Default::default(),
             sniff_port: String::new(),
             bridge_port: 7000,
             reset: serialx::ResetKind::Dtr,
@@ -401,6 +406,7 @@ mod blex;
 mod dbgtools;
 mod diagnostics;
 mod dock;
+mod identity;
 mod lab;
 mod log_wrap;
 mod logx;
@@ -421,6 +427,7 @@ mod toolbox2;
 mod toolbox3;
 mod toolbox4;
 mod toolbox5;
+mod tour;
 mod work;
 mod workui;
 
@@ -535,6 +542,7 @@ pub struct App {
     mq: mqtt_ui::Panel,
 
     page: Page,
+    tour: Option<Box<tour::Guide>>,
     code: CodeView,
     gitv: GitView,
     cmpv: crate::compareview::CompareView,
@@ -677,8 +685,11 @@ impl App {
         let last_project = code.s.root.clone();
         let gitv = GitView::new(std::mem::take(&mut s.git), cc.egui_ctx.clone());
         let cmpv = crate::compareview::CompareView::new(std::mem::take(&mut s.cmp));
-        crate::hub::set_enabled(s.telemetry);
-        if !standalone {
+        // Direct file/port requests and independent tool windows go straight to work.
+        let show_tour = !standalone && !s.tour_seen && open_dir.is_none() && open_log.is_none() && extra_port.is_none() && startup.is_empty() && crate::instance() == 1;
+        let wait_for_notice = show_tour && s.telemetry && !s.telemetry_noticed;
+        crate::hub::set_enabled(s.telemetry && !wait_for_notice);
+        if !standalone && !wait_for_notice {
             crate::hub::start_telemetry();
         }
         let mut comm = crate::community::Community::default();
@@ -707,6 +718,7 @@ impl App {
         buf.frame_gap_ms = s.frame_gap_ms;
         let mut app = Self {
             baud_text: s.cfg.baud.to_string(),
+            tour: show_tour.then(|| Box::new(tour::Guide::new(true))),
             s,
             buf,
             ports: vec![],
@@ -2316,6 +2328,7 @@ impl App {
                             let show_menu = split || selected;
                             let width = ui.available_width() - if show_menu { 34.0 } else { 0.0 };
                             let response = serial_port_row(ui, &port, alias.as_deref(), selected, side_b, status, missing, width.max(72.0));
+                            identity::stripe(ui, response.rect, self.s.identities.serial_color(&port.name));
                             if show_menu {
                                 ui.menu_button("⋯", |ui| {
                                     self.serial_device_menu(ui, &port);
@@ -2345,7 +2358,7 @@ impl App {
             truncate(port.strip_prefix("/dev/").unwrap_or(port), 18)
         };
         let mut picked = None;
-        egui::ComboBox::from_id_salt(("split_serial_port", self.session_slot))
+        let choice = egui::ComboBox::from_id_salt(("split_serial_port", self.session_slot))
             .width(94.0)
             .height(260.0)
             .truncate()
@@ -2358,11 +2371,9 @@ impl App {
                 for entry in ports {
                     let short = entry.name.strip_prefix("/dev/").unwrap_or(&entry.name);
                     let label = self.port_alias(&entry.name).map_or_else(|| short.to_owned(), |alias| format!("{short} · {alias}"));
-                    if ui
-                        .selectable_label(sess::serial_name_eq(&entry.name, port), self.serial_choice_label(&entry.name, label))
-                        .on_hover_text(&entry.name)
-                        .clicked()
-                    {
+                    let r = ui.selectable_label(sess::serial_name_eq(&entry.name, port), self.serial_choice_label(&entry.name, label));
+                    identity::stripe(ui, r.rect, self.s.identities.serial_color(&entry.name));
+                    if r.on_hover_text(&entry.name).clicked() {
                         picked = Some(entry.name);
                         ui.close_menu();
                     }
@@ -2370,6 +2381,12 @@ impl App {
             })
             .response
             .on_hover_text(if port.is_empty() { t("选择串口") } else { port });
+        identity::stripe(ui, choice.rect, self.s.identities.serial_color(port));
+        choice.context_menu(|ui| {
+            if let Some(key) = identity::serial(port) {
+                self.s.identities.menu(ui, &key);
+            }
+        });
         if let Some(name) = picked {
             self.choose_serial_port_in(&name, false, target);
         }
@@ -2427,7 +2444,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("发布")).font(FontId::new(12., bold())).color(ACCENT()));
             let width = (ui.available_width() - if m.retain { 108. } else { 82. }).max(42.0);
-            topic_changed = ui
+            let topic = ui
                 .add(
                     egui::TextEdit::singleline(&mut m.pub_topic)
                         .desired_width((width - 10.).max(36.))
@@ -2435,8 +2452,12 @@ impl App {
                         .font(FontId::new(12.5, FontFamily::Monospace))
                         .hint_text(t("发布到哪个主题")),
                 )
-                .on_hover_text(t("命令栏、快捷命令发出的内容都会发布到这个主题"))
-                .changed();
+                .on_hover_text(t("命令栏、快捷命令发出的内容都会发布到这个主题"));
+            topic_changed = topic.changed();
+            if topic.has_focus() {
+                let c = identity::mqtt(m).and_then(|key| self.s.identities.color(&key));
+                focus_ring(ui, topic.rect, R_WIDGET.nw as f32, c.unwrap_or_else(ACCENT));
+            }
             let label = format!("QoS {}{}", m.qos, if m.retain { " · R" } else { "" });
             ui.menu_button(label, |ui| {
                 for qos in 0..=2 {
@@ -2838,9 +2859,6 @@ impl App {
             let pressed = resp.is_pointer_button_down_on();
             let fill = if pressed { fill.lerp_to_gamma(ON_ACCENT(), 0.1) } else { fill };
             p.rect(rect, r, fill, st(1., tint(if pressed { 10 } else { 46 })), egui::StrokeKind::Inside);
-            if resp.has_focus() {
-                p.rect_stroke(rect.expand(2.), r, st(1., ACCENT()), egui::StrokeKind::Outside);
-            }
             let tc = if enabled { ON_ACCENT() } else { TEXT3() };
             let font = FontId::new(11.0, FontFamily::Monospace);
             let key_width = ui.fonts(|f| f.layout_no_wrap(shortcut.clone(), font.clone(), tc).size().x);
@@ -2854,7 +2872,10 @@ impl App {
             }
         }
         if resp.has_focus() {
-            p.rect_stroke(rect.expand(2.0), r, st(1.5, ACCENT()), egui::StrokeKind::Outside);
+            focus_ring(ui, rect.expand(2.0), 9., ACCENT());
+        }
+        if let Some(key) = self.s.identity_key() {
+            resp.context_menu(|ui| self.s.identities.menu(ui, &key));
         }
         if resp.clicked() && enabled {
             self.toggle_connect();
@@ -3064,6 +3085,9 @@ impl App {
             if self.s.transport == Transport::Serial {
                 self.serial_layout_button(ui);
             }
+            if stacked || ui.available_width() > 245.0 {
+                self.identity_picker(ui);
+            }
             let was = self.s.terminal;
             segmented(ui, &mut self.s.terminal, &[(true, t("终端")), (false, t("日志"))]);
             if self.s.terminal != was {
@@ -3108,9 +3132,9 @@ impl App {
         } else {
             (avail - 70.0 - 140.0).clamp(60.0, 260.0)
         };
-        egui::Frame::new()
+        let field = egui::Frame::new()
             .fill(BG2())
-            .stroke(st(1.0, if ui.memory(|m| m.has_focus(search_id)) { ACCENT().gamma_multiply(0.6) } else { LINE() }))
+            .stroke(st(1.0, LINE()))
             .corner_radius(R_WIDGET)
             .inner_margin(egui::Margin::symmetric(8, 2))
             .show(ui, |ui| {
@@ -3173,6 +3197,9 @@ impl App {
                     }
                 });
             });
+        if ui.memory(|m| m.has_focus(search_id)) {
+            focus_ring(ui, field.response.rect, R_WIDGET.nw as f32, ACCENT());
+        }
         ui.add_space(6.0);
         if no_pills {
             return;
@@ -3559,9 +3586,10 @@ impl App {
         let send_id = ui.make_persistent_id("send");
         let focused = ui.memory(|m| m.has_focus(send_id));
         let can_send = self.can_send();
-        egui::Frame::new()
+        let target = self.s.target_color();
+        let bar = egui::Frame::new()
             .fill(BG2())
-            .stroke(st(1.0, if focused { VIOLET().gamma_multiply(0.7) } else { LINE() }))
+            .stroke(st(1.0, LINE()))
             .corner_radius(R_CARD)
             .inner_margin(egui::Margin {
                 left: 12,
@@ -3651,6 +3679,15 @@ impl App {
                     self.quick_send_buttons(ui);
                 }
             });
+        self.sender_outline(ui, bar.response.rect, send_id, R_CARD, target);
+    }
+
+    fn sender_outline(&self, ui: &egui::Ui, rect: Rect, id: egui::Id, radius: CornerRadius, target: Option<Color32>) {
+        if ui.memory(|m| m.has_focus(id)) {
+            focus_ring(ui, rect, radius.nw as f32, target.unwrap_or_else(ACCENT));
+        } else if target.is_some() {
+            identity::stripe(ui, rect, target);
+        }
     }
 
     fn quick_send_buttons(&mut self, ui: &mut egui::Ui) {
@@ -3886,6 +3923,7 @@ impl App {
                     });
                 })
                 .response;
+            identity::stripe(ui, indicator.rect, self.s.target_color());
             indicator.on_hover_text(self.last_error.as_deref().filter(|_| !connected).unwrap_or(&text));
             if connected && !narrow {
                 ui.label(RichText::new(truncate(&text, 38)).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT2()))
@@ -4879,11 +4917,22 @@ impl App {
             let e = (t("终端模式"), t("正在连接…"));
             [e, e]
         } else if !self.can_send() {
-            let e = (t("终端模式"), t("先在左侧连接串口，然后在这里直接和设备交互"));
+            let e = (
+                t("终端模式"),
+                if self.s.transport == Transport::Serial {
+                    t("先在左侧连接串口，然后在这里直接和设备交互")
+                } else {
+                    t("先连接设备")
+                },
+            );
             [e, e]
         } else {
             [(t("已连接"), t("点击这里，键盘输入会直接发给设备")), (t("已连接"), t("直接打字，按回车唤出设备的提示符"))]
         };
+        self.tv.set_target_color(self.s.target_color());
+        if self.tv.snapshot_open() {
+            self.tv.set_snapshot_source(&self.s.snapshot_source());
+        }
         let o = self.tv.show(ui, &|s| enc.encode(s), Some(empty), false, None);
         if !o.input.is_empty() {
             self.send_raw(o.input);
@@ -4913,7 +4962,11 @@ impl App {
             pill(ui, &tf("回滚 {} 行", &[&self.tv.scroll]), WARN());
         }
         let hint = if !self.can_send() {
-            t("先在左侧连接串口")
+            if self.s.transport == Transport::Serial {
+                t("先在左侧连接串口")
+            } else {
+                t("先连接设备")
+            }
         } else if ui.memory(|m| m.has_focus(self.tv.id())) {
             t("键盘直接发给设备  ·  Ctrl+` 回到日志")
         } else {
@@ -4946,22 +4999,24 @@ impl App {
                 self.tv.sel = None;
                 self.tv.focus_req = true;
             }
-            let tip = t("把当前行列数告诉设备（发送 stty rows R cols C），\nvi、top、less 等全屏程序就能铺满窗口。\n只适用于 Linux shell，请在提示符下点击。");
-            let connected = self.can_send();
-            let sync = if ui.available_width() < 190.0 {
-                ui.add_enabled_ui(connected, |ui| icon_button(ui, Icon::Maximize, t("同步窗口大小"), false)).inner.on_hover_text(tip)
-            } else {
-                let button = egui::Button::new(RichText::new(t("同步窗口大小")).size(12.0).color(TEXT2()))
-                    .fill(BG2())
-                    .stroke(st(1.0, LINE()))
-                    .corner_radius(R_WIDGET)
-                    .min_size(vec2(0.0, 24.0));
-                ui.add_enabled(connected, button).on_hover_text(tip)
-            };
-            if sync.clicked() {
-                let (c, r) = (self.tv.term.s.cols, self.tv.term.s.rows);
-                self.send_raw(format!("stty rows {r} cols {c}\r").into_bytes());
-                self.tv.focus_req = true;
+            if matches!(self.s.transport, Transport::Serial | Transport::TcpClient | Transport::TcpServer) {
+                let tip = t("把当前行列数告诉设备（发送 stty rows R cols C），\nvi、top、less 等全屏程序就能铺满窗口。\n只适用于 Linux shell，请在提示符下点击。");
+                let connected = self.can_send();
+                let sync = if ui.available_width() < 190.0 {
+                    ui.add_enabled_ui(connected, |ui| icon_button(ui, Icon::Maximize, t("同步窗口大小"), false)).inner.on_hover_text(tip)
+                } else {
+                    let button = egui::Button::new(RichText::new(t("同步窗口大小")).size(12.0).color(TEXT2()))
+                        .fill(BG2())
+                        .stroke(st(1.0, LINE()))
+                        .corner_radius(R_WIDGET)
+                        .min_size(vec2(0.0, 24.0));
+                    ui.add_enabled(connected, button).on_hover_text(tip)
+                };
+                if sync.clicked() {
+                    let (c, r) = (self.tv.term.s.cols, self.tv.term.s.rows);
+                    self.send_raw(format!("stty rows {r} cols {c}\r").into_bytes());
+                    self.tv.focus_req = true;
+                }
             }
             if ui.available_width() >= 100.0 {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -5547,9 +5602,11 @@ impl App {
             .show_separator_line(true)
             .show(ctx, |ui| self.status_bar(ui));
         self.ai_ui(ctx);
-        self.shell_menu_notice(ctx);
+        if self.tour.is_none() {
+            self.shell_menu_notice(ctx);
+            self.telemetry_notice(ctx);
+        }
         self.send_button_dialog(ctx);
-        self.telemetry_notice(ctx);
         self.diagnostics.banner(ctx);
         self.activity_bar(ctx);
         self.shells.poll(ctx.input(|i| i.focused));
@@ -5748,6 +5805,10 @@ impl App {
                             }
                         });
                         ui.separator();
+                        if menu_item(ui, t("功能导览"), "") {
+                            self.open_tour();
+                            ui.close_menu();
+                        }
                         if menu_item(ui, t("社区与反馈"), "") {
                             self.set_page(Page::Community);
                             ui.memory_mut(|m| m.close_popup());
@@ -6390,7 +6451,12 @@ impl eframe::App for App {
             self.paint_toast(ctx);
             return;
         }
-        self.nav_tick(ctx);
+        let guiding = self.tour.is_some();
+        if guiding {
+            self.show_tour(ctx);
+        } else {
+            self.nav_tick(ctx);
+        }
         self.work_tick(ctx);
         // 调试页显示串口；工具箱里选了网络工具就显示那个连接；主页面不用连接时看副页面
         let side = self.side_pane();
@@ -6419,9 +6485,13 @@ impl eframe::App for App {
         } else {
             self.main_pane()
         };
-        self.route_command_recording(ctx);
-        let queued = std::mem::take(&mut self.pending_acts);
-        let acts = self.pane_shortcuts(ctx, focus_pane, queued);
+        let acts = if guiding {
+            Vec::new()
+        } else {
+            self.route_command_recording(ctx);
+            let queued = std::mem::take(&mut self.pending_acts);
+            self.pane_shortcuts(ctx, focus_pane, queued)
+        };
         let (acts, side_acts) = if focus_side { (vec![], acts) } else { (acts, vec![]) };
         self.update_view();
 

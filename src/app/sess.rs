@@ -118,6 +118,7 @@ pub(super) struct Sess {
     auto_anchor: Option<egui::Pos2>,
     bottom_total: Option<u64>,
     goto_time: Option<String>,
+    terminal: bool,
     send_text: String,
     line_ending: LineEnding,
     hex_send: bool,
@@ -205,6 +206,7 @@ impl Sess {
             auto_anchor: None,
             bottom_total: None,
             goto_time: None,
+            terminal: false,
             send_text: String::new(),
             line_ending: LineEnding::CrLf,
             hex_send: false,
@@ -326,6 +328,8 @@ impl App {
         swap(&mut self.auto_anchor, &mut s.auto_anchor);
         swap(&mut self.bottom_total, &mut s.bottom_total);
         swap(&mut self.goto_time, &mut s.goto_time);
+        // A direct-input console must not turn another transport into one.
+        swap(&mut self.s.terminal, &mut s.terminal);
         swap(&mut self.send_text, &mut s.send_text);
         swap(&mut self.s.line_ending, &mut s.line_ending);
         swap(&mut self.s.hex_send, &mut s.hex_send);
@@ -605,9 +609,12 @@ impl App {
                     for &slot in &tabs {
                         ui.push_id(slot, |ui| {
                             let active = slot == self.session_slot;
-                            let port = self.serial_port_for(slot).to_owned();
-                            let connected = self.serial_port_connected(&port);
-                            let (rect, tab, close) = serial_log_tab(ui, &port, active, connected);
+                            let port = self.serial_port_for(slot);
+                            let connected = self.serial_port_connected(port);
+                            let (rect, tab, close) = serial_log_tab(ui, port, active, connected);
+                            if !self.s.identities.is_empty() && ui.is_rect_visible(rect) {
+                                identity::stripe(ui, rect, self.s.identities.serial_color(port));
+                            }
                             rects.push((slot, rect));
                             if tab.drag_started_by(egui::PointerButton::Primary) {
                                 self.drag_source(&tab, Pane::Serial(slot), None);
@@ -618,9 +625,12 @@ impl App {
                                 action = Some((slot, SerialTabAction::Activate));
                             }
                             tab.context_menu(|ui| {
+                                let port = self.serial_port_for(slot).to_owned();
                                 if let Some(hit) = serial_tab_menu(ui, &port, connected, false, false) {
                                     action = Some((slot, hit));
                                     ui.close_menu();
+                                } else {
+                                    self.serial_identity_menu(ui, &port);
                                 }
                             });
                         });
@@ -644,6 +654,8 @@ impl App {
         if let Some(action) = serial_tab_menu(ui, &port, self.serial_port_connected(&port), true, detached) {
             self.apply_serial_tab_action(slot, action);
             ui.close_menu();
+        } else {
+            self.serial_identity_menu(ui, &port);
         }
     }
 
@@ -1120,6 +1132,27 @@ fn move_serial_tab(slots: &mut Vec<usize>, slot: usize, before: Option<usize>, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_keyboard_mode_is_local_to_the_target_session() {
+        let creation = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            terminal: true,
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&creation, settings, vec![], vec![]);
+        let next = app.new_serial_log_slot();
+        app.use_session(next);
+        assert!(!app.s.terminal && !app.tv.focus_req);
+        app.use_session(0);
+        assert!(app.s.terminal && app.tv.focus_req);
+        app.use_slot(slot_of(Transport::Mqtt));
+        assert!(!app.s.terminal && !app.tv.focus_req);
+        app.with_session(0, |serial| assert!(serial.s.terminal));
+        assert!(!app.s.terminal);
+    }
 
     #[test]
     fn open_serial_views_update_font_and_highlight_in_place() {

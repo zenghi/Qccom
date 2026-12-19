@@ -147,6 +147,9 @@ fn settings_row(ui: &mut egui::Ui, q: &str, title: &str, desc: &str, stacked: bo
 
 /// 这一类里有没有设置项匹配搜索（决定搜索时显示不显示分类标题）
 fn cat_matches(cat: Cat, q: &str) -> bool {
+    if cat == Cat::Appearance && search_material(q) {
+        return true;
+    }
     if cat == Cat::Editor && (search_colors(q) || search_keywords(q)) {
         return true;
     }
@@ -171,10 +174,6 @@ fn cat_matches(cat: Cat, q: &str) -> bool {
         ],
         Cat::Appearance => &[
             "界面主题",
-            "界面质感",
-            "平面",
-            "柔光",
-            "玻璃",
             "深色",
             "浅色",
             "跟随系统",
@@ -882,34 +881,14 @@ impl App {
             let y = ui.cursor().top();
             ui.painter().hline(ui.max_rect().x_range(), y, st(1.0, LINE()));
         }
-        let effects = [(Material::Flat, t("平面")), (Material::Satin, t("柔光")), (Material::Glass, t("玻璃"))];
-        let query = if effects.iter().any(|(_, name)| find_ci(name, q).is_some()) { "" } else { q };
-        settings_row(
-            ui,
-            query,
-            t("界面质感"),
-            t("调整导航、标签和浮层的光影，代码与终端底色保持清晰。"),
-            ui.available_width() < 630.,
-            |ui| {
-                let old = self.s.material;
-                ui.horizontal_wrapped(|ui| {
-                    let mut choices = effects;
-                    if ui.layout().prefer_right_to_left() {
-                        choices.reverse();
-                    }
-                    for (mode, name) in choices {
-                        if ui.selectable_label(self.s.material == mode, name).clicked() {
-                            self.s.material = mode;
-                        }
-                    }
-                });
-                if self.s.material != old {
-                    set_material(self.s.material);
-                    self.repaint_log_windows(ui.ctx());
-                    ui.ctx().request_repaint();
-                }
-            },
-        );
+        if search_material(q) {
+            if let Some(next) = material_picker(ui, self.s.material) {
+                self.s.material = next;
+                set_material(next);
+                self.repaint_log_windows(ui.ctx());
+                ui.ctx().request_repaint();
+            }
+        }
         row(ui, q, t("界面缩放"), t("高分屏上觉得字小可以放大"), |ui| {
             let mut pct = (self.s.ui_scale * 100.0).round() as i32;
             let r = ui.add(egui::Slider::new(&mut pct, 80..=200).step_by(10.0).suffix("%"));
@@ -1446,7 +1425,10 @@ impl App {
             });
         });
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t("功能导览")).clicked() {
+                self.open_tour();
+            }
             if ui.button("GitHub").clicked() {
                 open_url("https://github.com/zenghi/QCCOM");
             }
@@ -1890,6 +1872,97 @@ fn blend_bg() -> Color32 {
     Color32::from_rgb(mix(b.r(), o.r()), mix(b.g(), o.g()), mix(b.b(), o.b()))
 }
 
+fn material_description() -> &'static str {
+    t("调整导航、标签和浮层的光影，代码与终端底色保持清晰。")
+}
+
+fn search_material(q: &str) -> bool {
+    q.is_empty() || find_ci(t("界面质感"), q).is_some() || find_ci(material_description(), q).is_some() || Material::ALL.iter().any(|m| find_ci(m.label(), q).is_some())
+}
+
+// Split evenly rather than leaving one swatch stranded on a second row.
+// Measuring translated labels also handles wider user-supplied interface fonts.
+const MATERIAL_GAP: f32 = 8.;
+fn material_rows(widths: &[f32], available: f32) -> usize {
+    let n = widths.len();
+    (1..=n)
+        .find(|&rows| {
+            (0..rows).all(|i| {
+                let row = &widths[i * n / rows..(i + 1) * n / rows];
+                row.iter().sum::<f32>() + MATERIAL_GAP * (row.len() - 1) as f32 <= available
+            })
+        })
+        .unwrap_or(n)
+}
+
+fn material_picker(ui: &mut egui::Ui, current: Material) -> Option<Material> {
+    let width = ui.available_width().max(1.);
+    let options = Material::ALL;
+    let font = FontId::proportional(12.5);
+    let widths = options.map(|mode| {
+        let text = ui.painter().layout_no_wrap(mode.label().into(), font.clone(), TEXT());
+        (text.size().x + 26.).max(72.)
+    });
+    let rows = material_rows(&widths, width);
+    let mut picked = None;
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 10)).show(ui, |ui| {
+        ui.set_width(width);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(t("界面质感")).size(13.5).color(TEXT()));
+            ui.add_space(4.);
+            ui.label(RichText::new(material_description()).size(12.).color(TEXT3()));
+        });
+        ui.add_space(3.);
+        let n = options.len();
+        for i in 0..rows {
+            let range = i * n / rows..(i + 1) * n / rows;
+            let total = widths[range.clone()].iter().sum::<f32>() + MATERIAL_GAP * (range.len() - 1) as f32;
+            let extra = (width - total) / range.len() as f32;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = MATERIAL_GAP;
+                for index in range {
+                    let mode = options[index];
+                    let selected = mode == current;
+                    let name = mode.label();
+                    let (rect, resp) = ui.allocate_exact_size(vec2((widths[index] + extra).floor().max(1.), 38.), Sense::click());
+                    if resp.clicked() {
+                        picked = Some(mode);
+                    }
+                    if ui.is_rect_visible(rect) {
+                        let p = ui.painter();
+                        // Always show the same active control in every finish. The
+                        // independent ring and check identify the current preference.
+                        mode.paint(p, rect, 7., BG2(), true);
+                        let hot = resp.hovered() || resp.has_focus();
+                        if selected || hot {
+                            let color = if selected || resp.has_focus() { ACCENT() } else { LINE_HI().lerp_to_gamma(ACCENT(), 0.6) };
+                            let radius = if mode == Material::Ink { 4. } else { 9. };
+                            p.rect_stroke(rect.expand(2.), radius, st(if selected { 1.7 } else { 1. }, color), egui::StrokeKind::Outside);
+                        }
+                        let mut job = egui::text::LayoutJob::simple_singleline(name.into(), font.clone(), TEXT());
+                        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 12.).max(1.));
+                        let text = p.layout_job(job);
+                        let clipped = text.elided;
+                        p.galley(rect.center() - text.size() * 0.5, text, TEXT());
+                        if selected && rect.width() > 30. {
+                            let c = rect.right_top() + vec2(-6., 6.);
+                            p.circle(c, 6.5, ACCENT(), st(1., BG0()));
+                            p.add(Shape::line(vec![c + vec2(-3., 0.), c + vec2(-1., 2.), c + vec2(3., -2.)], st(1.5, ON_ACCENT())));
+                        }
+                        if clipped {
+                            resp.clone().on_hover_text(name);
+                        }
+                    }
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name));
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+            });
+        }
+    });
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), st(1., LINE()));
+    picked.filter(|m| *m != current)
+}
+
 /// 主题选择卡片：画一个小小的界面预览
 fn theme_card(ui: &mut egui::Ui, mode: &str, name: &str, on: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(150.0, 112.0), Sense::click());
@@ -1975,4 +2048,69 @@ fn enable_portable() -> std::io::Result<()> {
         let _ = std::fs::copy(old.join("app.ron"), dir.join("app.ron"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+
+    #[test]
+    fn material_picker_balances_rows_and_accounts_for_long_translations() {
+        let mut widths = [72.; 7];
+        assert_eq!(material_rows(&widths, 760.), 1);
+        assert_eq!(material_rows(&widths, 420.), 2);
+        assert_eq!(material_rows(&widths, 248.), 3);
+        assert_eq!(material_rows(&widths, 156.), 4);
+        assert_eq!(material_rows(&widths, 55.), 7);
+        widths[3] = 155.;
+        assert_eq!(material_rows(&widths, 568.), 2);
+    }
+
+    #[test]
+    fn every_displayed_finish_is_searchable() {
+        for material in Material::ALL {
+            assert!(cat_matches(Cat::Appearance, material.label()));
+            assert!(search_material(material.label()));
+        }
+    }
+
+    #[test]
+    fn the_aurora_preview_is_clickable_on_narrow_and_wide_pages() {
+        for width in [275., 760.] {
+            let ctx = egui::Context::default();
+            crate::theme::load_fonts(&ctx);
+            let frame = |events| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 600.))),
+                    events,
+                    ..Default::default()
+                };
+                let mut picked = None;
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        picked = material_picker(ui, Material::Satin);
+                    });
+                });
+                (out, picked)
+            };
+            let (rendered, initial) = frame(vec![]);
+            assert!(initial.is_none());
+            let center = rendered
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(text) if text.galley.text() == Material::Aurora.label() => Some(text.pos + text.galley.size() * 0.5),
+                    _ => None,
+                })
+                .expect("Aurora swatch");
+            let button = |pressed| egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(center), button(true)]);
+            assert_eq!(frame(vec![button(false)]).1, Some(Material::Aurora));
+        }
+    }
 }

@@ -3872,6 +3872,7 @@ impl CodeView {
         let right = Rect::from_min_max(pos2(mid + 1.0, full.top()), full.max);
         let active_left = self.split.as_ref().is_some_and(|s| s.active_left);
         let (ar, or) = if active_left { (left, right) } else { (right, left) };
+        let primary_id = self.tabs.get(self.active).map(|d| d.ed.id);
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ar));
         self.editor(&mut c);
         // A Vim command can close or switch tabs while rendering the first pane.
@@ -3881,12 +3882,20 @@ impl CodeView {
         if self.split.is_none() {
             return;
         }
+        let other_id = self.tabs[oi].ed.id;
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(or));
         if self.side_editor(&mut c, oi) {
             self.active = oi;
         }
-        // 当前一侧顶上一条细的强调色，分清键盘在哪边
-        ui.painter().hline(ar.x_range(), ar.top() + 0.5, st(1.5, ACCENT().gamma_multiply(0.7)));
+        // Read focus after both panes have handled the pointer. A search
+        // field or terminal can own the keyboard while a document stays active.
+        if let Some(id) = crate::editor::visible_focus(ui) {
+            if Some(id) == primary_id {
+                focus_ring(ui, ar, 4., ACCENT());
+            } else if id == other_id {
+                focus_ring(ui, or, 4., ACCENT());
+            }
+        }
         // 中间的分隔线，可以拖动
         let handle = Rect::from_center_size(pos2(mid + 0.5, full.center().y), vec2(6.0, full.height()));
         let resp = ui.interact(handle, ui.id().with("split-handle"), Sense::drag());
@@ -4032,6 +4041,7 @@ impl CodeView {
         let mut cmp_saved: Option<usize> = None;
         let mut cmp_head: Option<usize> = None;
         let split_other = self.split.as_ref().map(|s| s.other.clone());
+        let focus = crate::editor::visible_focus(ui);
         egui::ScrollArea::horizontal()
             .id_salt("code-tabs")
             .min_scrolled_width(0.0)
@@ -4053,23 +4063,35 @@ impl CodeView {
                             resp.scroll_to_me(None);
                         }
                         let p = ui.painter();
-                        if on && glass_enabled() {
-                            let chip = r.shrink2(vec2(2., 3.));
-                            glass_surface(p, chip, 7., BG2(), true);
-                            p.hline(chip.x_range().shrink(9.), chip.bottom() - 0.5, st(1.5, ACCENT()));
-                        } else if on {
-                            p.rect_filled(r, 0.0, BG0());
-                            p.rect_filled(r, 0.0, ACCENT().gamma_multiply(0.055));
-                            p.rect_filled(Rect::from_min_size(r.min + vec2(5.0, 0.0), vec2(w - 10.0, 2.5)), 1.0, ACCENT());
+                        let chip = r.shrink2(vec2(2., 3.));
+                        let tab_focused = focus == Some(resp.id);
+                        if on {
+                            let editing = focus == Some(d.ed.id);
+                            let mark = if editing { ACCENT() } else { LINE_HI().lerp_to_gamma(ACCENT(), 0.42) };
+                            if glass_enabled() {
+                                glass_surface(p, chip, 7., BG2(), editing);
+                                if !tab_focused {
+                                    p.hline(chip.x_range().shrink(9.), chip.bottom() - 0.5, st(1.5, mark));
+                                }
+                            } else {
+                                p.rect_filled(r, 0.0, BG0());
+                                p.rect_filled(r, 0.0, mark.gamma_multiply(0.075));
+                                if !tab_focused {
+                                    p.rect_filled(Rect::from_min_size(r.min + vec2(5.0, 0.0), vec2(w - 10.0, 2.5)), 1.0, mark);
+                                }
+                            }
                         } else if resp.hovered() {
                             p.rect_filled(r.shrink2(vec2(3.0, 4.0)), R_WIDGET, BG2());
+                        }
+                        if tab_focused {
+                            focus_ring(ui, chip, 7., ACCENT());
                         }
                         p.vline(r.right() - 0.5, r.y_range().shrink(8.0), st(1.0, LINE()));
                         file_badge(p, pos2(r.left() + 16.0, r.center().y), name);
                         p.galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g.clone(), TEXT());
                         let xr = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(16.0, 16.0));
                         let xh = ui.rect_contains_pointer(xr);
-                        if split_other.as_ref() == Some(&d.path) {
+                        if !tab_focused && split_other.as_ref() == Some(&d.path) {
                             // 分屏另一侧正在显示
                             p.hline(r.x_range().shrink(10.0), r.top() + 1.0, st(1.5, TEXT3()));
                         }

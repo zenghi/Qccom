@@ -20,6 +20,16 @@ use crate::theme::*;
 
 pub const TAB: usize = 4;
 
+/// Paint only. An inactive window, popup or modal can leave the editor's
+/// keyboard ID in memory even though it isn't the visible input target.
+pub(crate) fn visible_focus(ui: &Ui) -> Option<egui::Id> {
+    if !ui.is_enabled() || !ui.input(|i| i.focused) {
+        return None;
+    }
+    let layer = ui.layer_id();
+    ui.memory(|m| m.focused().filter(|_| !m.any_popup_open() && m.allows_interaction(layer)))
+}
+
 // ------------------------------------------------------------ 文本
 
 pub struct Buf {
@@ -2444,16 +2454,14 @@ impl Editor {
         let prim_line = buf.line_of(ph.h);
 
         // ---- 当前行
+        let editing = visible_focus(ui) == Some(self.id);
         if self.sels.iter().all(|s| s.empty()) {
+            let line_fill = if editing { ACCENT().gamma_multiply(0.11) } else { TEXT3().gamma_multiply(0.035) };
             for s in &self.sels {
                 let di = row_of(s.h);
                 if di >= first && di < last {
                     let y = row_y(di);
-                    tp.rect_filled(
-                        Rect::from_min_max(pos2(text_rect.left(), y), pos2(text_rect.right(), y + row_h)),
-                        0.0,
-                        ACCENT().gamma_multiply(if focused { 0.085 } else { 0.035 }),
-                    );
+                    tp.rect_filled(Rect::from_min_max(pos2(text_rect.left(), y), pos2(text_rect.right(), y + row_h)), 0.0, line_fill);
                 }
             }
         }
@@ -2971,11 +2979,12 @@ impl Editor {
             let y = row_y(di);
             let cy = y + row_h / 2.0;
             let cur = sel_lines.iter().any(|&(a, b)| a <= l && l <= b);
-            let primary = focused && prim_line == l;
+            let primary = editing && prim_line == l;
             if primary {
                 // Leave the bookmark, fold and Git lanes free.
                 let number = Rect::from_min_max(pos2(gutter.left() + 11.0, y + 1.0), pos2(gutter.right() - 16.0, y + row_h - 1.0));
-                gp.rect_filled(number, 4.0, ACCENT().gamma_multiply(0.125));
+                gp.rect_filled(number, 4.0, ACCENT().gamma_multiply(0.16));
+                gp.vline(number.left() + 1.0, number.y_range().shrink(2.0), st(2.0, ACCENT()));
             }
             gp.text(
                 pos2(gutter.right() - 20.0, cy),
@@ -3188,7 +3197,7 @@ impl Editor {
             mp.rect_filled(vr, 2.0, ACCENT().gamma_multiply(if mr.hovered() || mr.dragged() { 0.16 } else { 0.085 }));
             mp.vline(vr.left() + 1.0, vr.y_range(), st(2.0, ACCENT().gamma_multiply(0.5)));
             let caret_y = mm.top() + 4.0 + row_of(ph.h) as f32 * scale;
-            mp.hline(mm.x_range().shrink(6.0), caret_y, st(1.0, ACCENT().gamma_multiply(if focused { 0.85 } else { 0.45 })));
+            mp.hline(mm.x_range().shrink(6.0), caret_y, st(1.0, if editing { ACCENT() } else { TEXT3().gamma_multiply(0.45) }));
             if mr.drag_started() || mr.clicked() {
                 self.mm_drag = true;
             }
@@ -3401,6 +3410,24 @@ fn vim_keys(e: &Event) -> Vec<crate::vim::VKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_cue_tracks_the_window_and_popup_without_taking_focus() {
+        let ctx = egui::Context::default();
+        let editor = egui::Id::new("editor-pane");
+        for focused in [true, false] {
+            let _ = ctx.run(egui::RawInput { focused, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.memory_mut(|m| m.request_focus(editor));
+                    assert_eq!(visible_focus(ui), focused.then_some(editor));
+                    ui.memory_mut(|m| m.open_popup(editor.with("menu")));
+                    assert_eq!(visible_focus(ui), None);
+                    ui.memory_mut(|m| m.close_popup());
+                    assert_eq!(ui.memory(|m| m.focused()), Some(editor));
+                });
+            });
+        }
+    }
 
     fn ed(text: &str) -> (Editor, Buf) {
         let b = Buf::new(text.to_string());

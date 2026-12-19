@@ -656,6 +656,14 @@ impl App {
             self.open_plug_log(&p.name);
             ui.close_menu();
         }
+        self.serial_identity_menu(ui, &p.name);
+    }
+
+    pub(super) fn serial_identity_menu(&mut self, ui: &mut egui::Ui, port: &str) {
+        if let Some(key) = identity::serial(port) {
+            ui.separator();
+            self.s.identities.menu(ui, &key);
+        }
     }
 
     pub(super) fn alias_window(&mut self, ctx: &egui::Context) {

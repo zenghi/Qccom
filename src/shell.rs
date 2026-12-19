@@ -1138,6 +1138,10 @@ impl Shells {
             enabled: &mut self.s.right_click_paste,
             accepts_input: sh.exited.is_none() && sh.pending_write.is_none() && sh.pending_shortcut.is_none(),
         };
+        sh.tv.set_target_color(tab_color(sh.color).map(ink));
+        if sh.tv.snapshot_open() {
+            sh.tv.set_snapshot_source(&format!("#{} · {}", i + 1, crate::app::truncate(&sh.title, 32)));
+        }
         let o = sh.tv.show(&mut child, &|s: &str| s.as_bytes().to_vec(), None, true, Some(quick_paste));
         sh.sync_size();
         if let Some(job) = &mut sh.discovery {

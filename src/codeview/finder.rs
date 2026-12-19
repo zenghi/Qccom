@@ -8,6 +8,19 @@ mod preview;
 const PATH_LIMIT: usize = 20;
 const TEXT_LIMIT: usize = 80;
 
+fn finder_input(ui: &mut Ui, field: egui::TextEdit<'_>, margin: egui::Vec2) -> egui::Response {
+    // egui 0.31 returns the text rect without its margin. Replace the native
+    // focus stroke at the same outer edge without wrapping the widget.
+    let stroke = ui.visuals().selection.stroke;
+    ui.visuals_mut().selection.stroke = egui::Stroke::NONE;
+    let response = ui.add(field.margin(margin));
+    ui.visuals_mut().selection.stroke = stroke;
+    if crate::editor::visible_focus(ui) == Some(response.id) {
+        focus_ring(ui, response.rect.expand2(margin), 5., ACCENT());
+    }
+    response
+}
+
 enum Batch {
     Files(Vec<PathBuf>),
     Text(Vec<Hit>),
@@ -440,13 +453,14 @@ impl CodeView {
                     )
                 })
             };
-            let field = ui.add(
+            let field = finder_input(
+                ui,
                 egui::TextEdit::singleline(&mut finder.query)
                     .id(input)
-                    .margin(vec2(10.0, 7.0))
                     .font(FontId::proportional(15.0))
                     .hint_text(RichText::new(format!("{}   ·   src/main.c:42", t("输入文件名、路径或文本"))).color(TEXT2()))
                     .desired_width(f32::INFINITY),
+                vec2(10.0, 7.0),
             );
             if finder.focus {
                 field.request_focus();
@@ -490,12 +504,13 @@ impl CodeView {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(name).color(TEXT2()));
                         let w = (ui.available_width() - 28.).max(24.);
-                        let r = ui.add(
+                        let r = finder_input(
+                            ui,
                             egui::TextEdit::singleline(pattern)
                                 .font(FontId::new(12.5, FontFamily::Monospace))
-                                .margin(vec2(7., 5.))
                                 .hint_text(hint)
                                 .desired_width(w - 14.),
+                            vec2(7., 5.),
                         );
                         changed |= r.changed();
                         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -580,6 +595,7 @@ impl CodeView {
             if enter && count > 0 && !field.changed() {
                 chosen = Some(finder.selected);
             }
+            let navigating = crate::editor::visible_focus(ui) == Some(input);
             let groups = if !finder.files.is_empty() && !finder.text.is_empty() { 2.0 } else { 1.0 };
             let budget = screen.y - ui.cursor().top() - 122.0;
             let preview_rows = if count > 0 && !finder.hide_preview { preview::rows_for(budget, groups) } else { 0 };
@@ -657,6 +673,9 @@ impl CodeView {
                             label.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width() - 12.0);
                             let selected = finder.selected == idx;
                             let resp = ui.add(egui::SelectableLabel::new(selected, label)).on_hover_text(tooltip);
+                            if selected && navigating {
+                                ui.painter().vline(resp.rect.left() + 2.0, resp.rect.y_range().shrink(4.0), st(2.0, ACCENT()));
+                            }
                             if preview_rows > 0 && !selected && !up && !down && !group && !enter && resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                                 // A stationary pointer must not undo keyboard navigation or a new query.
                                 finder.selected = idx;

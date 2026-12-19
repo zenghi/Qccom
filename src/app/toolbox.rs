@@ -90,7 +90,7 @@ pub(crate) fn groups() -> [(&'static str, &'static [Tool]); 7] {
 
 /// Keep the first visible match and the Enter target identical. A short icon
 /// label such as CRC takes priority over descriptions mentioning the same term.
-fn matching_tools(query: &str) -> Vec<Tool> {
+pub(super) fn matching_tools(query: &str) -> Vec<Tool> {
     let q = query.trim().to_lowercase();
     let mut matches = Vec::new();
     for (group, tools) in groups() {
@@ -356,6 +356,9 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t("工具箱")).font(FontId::new(20., bold())).color(TEXT()));
+                    if !standalone && icon_button(ui, Icon::Info, t("功能导览"), false).clicked() {
+                        self.open_tour();
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !standalone && icon_button(ui, Icon::Close, t("关闭  Esc"), false).clicked() {
                             self.tb.catalog_open = false;

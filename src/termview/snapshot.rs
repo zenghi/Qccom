@@ -1,14 +1,20 @@
 //! Immutable view of rendered terminal text. Never owns the PTY or the live VT screen.
+mod compare;
+mod diff;
+
 use super::{egui, t, tf, TermOut, TermView};
 use crate::app::{draw_icon, icon_button, Icon};
 use crate::theme::*;
 use egui::{pos2, vec2, Align, FontId, Layout, Rect, RichText, Sense};
+use std::sync::Arc;
 
 const MAX_MIB: usize = 4;
 const MAX_BYTES: usize = MAX_MIB * 1024 * 1024;
 
 pub(super) struct Snapshot {
-    rows: Vec<String>,
+    rows: Arc<Vec<String>>,
+    source: String,
+    comparison: Option<compare::Comparison>,
     visible: Vec<usize>,
     filter: String,
     truncated: bool,
@@ -50,7 +56,9 @@ impl Snapshot {
         rows.reverse();
         Self {
             visible: (0..rows.len()).collect(),
-            rows,
+            rows: Arc::new(rows),
+            source: String::new(),
+            comparison: None,
             selected,
             truncated,
             filter: String::new(),
@@ -74,7 +82,7 @@ impl Snapshot {
     pub(super) fn show(&mut self, ui: &mut egui::Ui, id: egui::Id, zoom: f32, out: &mut TermOut) -> bool {
         let card = ui.max_rect();
         let p = ui.painter_at(card);
-        p.rect(card, R_CARD, BG0(), st(1.0, ACCENT().gamma_multiply(0.4)), egui::StrokeKind::Inside);
+        p.rect(card, R_CARD, BG0(), st(1.0, LINE()), egui::StrokeKind::Inside);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(id.with("snapshot"))
@@ -85,71 +93,41 @@ impl Snapshot {
         ui.set_clip_rect(ui.clip_rect().intersect(card));
         ui.spacing_mut().item_spacing = vec2(3., 3.);
         let width = ui.available_width();
-        let compact = width < 400.0;
+        let base = compare::baseline(ui.ctx());
+        if let Some(mut comparison) = self.comparison.take() {
+            if let Some(a) = base.as_ref().filter(|a| comparison.matches(a)) {
+                if comparison.show(ui, a, self, zoom, out) {
+                    self.comparison = Some(comparison);
+                    return self.close;
+                }
+            }
+            self.focus = true;
+            ui.ctx().request_repaint();
+            return self.close;
+        }
+        let compact = width < 580.0;
+        let stacked = width < 304.0;
         let mut rewind = false;
         ui.horizontal(|ui| {
             let btn = icon_button(ui, Icon::Back, t("返回实时终端"), false);
             self.close |= btn.clicked();
             if !compact {
                 ui.label(RichText::new(t("终端文本快照")).font(FontId::new(12., bold())).color(TEXT()));
-                if width >= 610.0 {
+                if width >= 760.0 {
                     ui.label(RichText::new(&self.captured_at).monospace().small().color(TEXT3()));
                 }
             }
-            let available = ui.available_width();
-            let count = available > 278.;
-            let reserve = if count { 177.0 } else { 98.0 };
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text(t("筛选…"))
-                    .desired_width((available - reserve).clamp(22., 380.))
-                    .margin(vec2(6., 4.)),
-            );
-            if self.focus {
-                edit.request_focus();
-                self.focus = false;
-                rewind = true;
+            self.baseline_controls(ui, base.as_ref(), width, out);
+            if stacked {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.export_buttons(ui, out));
+            } else {
+                self.filter_field(ui, &mut rewind, false);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.export_buttons(ui, out));
             }
-            if edit.changed() {
-                self.refilter();
-                rewind = true;
-            }
-            if edit.has_focus() || edit.lost_focus() {
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                    if self.filter.is_empty() {
-                        self.close = true;
-                    } else {
-                        self.filter.clear();
-                        self.refilter();
-                        edit.request_focus();
-                        rewind = true;
-                    }
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let filtered = !self.filter.is_empty();
-                ui.add_enabled_ui(!self.visible.is_empty(), |ui| {
-                    let save = if filtered {
-                        t("保存筛选结果…")
-                    } else if self.selected {
-                        t("保存选区文本…")
-                    } else {
-                        t("保存显示文本…")
-                    };
-                    if icon_button(ui, Icon::Save, save, false).clicked() {
-                        out.toast = save_text(&self.visible_text());
-                    }
-                    if icon_button(ui, Icon::Copy, if filtered { t("复制筛选结果") } else { t("复制全部") }, false).clicked() {
-                        ui.ctx().copy_text(self.visible_text());
-                        out.toast = Some(t("已复制到剪贴板"));
-                    }
-                });
-                if count {
-                    let label = format!("{}/{}", self.visible.len(), self.rows.len());
-                    ui.label(RichText::new(label).font(FontId::monospace(11.5)).color(if self.visible.is_empty() { WARN() } else { TEXT2() }));
-                }
-            });
         });
+        if stacked {
+            ui.horizontal(|ui| self.filter_field(ui, &mut rewind, true));
+        }
         if self.truncated {
             ui.colored_label(WARN(), tf("仅保留最近 {} MiB 的完整行", &[&MAX_MIB]));
         }
@@ -159,6 +137,74 @@ impl Snapshot {
             p.text(r.center(), egui::Align2::CENTER_CENTER, t("无结果"), FontId::proportional(12.5), TEXT3());
             return self.close;
         }
+        self.rows_ui(ui, zoom, out, rewind);
+        self.close
+    }
+
+    fn filter_field(&mut self, ui: &mut egui::Ui, rewind: &mut bool, own_row: bool) {
+        let available = ui.available_width();
+        let count = available > 278.;
+        let reserve = if count {
+            177.0
+        } else if own_row {
+            16.0
+        } else {
+            98.0
+        };
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut self.filter)
+                .hint_text(t("筛选…"))
+                .desired_width((available - reserve).clamp(22., 380.))
+                .margin(vec2(6., 4.)),
+        );
+        if self.focus {
+            edit.request_focus();
+            self.focus = false;
+            *rewind = true;
+        }
+        if edit.changed() {
+            self.refilter();
+            *rewind = true;
+        }
+        if edit.has_focus() || edit.lost_focus() {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                if self.filter.is_empty() {
+                    self.close = true;
+                } else {
+                    self.filter.clear();
+                    self.refilter();
+                    edit.request_focus();
+                    *rewind = true;
+                }
+            }
+        }
+        if count {
+            let label = format!("{}/{}", self.visible.len(), self.rows.len());
+            ui.label(RichText::new(label).font(FontId::monospace(11.5)).color(if self.visible.is_empty() { WARN() } else { TEXT2() }));
+        }
+    }
+
+    fn export_buttons(&self, ui: &mut egui::Ui, out: &mut TermOut) {
+        let filtered = !self.filter.is_empty();
+        ui.add_enabled_ui(!self.visible.is_empty(), |ui| {
+            let save = if filtered {
+                t("保存筛选结果…")
+            } else if self.selected {
+                t("保存选区文本…")
+            } else {
+                t("保存显示文本…")
+            };
+            if icon_button(ui, Icon::Save, save, false).clicked() {
+                out.toast = save_text(&self.visible_text());
+            }
+            if icon_button(ui, Icon::Copy, if filtered { t("复制筛选结果") } else { t("复制全部") }, false).clicked() {
+                ui.ctx().copy_text(self.visible_text());
+                out.toast = Some(t("已复制到剪贴板"));
+            }
+        });
+    }
+
+    fn rows_ui(&self, ui: &mut egui::Ui, zoom: f32, out: &mut TermOut, rewind: bool) {
         let mut mono = egui::TextStyle::Monospace.resolve(ui.style());
         mono.size = (mono.size * zoom).max(7.0);
         let line_h = (ui.fonts(|f| f.row_height(&mono)) + 4.).ceil();
@@ -210,7 +256,6 @@ impl Snapshot {
                 }
             }
         });
-        self.close
     }
 }
 
@@ -221,6 +266,13 @@ pub(super) fn save_text(text: &str) -> Option<&'static str> {
 }
 
 impl TermView {
+    /// A label is captured once, even if the connection is renamed later.
+    pub(crate) fn set_snapshot_source(&mut self, source: &str) {
+        if let Some(snapshot) = self.snapshot.as_mut().filter(|s| s.source.is_empty()) {
+            snapshot.source = source.trim().chars().filter(|c| !c.is_control()).take(96).collect();
+        }
+    }
+
     pub(crate) fn snapshot_open(&self) -> bool {
         self.snapshot.is_some()
     }

@@ -36,6 +36,40 @@ fn host_matches(host: &Host, filter: &str) -> bool {
     filter.split_whitespace().all(|part| fields.contains(part))
 }
 
+fn ssh_color(host: &Host, identities: &identity::Identities) -> Option<Color32> {
+    if identities.is_empty() {
+        return None;
+    }
+    identities.color(&identity::ssh(host)?)
+}
+
+fn session_identity(ui: &egui::Ui, response: &egui::Response, host: &Host, identities: &mut identity::Identities) {
+    if !ui.is_rect_visible(response.rect) {
+        return;
+    }
+    identity::stripe(ui, response.rect, ssh_color(host, identities));
+    response.context_menu(|ui| {
+        if let Some(key) = identity::ssh(host) {
+            identities.menu(ui, &key);
+        }
+    });
+}
+
+// Quick-connect user info and free-form aliases can contain credentials.
+fn snapshot_name(host: &Host, index: usize) -> String {
+    let protocol = host.proto.name();
+    let tab = index + 1;
+    let endpoint = host.host.trim();
+    let unbracketed = endpoint.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(endpoint);
+    if let Ok(ip) = unbracketed.parse::<std::net::Ipv6Addr>() {
+        format!("{protocol} #{tab} · [{ip}]:{}", host.port)
+    } else if !endpoint.is_empty() && endpoint.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_')) {
+        format!("{protocol} #{tab} · {endpoint}:{}", host.port)
+    } else {
+        format!("{protocol} #{tab}")
+    }
+}
+
 impl SshUi {
     fn files_visible(&self) -> bool {
         self.tabs.get(self.active).and_then(ssh_file_id).and_then(|id| self.files.get(&id)).is_some_and(|view| view.visible)
@@ -345,6 +379,9 @@ impl App {
                 if active {
                     p.rect_filled(r.shrink(1.0), R_WIDGET, ACCENT().gamma_multiply(0.07));
                 }
+                if ui.is_rect_visible(r) {
+                    identity::stripe(ui, r, ssh_color(h, &self.s.identities));
+                }
                 // 没起名字时标题就是地址，第二行改成写全的 用户@主机:端口
                 let sub = if h.name.trim().is_empty() {
                     let u = if h.proto == Proto::Ssh && !h.user.is_empty() { format!("{}@", h.user) } else { String::new() };
@@ -399,6 +436,10 @@ impl App {
                     if ui.button(t("复制地址")).clicked() {
                         ui.ctx().copy_text(h.addr());
                         ui.close_menu();
+                    }
+                    if let Some(key) = identity::ssh(h) {
+                        ui.separator();
+                        self.s.identities.menu(ui, &key);
                     }
                     ui.separator();
                     if ui.button(RichText::new(t("删除")).color(ERR())).clicked() {
@@ -491,14 +532,15 @@ impl App {
             if tabs_width < 230.0 {
                 let active = &su.tabs[su.active];
                 let label = RichText::new(active.host.title()).color(if active.alive() { OK() } else { TEXT3() });
-                egui::ComboBox::from_id_salt("ssh_session_picker")
+                let picker = egui::ComboBox::from_id_salt("ssh_session_picker")
                     .width(tabs_width.max(32.0))
                     .truncate()
                     .selected_text(label)
                     .show_ui(ui, |ui| {
                         for (i, session) in su.tabs.iter().enumerate() {
                             let state = if session.alive() { t("已连接") } else { t("已断开") };
-                            ui.selectable_value(&mut su.active, i, session.host.title()).on_hover_text(format!("{} · {state}", session.host.addr()));
+                            let row = ui.selectable_value(&mut su.active, i, session.host.title()).on_hover_text(format!("{} · {state}", session.host.addr()));
+                            session_identity(ui, &row, &session.host, &mut self.s.identities);
                         }
                         ui.separator();
                         if ui.button(t("关闭当前会话")).clicked() {
@@ -506,6 +548,7 @@ impl App {
                             ui.close_menu();
                         }
                     });
+                session_identity(ui, &picker.response, &active.host, &mut self.s.identities);
             } else {
                 egui::ScrollArea::horizontal()
                     .id_salt("ssh_session_tabs")
@@ -534,6 +577,7 @@ impl App {
                                 } else if resp.hovered() {
                                     p.rect_filled(r, R_WIDGET, tint(6));
                                 }
+                                session_identity(ui, &resp, &s.host, &mut self.s.identities);
                                 let dot = if !s.alive() {
                                     TEXT3()
                                 } else if !s.up {
@@ -621,6 +665,12 @@ impl App {
             if let Some(view) = su.files.get_mut(&id).filter(|view| view.visible) {
                 ssh_files_pane(&mut child, id, view, &session.host);
             }
+        }
+        let color = ssh_color(&session.host, &self.s.identities);
+        session.tv().set_target_color(color);
+        if session.tv().snapshot_open() {
+            let name = snapshot_name(&session.host, su.active);
+            session.tv().set_snapshot_source(&name);
         }
         let toast = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -878,6 +928,18 @@ fn MONO_13() -> FontId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_identifies_the_endpoint_and_tab_without_login_information() {
+        let mut host = Host::parse("ssh://operator:secret@example.org:2200").unwrap();
+        host.name = "operator:secret".into();
+        host.init = "secret".into();
+        assert_eq!(snapshot_name(&host, 1), "SSH #2 · example.org:2200");
+        host.host = "operator:secret@example.org".into();
+        assert_eq!(snapshot_name(&host, 2), "SSH #3");
+        let telnet = Host::parse("telnet://[2001:db8::5]").unwrap();
+        assert_eq!(snapshot_name(&telnet, 0), "Telnet #1 · [2001:db8::5]:23");
+    }
 
     #[test]
     fn host_filter_searches_displayed_identity_and_explicit_port_only() {

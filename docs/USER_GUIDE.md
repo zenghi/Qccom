@@ -2,21 +2,31 @@
 
 English · [简体中文](USER_GUIDE.zh-CN.md)
 
+- [Feature tour](#feature-tour)
 - [The window](#the-window)
+  - [Device colors](#device-colors)
 - [Serial connection](#serial-connection)
 - [Reading the log](#reading-the-log)
 - [Sending data](#sending-data)
 - [Quick commands](#quick-commands)
 - [Terminal mode](#terminal-mode)
-- [TCP, UDP and MQTT](#tcp-udp-and-mqtt)
+  - [Compare terminal snapshots](#compare-terminal-snapshots)
+- [TCP, UDP, MQTT and WebSocket](#tcp-udp-mqtt-and-websocket)
 - [Code viewer](#code-viewer)
 - [Git viewer](#git-viewer)
 - [Compare and merge](#compare-and-merge)
 - [System right-click menu](#system-right-click-menu)
+- [Theme](#theme)
 - [Language](#language)
 - [Updates](#updates)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Troubleshooting](#troubleshooting)
+
+## Feature tour
+
+The **Feature tour** opens the first time you start the main workbench. Choose from 15 tasks, including sending serial commands, scanning for BLE devices and comparing Git commits. Click through three illustrated steps for each task. The examples run without connecting to a device or sending commands. You can also search all tools from the tour.
+
+Skip the tour once to stop it opening automatically. Standalone tools and command-line launches that open a file, project or comparison bypass the tour. To open it again, use the gear at the bottom left, **Settings → About** or **Toolbox**, or press `Ctrl+Shift+P` and search for “Feature tour”.
 
 ## The window
 
@@ -80,6 +90,19 @@ The Debug page has three columns:
 - **Right**: the quick-command panel (`Ctrl+J` shows or hides it).
 
 The status bar shows the current connection and log line count. Use **⋯** for other network connections, protocol details, keyboard shortcuts, encoding and version. Click the line count for statistics.
+
+### Device colors
+
+When debugging several boards, give one board’s COM3 port and MQTT connection the same green marker and name the color “Bench 2”. Each of the eight colors can have a group name. Colors are visual cues only. Grouping devices never broadcasts commands to them.
+
+| Where | How to open Device color | What identifies the target |
+|---|---|---|
+| Simple Serial | Right-click the port selector or click the palette. In a narrow window, use **More**. | Port name, such as COM3 |
+| Full Workbench | Right-click the main connection button or click the palette in the toolbar. | Port name for serial. Broker address, port, TLS and client ID for MQTT. |
+| SSH / Telnet | Right-click a saved host or session tab. | Protocol, host and port |
+| BLE | Right-click a scan result or the connected device name. | BLE device ID |
+
+The workbench and standalone tools save colors in their own settings. Check the stripe on a list entry or tab before typing. The send field and terminal show a matching outline when they have keyboard focus. Choose **Remove** to clear the current target’s color.
 
 ## Serial connection
 
@@ -158,15 +181,13 @@ Everything is saved automatically.
 
 ## Terminal mode
 
-**Terminal text snapshots**. Click the bookmark or use the context menu in a local, SSH or serial terminal. The snapshot takes the selection or the scrollback and screen, keeping up to 4 MiB of recent whole display lines. Filter the view, click a row to copy it, or copy or save the filtered results. Returning to live view releases the snapshot. Incoming data continues while you review it. Filter input stays local. Use serial logging for raw bytes.
-
 ![Terminal mode](gif/demo-terminal.gif)
 
-Switch to **Terminal** in the top bar or press `Ctrl+\``. Click inside the terminal and your keyboard goes straight to the device, just like PuTTY or minicom.
+Choose **More → Terminal** in Simple Serial or **Terminal** in the Full Workbench toolbar. You can also press `` Ctrl+` `` to switch. Click inside the terminal to send keystrokes directly to the device. Each serial port and protocol session remembers its own **Terminal** or **Log** view while QCCOM is running.
 
 - Serial terminals send **BS** (`0x08`) by default. If a switch does not erase a character, try `Ctrl+Backspace` to send **DEL** (`0x7F`) once. If that works, click **Backspace BS** below the classic terminal or above the workbench terminal to switch to **Backspace DEL**. The choice is saved per port. `Ctrl+Backspace` always sends the other byte once.
 - Type a few characters at the device prompt without pressing Enter. One Backspace should increase TX by one byte. If TX stays unchanged, check the connection and click inside the terminal. Backspace in the local send box only edits the draft.
-- Every key is sent through: Ctrl+C, Tab completion, arrow-key history, Ctrl+R, Ctrl+D, F2–F4, F6–F12, Home / End / PgUp / PgDn. QCCOM handles F1, F5 and `Ctrl+\``.
+- Every key is sent through: Ctrl+C, Tab completion, arrow-key history, Ctrl+R, Ctrl+D, F2–F4, F6–F12, Home / End / PgUp / PgDn. QCCOM handles F1, F5 and `` Ctrl+` ``.
 - It supports VT100 / xterm sequences: cursor movement, erase, 16 / 256 / true color, scroll regions and the alternate screen. Full-screen programs such as vi, top, less and menuconfig work and restore the screen when they exit.
 - CJK characters take two cells. Box-drawing and block characters are drawn as vectors, so frames line up exactly.
 - Drag to select text, which is copied when you release the mouse. `Ctrl+Shift+C` copies and `Ctrl+V` pastes. Right-click to copy the screen, paste or reset.
@@ -175,6 +196,16 @@ Switch to **Terminal** in the top bar or press `Ctrl+\``. Click inside the termi
 - The log and the terminal share the same connection, so you can switch at any time without losing data. Quick commands work in terminal mode too.
 
 The terminal always decodes UTF-8, which is what Linux boards use.
+
+### Compare terminal snapshots
+
+In a local, serial, SSH or Telnet terminal, click the bookmark or use the context menu to pin the displayed text. A snapshot captures the selection if present, otherwise the scrollback and current screen. Each snapshot keeps up to 4 MiB of the most recent complete display lines. Incoming data continues while you review the snapshot. Filter input stays local. Click a line to copy it, or copy or save the filtered results. Use serial logging for raw bytes.
+
+1. Before a firmware update, pin the boot output and click **Set as A** (**+ A** in narrow windows). The baseline includes the entire snapshot, even if a filter is active.
+2. Return to the live terminal and pin the output after the update, or pin output in another session. This second snapshot is B. Click **Compare A/B**.
+3. Choose **Differences only** or **Ignore leading timestamps**. In narrow windows, open **Filters** for these options. Use the arrows to step through changes. If `+CSQ: 27,99` changes to `+CSQ: 7,99`, the view highlights `27` and `7`. **Copy differences** includes the original text and A/B line numbers.
+
+All terminals in one QCCOM process share a single baseline A in memory. It survives a return to live view. Tools launched as separate processes cannot access it. Choose **Clear A** (**× A** in narrow windows) or quit the application to release the baseline.
 
 ## TCP, UDP, MQTT and WebSocket
 
@@ -664,7 +695,9 @@ If QCCOM is already running, the file goes to the open window instead of startin
 
 ## Theme
 
-Preview Dark, Light, Indigo, Black Gold, Pine, Porcelain, Graphite, Dusk Rose, Glacier, Celadon, Night Flight and Wisteria or follow the system in Settings → Appearance. Choose Flat, Soft (default) or Glass for the surface style. Editor backgrounds and syntax colors follow the theme. Your custom colors take precedence. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
+Preview Dark, Light, Indigo, Black Gold, Pine, Porcelain, Graphite, Dusk Rose, Glacier, Celadon, Night Flight and Wisteria or follow the system in Settings → Appearance. Editor backgrounds and syntax colors follow the theme. Your custom colors take precedence. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
+
+In **Settings → Appearance → Surface style**, preview seven styles for navigation, tabs and overlays. Choose Flat, Soft (default), Glass, Brushed metal, Porcelain, Aurora or Ink. In a split editor, an outline marks the pane that receives keyboard input.
 
 On Windows 10 / 11 the window title bar follows the theme (dark or light; on Windows 11 its color, text and border match the app).
 

@@ -6,6 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 
+fn ble_color(id: &str, identities: &identity::Identities) -> Option<Color32> {
+    if identities.is_empty() {
+        return None;
+    }
+    identities.color(&identity::ble(id)?)
+}
+
 fn adapter_hint() -> &'static str {
     if cfg!(windows) {
         t("请在 Windows 设置里打开蓝牙")
@@ -72,7 +79,24 @@ impl App {
         let device = &self.s.net.ble;
         if !device.id.is_empty() {
             let name = if device.name.is_empty() { &device.id } else { &device.name };
-            ui.add(egui::Label::new(RichText::new(name).strong()).truncate()).on_hover_text(&device.id);
+            let color = ble_color(&device.id, &self.s.identities);
+            let header = egui::Frame::NONE
+                .inner_margin(egui::Margin {
+                    left: if color.is_some() { 10 } else { 0 },
+                    ..Default::default()
+                })
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(name).strong()).truncate().sense(Sense::hover()));
+                })
+                .response
+                .interact(Sense::click())
+                .on_hover_text(&device.id);
+            identity::stripe(ui, header.rect, color);
+            header.context_menu(|ui| {
+                if let Some(key) = identity::ble(&device.id) {
+                    self.s.identities.menu(ui, &key);
+                }
+            });
         }
         self.connect_button(ui);
         ui.add_space(6.0);
@@ -202,7 +226,7 @@ impl App {
         let mut connect = false;
         for d in &devices {
             let selected = d.id == self.s.net.ble.id;
-            let r = ui.push_id(&d.id, |ui| ble_card(ui, d, selected)).inner;
+            let r = ui.push_id(&d.id, |ui| ble_card(ui, d, selected, &mut self.s.identities)).inner;
             if r.clicked() || r.double_clicked() {
                 pick = Some((d.id.clone(), d.name.clone()));
                 connect = r.double_clicked();
@@ -295,7 +319,7 @@ impl App {
 }
 
 /// 一行设备：名字、地址、信号格
-fn ble_card(ui: &mut egui::Ui, d: &ble::Dev, selected: bool) -> egui::Response {
+fn ble_card(ui: &mut egui::Ui, d: &ble::Dev, selected: bool, identities: &mut identity::Identities) -> egui::Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -319,9 +343,11 @@ fn ble_card(ui: &mut egui::Ui, d: &ble::Dev, selected: bool) -> egui::Response {
         LINE().gamma_multiply(0.55)
     };
     p.rect(rect, CornerRadius::same(7), fill, st(1.0, stroke), egui::StrokeKind::Inside);
-    if selected {
+    let color = ble_color(&d.id, identities);
+    if selected && color.is_none() {
         p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(2.5, rect.height() - 20.0)), 1.5, ACCENT());
     }
+    identity::stripe(ui, rect, color);
     // 30 秒没再看到的设备变暗
     let stale = d.seen.elapsed() > Duration::from_secs(30);
     let dim = |c: Color32| if stale { c.gamma_multiply(0.68) } else { c };
@@ -391,6 +417,10 @@ fn ble_card(ui: &mut egui::Ui, d: &ble::Dev, selected: bool) -> egui::Response {
         if !d.name.is_empty() && ui.button(t("复制名称")).clicked() {
             ui.ctx().copy_text(d.name.clone());
             ui.close_menu();
+        }
+        if let Some(key) = identity::ble(&d.id) {
+            ui.separator();
+            identities.menu(ui, &key);
         }
     });
     resp.on_hover_ui(|ui| {
@@ -508,4 +538,52 @@ fn char_row(ui: &mut egui::Ui, gen: u64, c: &Chr, target: bool, cmds: &mut Vec<H
 
 fn text_w(ui: &egui::Ui, s: &str, font: FontId) -> f32 {
     ui.fonts(|f| f.layout_no_wrap(s.to_string(), font, Color32::WHITE).size().x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_context_menu_does_not_select_or_connect() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let device = ble::Dev {
+            id: "sensor-a".into(),
+            name: "Sensor".into(),
+            addr: "01:02:03:04:05:06".into(),
+            rssi: Some(-65),
+            services: vec![],
+            company: None,
+            seen: Instant::now(),
+        };
+        let mut identities = identity::Identities::default();
+        let mut frame = |events| {
+            let mut card = None;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 400.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    card = Some(ble_card(ui, &device, false, &mut identities));
+                });
+            });
+            let card = card.unwrap();
+            assert!(!card.clicked() && !card.double_clicked());
+            card
+        };
+        let pos = frame(vec![]).rect.center();
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert!(frame(vec![]).context_menu_opened());
+    }
 }

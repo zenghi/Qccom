@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, epaint, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Shape, TextStyle};
 
-use crate::app::{draw_icon, hgrad_line, Icon};
+use crate::app::{draw_icon, Icon};
 use crate::i18n::{t, tf};
 use crate::term::{self, Term};
 use crate::theme::*;
@@ -62,6 +62,7 @@ pub struct TermView {
     pub fed_at: Option<Instant>,
     find: Option<Find>,
     snapshot: Option<Box<snapshot::Snapshot>>,
+    target_color: Option<Color32>,
 }
 
 #[derive(Default)]
@@ -131,6 +132,7 @@ impl TermView {
             fed_at: None,
             find: None,
             snapshot: None,
+            target_color: None,
         }
     }
 
@@ -307,6 +309,10 @@ impl TermView {
             let f = self.find.as_mut().unwrap();
             f.q = sel;
         }
+    }
+
+    pub(crate) fn set_target_color(&mut self, color: Option<Color32>) {
+        self.target_color = color;
     }
 
     pub fn id(&self) -> egui::Id {
@@ -522,25 +528,11 @@ impl TermView {
         }
 
         let painter = ui.painter_at(card_rect);
-        painter.rect(
-            card_rect,
-            R_CARD,
-            BG0(),
-            st(
-                1.0,
-                if focused {
-                    ACCENT().gamma_multiply(0.62)
-                } else if resp.hovered() {
-                    LINE_HI()
-                } else {
-                    LINE()
-                },
-            ),
-            egui::StrokeKind::Inside,
-        );
+        let accent = self.target_color.unwrap_or_else(ACCENT);
+        painter.rect(card_rect, R_CARD, BG0(), st(1.0, if resp.hovered() { LINE_HI() } else { LINE() }), egui::StrokeKind::Inside);
         crate::bgimg::paint(&painter, card_rect.shrink(1.0), self.bg);
         if focused {
-            hgrad_line(&painter, card_rect.top() + 0.5, card_rect.x_range().shrink(6.0), ACCENT().gamma_multiply(0.85));
+            focus_ring(ui, card_rect, R_CARD.nw as f32, accent);
         }
 
         // 按可用空间算出行列数

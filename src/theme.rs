@@ -417,6 +417,19 @@ pub fn st(width: f32, color: Color32) -> Stroke {
     Stroke::new(width, color)
 }
 
+/// One keyboard focus treatment for framed input, editors and terminal views.
+/// It never requests focus or eats pointer events. All strokes are inside the
+/// original hit area so that adjacent panes can share an edge.
+pub fn focus_ring(ui: &egui::Ui, rect: egui::Rect, radius: f32, color: Color32) {
+    if !ui.is_enabled() || !rect.is_finite() || rect.width().min(rect.height()) < 6.0 || !ui.is_rect_visible(rect) || !ui.input(|i| i.focused) {
+        return;
+    }
+    let p = ui.painter_at(rect);
+    let radius = radius.min(rect.width().min(rect.height()) * 0.5);
+    p.rect_stroke(rect, radius, st(1.25, color), egui::StrokeKind::Inside);
+    p.rect_stroke(rect.shrink(1.25), (radius - 1.25).max(0.), st(1.5, color.gamma_multiply(0.15)), egui::StrokeKind::Inside);
+}
+
 pub fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
 }

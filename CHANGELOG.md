@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.9
+
+- Explore 15 illustrated, three-step tasks and search all tools in the new Feature tour. Skip it once or reopen it from the gear menu, Settings → About, the command palette or Toolbox. Standalone tools and direct command-line tasks bypass the tour.
+- Choose from eight colors to group serial ports, MQTT connections, SSH and Telnet hosts, BLE devices and other connections. Give each color an optional group name. Markers and focus outlines help identify the current target without changing where commands go.
+- Compare terminal snapshots across sessions in one process. Pin a baseline in memory, highlight changed words and values, ignore leading timestamps, show only differences and copy changes with line numbers. Each snapshot holds up to 4 MiB of displayed text.
+- Keep separate Log and Terminal view choices for each serial port and protocol session while QCCOM runs. Add Brushed metal, Porcelain, Aurora and Ink for seven surface styles and make keyboard focus clearer in split editors.
+
 ## 2.1.8
 
 - Right-click to format a document or selection. Add built-in C/C++ indentation and JSON layout, local rustfmt and gofmt support, and bounded background formatter jobs.

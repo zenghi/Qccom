@@ -247,6 +247,7 @@ impl App {
                                     }
                                 }
                                 if let Pane::Serial(slot) = *tab {
+                                    identity::stripe(ui, r, self.s.identities.serial_color(self.serial_port_for(slot)));
                                     resp.context_menu(|ui| self.serial_pane_menu(ui, slot, detached));
                                 }
                                 resp.on_hover_text(name);

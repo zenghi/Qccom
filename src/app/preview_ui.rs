@@ -339,6 +339,9 @@ impl App {
                         self.classic_counts(ui);
                         return;
                     }
+                    if !narrow {
+                        self.identity_picker(ui);
+                    }
                     if small {
                         ui.menu_button(t("串口参数"), |ui| self.classic_parameters(ui));
                     }
@@ -509,6 +512,9 @@ impl App {
             if std::mem::take(&mut self.focus_search) {
                 search.request_focus();
             }
+            if search.has_focus() {
+                focus_ring(ui, search.rect, R_WIDGET.nw as f32, ACCENT());
+            }
             if search.changed() {
                 self.search_hit = None;
                 self.view_dirty = true;
@@ -627,14 +633,15 @@ impl App {
         ui.horizontal(|ui| {
             let send_width = (ui.painter().layout_no_wrap(t("发送").into(), FontId::new(13., bold()), TEXT()).size().x + 24.).max(if small { 54. } else { 74. });
             let w = (ui.available_width() - send_width - 14. - ui.spacing().item_spacing.x).max(24.0);
-            egui::Frame::new()
+            let field = egui::Frame::new()
                 .fill(BG0())
-                .stroke(st(1.0, if focused { ACCENT() } else { LINE_HI() }))
+                .stroke(st(1.0, LINE_HI()))
                 .corner_radius(R_WIDGET)
                 .inner_margin(egui::Margin::symmetric(4, if small { 4 } else { 9 }))
                 .show(ui, |ui| {
                     self.command_editor(ui, send_id, focused, w);
                 });
+            self.sender_outline(ui, field.response.rect, send_id, R_WIDGET, self.s.target_color());
             let send = egui::Button::new(RichText::new(t("发送")).strong().color(ON_ACCENT()))
                 .fill(ACCENT())
                 .min_size(vec2(send_width, if small { 26.0 } else { 36.0 }));
@@ -658,6 +665,9 @@ impl App {
     }
 
     fn classic_more(&mut self, ui: &mut egui::Ui) {
+        if let Some(key) = self.s.identity_key() {
+            ui.menu_button(t("设备身份色"), |ui| self.s.identities.menu(ui, &key));
+        }
         self.serial_recovery_buttons(ui, true);
         if ui.checkbox(&mut self.s.terminal, t("终端")).changed() {
             self.tv.focus_req = self.s.terminal;

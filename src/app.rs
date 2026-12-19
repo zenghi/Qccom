@@ -4894,6 +4894,11 @@ impl App {
     }
 
     fn term_header(&mut self, ui: &mut egui::Ui, narrow: bool) {
+        if self.tv.snapshot_open() {
+            self.tv.snapshot_button(ui);
+            pill(ui, t("只读"), VIOLET());
+            return;
+        }
         self.serial_backspace_ui(ui);
         let s = &self.tv.term.s;
         if ui.available_width() >= 240.0 {

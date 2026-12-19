@@ -296,11 +296,12 @@ impl App {
         if !fixed {
             self.serial_tab_bar(ui);
         }
+        let snapshot = self.s.terminal && self.tv.snapshot_open();
         egui::TopBottomPanel::bottom(id.with("controls"))
             .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(8, 4)))
             .show_inside(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
-                if !small {
+                if !small && !snapshot {
                     ui.horizontal_wrapped(|ui| {
                         self.classic_file_controls(ui);
                         if !self.s.terminal {
@@ -332,6 +333,12 @@ impl App {
                     if ui.add_enabled(enabled, button).on_hover_text(self.km.label(Act::Connect)).clicked() {
                         self.toggle_connect();
                     }
+                    if snapshot {
+                        self.tv.snapshot_button(ui);
+                        pill(ui, t("只读"), VIOLET());
+                        self.classic_counts(ui);
+                        return;
+                    }
                     if small {
                         ui.menu_button(t("串口参数"), |ui| self.classic_parameters(ui));
                     }
@@ -353,6 +360,9 @@ impl App {
                     });
                     self.serial_layout_button(ui);
                 });
+                if snapshot {
+                    return;
+                }
                 if show_search && !self.s.terminal {
                     self.classic_search(ui, &mut show_search);
                 }
@@ -375,7 +385,7 @@ impl App {
             });
         ui.data_mut(|d| d.insert_temp(id.with("search"), show_search));
 
-        if self.classic_commands {
+        if self.classic_commands && !snapshot {
             if narrow {
                 let mut open = true;
                 let area = ui.ctx().screen_rect();
@@ -685,7 +695,7 @@ impl App {
     }
 
     fn classic_counts(&mut self, ui: &mut egui::Ui) {
-        if self.s.terminal {
+        if self.s.terminal && !self.tv.snapshot_open() {
             self.serial_backspace_ui(ui);
         }
         for (label, count, color) in [("TX", self.tx_bytes, VIOLET()), ("RX", self.rx_bytes, ACCENT())] {
@@ -721,7 +731,7 @@ impl App {
                 self.toggle_pause();
             }
         }
-        if self.s.terminal && self.can_send() && !ui.memory(|m| m.has_focus(self.tv.id())) {
+        if self.s.terminal && !self.tv.snapshot_open() && self.can_send() && !ui.memory(|m| m.has_focus(self.tv.id())) {
             if ui.link(t("点击这里，键盘输入会直接发给设备")).clicked() {
                 self.tv.focus_req = true;
             }

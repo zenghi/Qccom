@@ -27,6 +27,12 @@ pub struct QuickPaste<'a> {
     pub accepts_input: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SerialBackspace {
+    Bs,
+    Del,
+}
+
 pub struct TermView {
     pub term: Term,
     /// 往回翻了多少行（0 = 最新）
@@ -35,6 +41,7 @@ pub struct TermView {
     wheel: f32,
     pub blink_at: f64,
     pub focus_req: bool,
+    pub serial_backspace: Option<SerialBackspace>,
     id: egui::Id,
     /// 用哪一处的背景图
     pub bg: crate::bgimg::Slot,
@@ -80,6 +87,7 @@ impl TermView {
             wheel: 0.0,
             blink_at: 0.0,
             focus_req: false,
+            serial_backspace: None,
             id: egui::Id::new(id),
             bg: crate::bgimg::Slot::Serial,
             zoom: 1.0,
@@ -267,7 +275,12 @@ impl TermView {
         std::mem::take(&mut self.term.s.reply)
     }
 
+    pub fn cancel_preedit(&mut self) {
+        self.ime.preedit.clear();
+    }
+
     pub fn reset(&mut self) {
+        self.cancel_preedit();
         self.term.reset();
         self.scroll = 0;
         self.sel = None;
@@ -329,6 +342,12 @@ impl TermView {
                             _ => {}
                         }
                     }
+                    if let (egui::Key::Backspace, Some(mode)) = (key, self.serial_backspace) {
+                        // Never send both bytes: on devices accepting both that would erase twice.
+                        let alternate = modifiers.ctrl && !modifiers.alt;
+                        out.push(if (mode == SerialBackspace::Bs) ^ alternate { 0x08 } else { 0x7f });
+                        continue;
+                    }
                     if let Some(b) = term::key_bytes(key, modifiers, app_cursor) {
                         out.extend(b);
                     }
@@ -382,6 +401,7 @@ impl TermView {
         let id = self.id;
         let resp = ui.interact(card_rect, id, Sense::click_and_drag());
         if self.focus_req {
+            self.cancel_preedit();
             resp.request_focus();
             self.focus_req = false;
         }
@@ -389,6 +409,9 @@ impl TermView {
             resp.request_focus();
         }
         let focused = resp.has_focus();
+        if !focused || resp.gained_focus() {
+            self.cancel_preedit();
+        }
         let quick_paste = resp.secondary_clicked() && paste_option.as_ref().is_some_and(|option| *option.enabled && option.accepts_input) && ui.input(|i| i.focused && !i.modifiers.any());
         if focused {
             crate::keymap::mark_command_input(ui.ctx(), id, egui::Modifiers::NONE);
@@ -1081,6 +1104,53 @@ mod tests {
         frame(&ctx, &mut tv, 1.0, vec![button(true)]);
         frame(&ctx, &mut tv, 1.05, vec![button(false)]);
         assert_eq!(tv.sel_text(), None);
+    }
+
+    fn key_event(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn serial_backspace_sends_one_byte_per_press_with_a_temporary_override() {
+        use super::SerialBackspace::{Bs, Del};
+        let ctx = egui::Context::default();
+        let mut tv = TermView::new("backspace", 30, 3);
+        tv.focus_req = true;
+        frame(&ctx, &mut tv, 0.0, vec![]);
+        let bs = key_event(Key::Backspace, Modifiers::NONE);
+        let alt = key_event(Key::Backspace, Modifiers::CTRL);
+        let ctrl_h = key_event(Key::H, Modifiers::CTRL);
+        assert_eq!(frame(&ctx, &mut tv, 0.1, vec![bs.clone()]).input, [0x7f]);
+        tv.serial_backspace = Some(Bs);
+        assert_eq!(frame(&ctx, &mut tv, 0.2, vec![bs.clone(), bs.clone(), alt.clone(), ctrl_h.clone()]).input, [8, 8, 127, 8]);
+        tv.serial_backspace = Some(Del);
+        assert_eq!(frame(&ctx, &mut tv, 0.3, vec![bs.clone(), alt, ctrl_h, bs]).input, [127, 8, 8, 127]);
+    }
+
+    #[test]
+    fn stale_composition_does_not_swallow_backspace_after_focus_loss_or_reset() {
+        let ctx = egui::Context::default();
+        let mut tv = TermView::new("ime-backspace", 30, 3);
+        tv.focus_req = true;
+        tv.serial_backspace = Some(super::SerialBackspace::Bs);
+        frame(&ctx, &mut tv, 0.0, vec![]);
+        let bs = key_event(Key::Backspace, Modifiers::NONE);
+        let composing = Event::Ime(egui::ImeEvent::Preedit("ni".into()));
+        assert!(frame(&ctx, &mut tv, 0.1, vec![composing.clone(), bs.clone()]).input.is_empty());
+        ctx.memory_mut(|m| m.surrender_focus(tv.id()));
+        assert!(frame(&ctx, &mut tv, 0.2, vec![bs.clone()]).input.is_empty());
+        assert!(tv.ime.preedit.is_empty());
+        tv.focus_req = true;
+        assert_eq!(frame(&ctx, &mut tv, 0.3, vec![bs.clone()]).input, [8]);
+        frame(&ctx, &mut tv, 0.4, vec![composing]);
+        tv.reset();
+        assert_eq!(frame(&ctx, &mut tv, 0.5, vec![bs]).input, [8]);
     }
 
     #[test]

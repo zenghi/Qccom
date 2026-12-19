@@ -2067,9 +2067,12 @@ mod tests {
         app.with_session(original, |app| {
             // The retired I/O thread releases its kernel handle asynchronously.
             let deadline = Instant::now() + Duration::from_secs(3);
-            while app.conn.is_none() && Instant::now() < deadline {
-                app.reconnect.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(1);
+            while app.connected.is_none() && Instant::now() < deadline {
+                if let Some((_, since)) = app.reconnect.as_mut() {
+                    *since = Instant::now() - Duration::from_secs(1);
+                }
                 app.tick_conn();
+                app.handle_events();
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert_eq!(app.connected.as_deref(), Some(name.as_str()));

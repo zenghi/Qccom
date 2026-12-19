@@ -162,6 +162,8 @@ Everything is saved automatically.
 
 Switch to **Terminal** in the top bar or press `Ctrl+\``. Click inside the terminal and your keyboard goes straight to the device, just like PuTTY or minicom.
 
+- Serial terminals send **BS** (`0x08`) by default. If a switch does not erase a character, try `Ctrl+Backspace` to send **DEL** (`0x7F`) once. If that works, click **Backspace BS** below the classic terminal or above the workbench terminal to switch to **Backspace DEL**. The choice is saved per port. `Ctrl+Backspace` always sends the other byte once.
+- Type a few characters at the device prompt without pressing Enter. One Backspace should increase TX by one byte. If TX stays unchanged, check the connection and click inside the terminal. Backspace in the local send box only edits the draft.
 - Every key is sent through: Ctrl+C, Tab completion, arrow-key history, Ctrl+R, Ctrl+D, F2–F4, F6–F12, Home / End / PgUp / PgDn. QCCOM handles F1, F5 and `Ctrl+\``.
 - It supports VT100 / xterm sequences: cursor movement, erase, 16 / 256 / true color, scroll regions and the alternate screen. Full-screen programs such as vi, top, less and menuconfig work and restore the screen when they exit.
 - CJK characters take two cells. Box-drawing and block characters are drawn as vectors, so frames line up exactly.

@@ -905,6 +905,7 @@ mod receive_tests {
         let path = dir.path().join("uart.bin");
         let (cmd, a) = std::sync::mpsc::channel();
         app.conn = Some(Connection { cmd });
+        app.connected = Some("serial fixture".into());
         app.xf.receiver = Some(Receiver::new(ReceiveMode::Xcrc, path.clone()).unwrap());
         app.evt_tx.send(Evt::Data(app.conn_gen.wrapping_sub(1), vec![4])).unwrap();
         app.handle_events();
@@ -959,7 +960,12 @@ mod receive_tests {
         app.s.port = slave.name().unwrap();
         drop(slave);
         app.connect();
-        assert!(app.conn.is_some(), "{:?}", app.last_error);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.serial_open_pending() && Instant::now() < deadline {
+            app.handle_events();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(app.connected.is_some(), "{:?}", app.last_error);
         // Transfer ownership of the master descriptor to sb; Qccom opened the slave via serial::open.
         let master = unsafe { OwnedFd::from_raw_fd(master.into_raw_fd()) };
         let mut child = Command::new("sb")

@@ -141,7 +141,7 @@ pub(super) struct Sess {
     last_tx_at: Option<Instant>,
     tv: TermView,
     peers: Option<usize>,
-    net_quiet: bool,
+    quiet_open: bool,
     stats: logx::Stats,
     signals: Option<[bool; 4]>,
     mb: dbgtools::Mb,
@@ -228,7 +228,7 @@ impl Sess {
             last_tx_at: None,
             tv,
             peers: None,
-            net_quiet: false,
+            quiet_open: false,
             stats: Default::default(),
             signals: None,
             mb: Default::default(),
@@ -349,7 +349,7 @@ impl App {
         swap(&mut self.last_tx_at, &mut s.last_tx_at);
         swap(&mut self.tv, &mut s.tv);
         swap(&mut self.peers, &mut s.peers);
-        swap(&mut self.net_quiet, &mut s.net_quiet);
+        swap(&mut self.quiet_open, &mut s.quiet_open);
         swap(&mut self.stats, &mut s.stats);
         swap(&mut self.signals, &mut s.signals);
         swap(&mut self.mb, &mut s.mb);
@@ -809,7 +809,7 @@ impl App {
             (session.transport, session.line_ending, session.conn_gen, session.conn.as_ref(), session.connected.is_some())
         };
         let target = CommandTarget { slot, generation };
-        if connection.is_some() && (connected || !matches!(transport, Transport::TcpClient | Transport::TcpServer)) {
+        if connection.is_some() && (connected || !matches!(transport, Transport::Serial | Transport::TcpClient | Transport::TcpServer)) {
             return Some((target, ending.for_transport(transport)));
         }
         None

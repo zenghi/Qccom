@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.5
+
+- Restore keyboard focus when manually reconnecting in serial terminal mode. Use BS (0x08) by default for switch consoles, remember DEL (0x7F) per port, and send the alternate byte with Ctrl+Backspace. Local shells and SSH retain DEL.
+- Clear stale terminal composition on focus loss or disconnect and keep Windows IME key suppression within one input batch.
+- Open serial drivers and check port ownership off the UI thread. Block terminal writes until the open succeeds and ignore late completion after cancellation. Limit oversized VT scroll requests to the scroll region.
+
 ## 2.1.4
 
 - Detect repeated framing or parity errors and changes to Windows serial settings. Reapply the original settings on the open handle with a cooldown and report RX overflow. A change in text readability alone never resets the port.

@@ -139,6 +139,8 @@ pub struct Settings {
     protocol_command_panels: [bool; sess::SLOTS - 1],
     /// 终端模式（键盘直通设备）还是日志模式
     pub terminal: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    serial_del_ports: std::collections::BTreeSet<String>,
     /// 当前显示的连接方式（串口 / TCP / UDP / MQTT / BLE / WebSocket）
     pub transport: Transport,
     /// TCP 工具是客户端还是服务器
@@ -222,6 +224,26 @@ struct LegacyDesktopKeys {
 }
 
 impl Settings {
+    fn backspace_port(&self) -> std::borrow::Cow<'_, str> {
+        if cfg!(windows) {
+            self.port.trim_start_matches(r"\\.\").to_ascii_uppercase().into()
+        } else {
+            self.port.as_str().into()
+        }
+    }
+
+    fn serial_backspace(&self) -> Option<crate::termview::SerialBackspace> {
+        use crate::termview::SerialBackspace::{Bs, Del};
+        (self.transport == Transport::Serial).then(|| if self.serial_del_ports.contains(self.backspace_port().as_ref()) { Del } else { Bs })
+    }
+
+    fn toggle_serial_backspace(&mut self) {
+        let port = self.backspace_port().into_owned();
+        if !self.serial_del_ports.remove(&port) {
+            self.serial_del_ports.insert(port);
+        }
+    }
+
     fn commands_open(&self) -> bool {
         match sess::slot_of(self.transport) {
             0 => self.cmd_panel,
@@ -283,6 +305,7 @@ impl Default for Settings {
             cmd_panel: true,
             protocol_command_panels: [false; sess::SLOTS - 1],
             terminal: false,
+            serial_del_ports: Default::default(),
             transport: Transport::Serial,
             tcp_mode: Transport::TcpClient,
             net: NetConfig::default(),
@@ -505,7 +528,7 @@ pub struct App {
     /// TCP 服务器当前的客户端数
     peers: Option<usize>,
     /// 网络连接的自动重连是静默尝试（失败不刷屏）
-    net_quiet: bool,
+    quiet_open: bool,
     sub_input: String,
     mq: mqtt_ui::Panel,
 
@@ -754,7 +777,7 @@ impl App {
                 tv
             },
             peers: None,
-            net_quiet: false,
+            quiet_open: false,
             sub_input: String::new(),
             mq: Default::default(),
             page: Page::Debug,
@@ -890,7 +913,7 @@ impl App {
         if self.s.transport != Transport::Serial {
             self.disconnect();
             self.conn_gen += 1;
-            self.net_quiet = quiet;
+            self.quiet_open = quiet;
             self.peers = None;
             if !quiet {
                 self.buf.sys(tf("正在连接 {} …", &[&self.s.net.label(self.s.transport)]));
@@ -926,15 +949,9 @@ impl App {
         match serial::open(self.conn_gen, &self.s.port, self.s.cfg, self.s.dtr, self.s.rts, self.evt_tx.clone(), self.ctx.clone()) {
             Ok(c) => {
                 self.conn = Some(c);
-                self.serial_opened = true;
-                self.connected = Some(self.s.port.clone());
-                self.connected_at = Some(Instant::now());
+                self.quiet_open = quiet;
                 self.last_error = None;
                 self.signals = None;
-                self.stats = Default::default();
-                if !self.s.sniff_port.is_empty() {
-                    self.open_sniff();
-                }
             }
             Err(_) if quiet => {}
             Err(e) => {
@@ -951,10 +968,15 @@ impl App {
     }
 
     fn disconnect_with(&mut self, cmd: Cmd) {
+        self.tv.cancel_preedit();
         self.receive_disconnected();
         self.plot.lab.reset_decoder();
         self.reconnect = None;
         if let Some(c) = self.conn.take() {
+            if self.s.transport == Transport::Serial && self.connected.is_none() {
+                // A cancelled driver open may still complete and enqueue events.
+                self.conn_gen += 1;
+            }
             let _ = c.cmd.send(cmd);
         }
         self.connected = None;
@@ -1030,6 +1052,10 @@ impl App {
                 self.with_session(slot, |app| {
                     app.reconnect = None;
                     app.sniff.reconnect = None;
+                    app.quiet_open = false;
+                    if let Some(quiet) = &mut app.sniff.opening_quiet {
+                        *quiet = false;
+                    }
                 });
             }
         }
@@ -1040,6 +1066,9 @@ impl App {
             self.disconnect();
         } else {
             self.connect();
+            if self.s.transport == Transport::Serial && self.s.terminal && self.conn.is_some() {
+                self.tv.focus_req = true;
+            }
         }
     }
 
@@ -1062,8 +1091,12 @@ impl App {
         self.send_data(data, false);
     }
 
+    fn serial_open_pending(&self) -> bool {
+        self.s.transport == Transport::Serial && self.conn.is_some() && self.connected.is_none()
+    }
+
     fn can_send(&self) -> bool {
-        self.conn.is_some() && !self.receiving()
+        self.conn.is_some() && !self.serial_open_pending() && !self.receiving()
     }
 
     fn send_data(&mut self, data: Vec<u8>, echo: bool) -> bool {
@@ -1074,6 +1107,9 @@ impl App {
     }
 
     fn write_connection(&mut self, data: Vec<u8>, echo: bool) -> bool {
+        if self.serial_open_pending() {
+            return false;
+        }
         if data.is_empty() {
             return true;
         }
@@ -1198,8 +1234,19 @@ impl App {
             }
             let Ok(e) = self.evt_rx.try_recv() else { return };
             match e {
-                Evt::Opened(gen, name) if gen == self.conn_gen => {
+                Evt::Opened(gen, name) if self.is_sniff_gen(gen) && self.sniff.conn.is_some() => {
+                    self.sniff.opening_quiet = None;
+                    self.buf.sys(tf("监听口 B：{}（显示为 B ›）", &[&name]));
+                }
+                Evt::Opened(gen, name) if gen == self.conn_gen && self.conn.is_some() => {
                     if self.s.transport == Transport::Serial {
+                        self.connected = Some(name.clone());
+                        self.connected_at = Some(Instant::now());
+                        self.serial_opened = true;
+                        self.stats = Default::default();
+                        if !self.s.sniff_port.is_empty() {
+                            self.open_sniff();
+                        }
                         let c = self.s.cfg;
                         self.buf.sys(tf("已连接 {}  {} {}", &[&name, &c.baud, &c.short()]));
                         if name.starts_with(crate::circuit::simport::PREFIX) {
@@ -1260,7 +1307,17 @@ impl App {
                 Evt::Closed(gen, reason) if self.is_sniff_gen(gen) => {
                     if self.sniff.conn.take().is_some() {
                         self.flush_sniff();
+                        let opening = self.sniff.opening_quiet.take();
                         if let Some(e) = reason {
+                            if let Some(quiet) = opening {
+                                if quiet {
+                                    self.sniff.reconnect = Some(Instant::now());
+                                } else {
+                                    self.buf.sys(tf("✗ 打开监听口 B {} 失败：{}", &[&self.s.sniff_port, &e]));
+                                    self.toast(tf("监听口 B 打开失败：{}", &[&e]), ERR());
+                                }
+                                continue;
+                            }
                             if self.s.auto_reconnect && self.conn.is_some() {
                                 self.sniff.reconnect = Some(Instant::now());
                             }
@@ -1278,15 +1335,21 @@ impl App {
                         self.close_sniff();
                     }
                     let name = self.connected.take().unwrap_or_else(|| if net { self.s.net.label(self.s.transport) } else { self.s.port.clone() });
+                    self.tv.cancel_preedit();
                     self.receive_disconnected();
                     self.conn = None;
                     self.connected_at = None;
                     self.repeat = false;
                     self.peers = None;
                     match reason {
-                        Some(err) if net && !was_open => {
-                            if self.net_quiet {
+                        Some(err) if !was_open => {
+                            if self.quiet_open {
                                 self.reconnect = Some((name, Instant::now()));
+                            } else if !net {
+                                let msg = tf("打开 {} 失败：{}", &[&name, &err]);
+                                self.buf.sys(format!("✗ {msg}"));
+                                self.last_error = Some(msg.clone());
+                                self.toast(msg, ERR());
                             } else {
                                 self.buf.sys(format!("✗ {err}"));
                                 self.toast(err.clone(), ERR());
@@ -2680,7 +2743,7 @@ impl App {
         let net = self.s.transport != Transport::Serial;
         let ble_ok = self.s.transport != Transport::Ble || !self.s.net.ble.id.is_empty();
         let enabled = self.autobaud.is_none() && ble_ok && (net || !self.s.port.is_empty() || self.conn.is_some());
-        let connecting = net && self.conn.is_some() && self.connected.is_none();
+        let connecting = self.conn.is_some() && self.connected.is_none();
         let action = if self.autobaud.is_some() {
             t("正在识别波特率")
         } else if connecting {
@@ -2965,7 +3028,18 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, narrow: bool, fixed_serial: bool) {
-        let stacked = ui.available_width() < if self.compact_header && self.s.transport != Transport::Serial { 480.0 } else { 330.0 };
+        let stack_at = if self.s.terminal && self.s.transport == Transport::Serial {
+            if self.compact_header {
+                650.0
+            } else {
+                530.0
+            }
+        } else if self.compact_header && self.s.transport != Transport::Serial {
+            480.0
+        } else {
+            330.0
+        };
+        let stacked = ui.available_width() < stack_at;
         let modes = |ui: &mut egui::Ui| {
             if self.compact_header {
                 // 副页面：没有侧边栏，这里放一个连接下拉和打开 / 关闭按钮
@@ -4758,9 +4832,30 @@ fn parse_hms(s: &str) -> Option<chrono::NaiveTime> {
 // ---------------------------------------------------------------- 终端
 
 impl App {
+    fn serial_backspace_ui(&mut self, ui: &mut egui::Ui) {
+        use crate::termview::SerialBackspace::{Bs, Del};
+        let label = match self.s.serial_backspace() {
+            Some(Bs) => t("退格 BS"),
+            Some(Del) => t("退格 DEL"),
+            None => return,
+        };
+        if ui
+            .add_enabled(!self.s.port.is_empty(), egui::Button::new(label).small())
+            .on_hover_text(t("点击切换 BS (0x08) 和 DEL (0x7F)，按串口记忆。Ctrl+Backspace 临时发送另一种。"))
+            .clicked()
+        {
+            self.s.toggle_serial_backspace();
+            self.tv.focus_req = true;
+        }
+    }
+
     fn term_view(&mut self, ui: &mut egui::Ui) {
+        self.tv.serial_backspace = self.s.serial_backspace();
         let enc = self.s.encoding;
-        let empty = if !self.can_send() {
+        let empty = if self.serial_open_pending() {
+            let e = (t("终端模式"), t("正在连接…"));
+            [e, e]
+        } else if !self.can_send() {
             let e = (t("终端模式"), t("先在左侧连接串口，然后在这里直接和设备交互"));
             [e, e]
         } else {
@@ -4776,14 +4871,17 @@ impl App {
     }
 
     fn term_header(&mut self, ui: &mut egui::Ui, narrow: bool) {
+        self.serial_backspace_ui(ui);
         let s = &self.tv.term.s;
-        let mono = FontId::new(11.5, FontFamily::Monospace);
-        ui.label(RichText::new(format!("{}×{}", s.cols, s.rows)).font(mono.clone()).color(TEXT3()))
-            .on_hover_text(t("终端当前的列数 × 行数（随窗口大小变化）"));
-        if s.in_alt() {
+        if ui.available_width() >= 240.0 {
+            let mono = FontId::new(11.5, FontFamily::Monospace);
+            ui.label(RichText::new(format!("{}×{}", s.cols, s.rows)).font(mono).color(TEXT3()))
+                .on_hover_text(t("终端当前的列数 × 行数（随窗口大小变化）"));
+        }
+        if s.in_alt() && ui.available_width() >= 260.0 {
             pill(ui, t("全屏程序"), VIOLET());
         }
-        if self.tv.scroll > 0 {
+        if self.tv.scroll > 0 && ui.available_width() >= 260.0 {
             pill(ui, &tf("回滚 {} 行", &[&self.tv.scroll]), WARN());
         }
         let hint = if !self.can_send() {
@@ -4815,7 +4913,7 @@ impl App {
                 self.tv.focus_req = true;
             }
             let tip = t("把当前行列数告诉设备（发送 stty rows R cols C），\nvi、top、less 等全屏程序就能铺满窗口。\n只适用于 Linux shell，请在提示符下点击。");
-            let connected = self.conn.is_some();
+            let connected = self.can_send();
             let sync = if ui.available_width() < 190.0 {
                 ui.add_enabled_ui(connected, |ui| icon_button(ui, Icon::Maximize, t("同步窗口大小"), false)).inner.on_hover_text(tip)
             } else {
@@ -6192,6 +6290,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let _watch = crate::diagnostics::ui_frame(ctx.input(|i| i.focused && i.viewport().minimized != Some(true)));
         if crate::diagnostics::recovered_stall() {
+            self.tv.cancel_preedit();
             self.toast(t("检测到界面长时间未响应，已尝试保存本地故障诊断。"), WARN());
         }
         if let Some((message, is_error)) = self.diagnostics.tick(ctx) {
@@ -7533,6 +7632,70 @@ pub fn parse_hex(s: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_open_is_cancellable_and_failed_retries_stay_pending() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::with_settings(
+            &cc,
+            Settings {
+                telemetry: false,
+                auto_update: false,
+                ..Default::default()
+            },
+            vec![],
+            vec![],
+        );
+        let name = "QCCOM-test-device".to_owned();
+        app.s.port = name.clone();
+        app.ports.push(PortEntry {
+            name: name.clone(),
+            desc: String::new(),
+        });
+        let (cmd, commands) = std::sync::mpsc::channel();
+        app.conn = Some(Connection { cmd });
+        let gen = app.conn_gen;
+        assert!(!app.can_send() && !app.command_online(None));
+        app.send_raw(vec![8]);
+        assert!(commands.try_recv().is_err());
+        app.toggle_connect();
+        assert!(matches!(commands.try_recv(), Ok(Cmd::Close)));
+        app.evt_tx.send(Evt::Opened(gen, name.clone())).unwrap();
+        app.evt_tx.send(Evt::Data(gen, b"stale".to_vec())).unwrap();
+        app.handle_events();
+        assert!(app.conn.is_none() && app.connected.is_none() && app.rx_bytes == 0);
+        for quiet in [false, true] {
+            let (cmd, _commands) = std::sync::mpsc::channel();
+            app.conn = Some(Connection { cmd });
+            app.quiet_open = quiet;
+            app.last_error = None;
+            app.evt_tx.send(Evt::Closed(app.conn_gen, Some("busy".into()))).unwrap();
+            app.handle_events();
+            assert!(app.conn.is_none() && app.connected.is_none());
+            assert_eq!(app.reconnect.is_some(), quiet);
+            assert_eq!(app.last_error.is_some(), !quiet);
+        }
+    }
+
+    #[test]
+    fn serial_backspace_is_per_port_and_survives_restart() {
+        use crate::termview::SerialBackspace::{Bs, Del};
+        let mut s: Settings = serde_json::from_str(r#"{"port":"COM3"}"#).unwrap();
+        assert_eq!(s.serial_backspace(), Some(Bs));
+        s.toggle_serial_backspace();
+        let mut s: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+        assert_eq!(s.serial_backspace(), Some(Del));
+        s.port = "COM4".into();
+        assert_eq!(s.serial_backspace(), Some(Bs));
+        s.port = if cfg!(windows) { r"\\.\com3" } else { "COM3" }.into();
+        s.transport = Transport::TcpClient;
+        assert_eq!(s.serial_backspace(), None);
+        s.transport = Transport::Serial;
+        assert_eq!(s.serial_backspace(), Some(Del));
+        s.toggle_serial_backspace();
+        assert_eq!(s.serial_backspace(), Some(Bs));
+        assert!(s.serial_del_ports.is_empty());
+    }
 
     fn protocol_frame(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, Rect)> {
         let mut draw = draw;

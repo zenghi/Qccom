@@ -43,6 +43,7 @@ impl ResetKind {
 /// 双口监听：B 口没收完的一行
 #[derive(Default)]
 pub(super) struct Sniff {
+    pub opening_quiet: Option<bool>,
     pub reconnect: Option<Instant>,
     pub conn: Option<Connection>,
     pub gen: u64,
@@ -204,7 +205,7 @@ impl App {
     // ------------------------------------------------------------ 信号线
 
     fn can_recover_serial(&self) -> bool {
-        self.s.transport == Transport::Serial && self.conn.is_some() && !self.s.port.starts_with(crate::circuit::simport::PREFIX) && !self.receiving() && self.xf.run.is_none()
+        self.s.transport == Transport::Serial && self.can_send() && !self.s.port.starts_with(crate::circuit::simport::PREFIX) && self.xf.run.is_none()
     }
 
     pub(super) fn serial_notice(&mut self, ui: &mut egui::Ui) {
@@ -380,7 +381,7 @@ impl App {
         match serial::open_side(self.sniff.gen | 1 << 62, &name, self.s.cfg, false, false, true, self.evt_tx.clone(), self.ctx.clone()) {
             Ok(c) => {
                 self.sniff.conn = Some(c);
-                self.buf.sys(tf("监听口 B：{}（显示为 B ›）", &[&name]));
+                self.sniff.opening_quiet = Some(quiet);
             }
             Err(_) if quiet => {}
             Err(e) => {
@@ -391,6 +392,7 @@ impl App {
     }
 
     pub(super) fn close_sniff(&mut self) {
+        self.sniff.opening_quiet = None;
         self.sniff.reconnect = None;
         if let Some(c) = self.sniff.conn.take() {
             self.sniff.gen += 1;
@@ -929,6 +931,11 @@ mod mcu_serial_tests {
         app.with_session(slot, |app| app.s.cfg.baud = 57_600);
         app.monitor_mcu_serial(slot);
         app.with_session(slot, |app| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.connected.is_none() && app.conn.is_some() && Instant::now() < deadline {
+                app.handle_events();
+                std::thread::sleep(Duration::from_millis(2));
+            }
             assert_eq!(app.connected.as_deref(), Some(port.as_str()));
             assert_eq!(app.s.cfg.baud, 57_600);
         });

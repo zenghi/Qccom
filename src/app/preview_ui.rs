@@ -251,7 +251,9 @@ impl App {
                         ui.label(t("串口号"));
                     }
                     self.serial_device_choice(ui, target);
-                    let label = if self.conn.is_some() {
+                    let label = if self.serial_open_pending() {
+                        t("取消")
+                    } else if self.conn.is_some() {
                         t("关闭串口")
                     } else if self.reconnect.is_some() {
                         t("取消重连")
@@ -510,6 +512,7 @@ impl App {
         self.serial_recovery_buttons(ui, true);
         if ui.checkbox(&mut self.s.terminal, t("终端")).changed() {
             self.tv.focus_req = self.s.terminal;
+            ui.close_menu();
         }
         if ui.checkbox(&mut self.s.auto_reconnect, t("自动重连")).changed() {
             self.auto_reconnect_changed();
@@ -542,7 +545,10 @@ impl App {
         }
     }
 
-    fn classic_counts(&self, ui: &mut egui::Ui) {
+    fn classic_counts(&mut self, ui: &mut egui::Ui) {
+        if self.s.terminal {
+            self.serial_backspace_ui(ui);
+        }
         for (label, count, color) in [("TX", self.tx_bytes, VIOLET()), ("RX", self.rx_bytes, ACCENT())] {
             ui.label(RichText::new(format!("{label} {count}")).monospace().small().color(color));
         }
@@ -554,12 +560,19 @@ impl App {
             (t("等待设备重新插入…"), TEXT3())
         } else if self.autobaud.is_some() {
             (t("正在识别波特率"), WARN())
+        } else if self.serial_open_pending() {
+            (t("正在连接…"), WARN())
         } else if self.conn.is_some() {
             (t("已连接"), OK())
         } else {
             (t("未连接"), TEXT3())
         };
         ui.colored_label(color, state);
+        if self.s.terminal && self.can_send() && !ui.memory(|m| m.has_focus(self.tv.id())) {
+            if ui.link(t("点击这里，键盘输入会直接发给设备")).clicked() {
+                self.tv.focus_req = true;
+            }
+        }
     }
 }
 

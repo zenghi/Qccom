@@ -815,6 +815,7 @@ mod tests {
         assert_eq!(app.plot.lab.live.channels[0].points[0].1, 1500.);
         let (cmd, rx) = mpsc::channel();
         app.conn = Some(Connection { cmd });
+        app.connected = Some("serial fixture".into());
         app.ai.device = true;
         app.ai_call("set_parameter", &json!({"value":0.25})).unwrap();
         assert!(matches!(rx.try_recv(),Ok(Cmd::Send(s)) if s.starts_with(b"kp=0.25")));

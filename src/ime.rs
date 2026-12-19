@@ -11,8 +11,7 @@ pub struct Ime {
 
 impl Ime {
     /// 把输入法事件翻译掉：提交的文字变成 Text；组字期间去掉会打架的按键（退格、方向键、回车由输入法自己用）
-    pub fn filter(&mut self, mut events: Vec<Event>) -> Vec<Event> {
-        drop_ime_keys(&mut events);
+    pub fn filter(&mut self, events: Vec<Event>) -> Vec<Event> {
         let mut out = Vec::with_capacity(events.len());
         for e in events {
             match e {
@@ -23,8 +22,11 @@ impl Ime {
                         out.push(Event::Text(s));
                     }
                 }
-                Event::Ime(ImeEvent::Disabled) => self.preedit.clear(),
-                Event::Ime(_) => {}
+                Event::Ime(ImeEvent::Disabled | ImeEvent::Enabled) => self.preedit.clear(),
+                Event::WindowFocused(false) => {
+                    self.preedit.clear();
+                    out.push(e);
+                }
                 Event::Key { key, repeat, .. } if !self.preedit.is_empty() => {
                     let clash = repeat
                         || matches!(
@@ -77,7 +79,25 @@ pub fn install() {
     win::install();
 }
 
-/// 删掉被输入法处理过的按键（每帧拿到原始输入时调用一次即可，重复调用无害）
+// A VK_PROCESSKEY need not produce an egui key. Discard unmatched entries
+// after this raw input batch so they cannot suppress a later physical key.
+#[cfg(any(windows, test))]
+fn filter_processed_keys(events: &mut Vec<Event>, mut processed: Vec<Key>) {
+    if processed.is_empty() {
+        return;
+    }
+    events.retain(|event| {
+        if let Event::Key { key, pressed: true, .. } = event {
+            if let Some(index) = processed.iter().position(|k| k == key) {
+                processed.remove(index);
+                return false;
+            }
+        }
+        true
+    });
+}
+
+/// 删掉被输入法处理过的按键。只在每帧拿到原始输入时调用一次。
 pub fn drop_ime_keys(events: &mut Vec<Event>) {
     #[cfg(windows)]
     win::drop_keys(events);
@@ -89,10 +109,7 @@ pub fn drop_ime_keys(events: &mut Vec<Event>) {
 mod win {
     use super::{Event, Key};
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-
-    /// 输入法吃掉的按键：(哪个键, 什么时候)
-    static PENDING: Mutex<Vec<(Key, Instant)>> = Mutex::new(Vec::new());
+    static PENDING: Mutex<Vec<Key>> = Mutex::new(Vec::new());
 
     #[repr(C)]
     struct Msg {
@@ -130,8 +147,9 @@ mod win {
                 let vk = unsafe { MapVirtualKeyW(if ext { 0xE000 | sc } else { sc }, MAPVK_VSC_TO_VK_EX) };
                 if let Some(k) = key_of(vk) {
                     if let Ok(mut p) = PENDING.lock() {
-                        p.retain(|(_, t)| t.elapsed() < Duration::from_secs(2));
-                        p.push((k, Instant::now()));
+                        if p.len() < 256 {
+                            p.push(k);
+                        }
                     }
                 }
             }
@@ -178,26 +196,32 @@ mod win {
 
     pub fn drop_keys(events: &mut Vec<Event>) {
         let Ok(mut p) = PENDING.lock() else { return };
-        p.retain(|(_, t)| t.elapsed() < Duration::from_secs(2));
-        if p.is_empty() {
-            return;
-        }
-        events.retain(|e| match e {
-            Event::Key { key, pressed: true, .. } => match p.iter().position(|(k, _)| k == key) {
-                Some(i) => {
-                    p.remove(i);
-                    false
-                }
-                None => true,
-            },
-            _ => true,
-        });
+        let pending = std::mem::take(&mut *p);
+        drop(p);
+        super::filter_processed_keys(events, pending);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processed_keys_only_filter_matching_presses_in_the_same_batch() {
+        let bs = Event::Key {
+            key: Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let mut events = vec![bs.clone(), bs.clone()];
+        filter_processed_keys(&mut events, vec![Key::Backspace, Key::Enter]);
+        assert_eq!(events, [bs.clone()]);
+        let mut ime = Ime::default();
+        let out = ime.filter(vec![Event::Ime(ImeEvent::Preedit("ni".into())), Event::WindowFocused(false), bs.clone()]);
+        assert_eq!(out, [Event::WindowFocused(false), bs]);
+    }
 
     #[test]
     fn commit_becomes_text_and_preedit_swallows_keys() {

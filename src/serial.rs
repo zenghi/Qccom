@@ -211,7 +211,7 @@ pub struct Connection {
     pub cmd: Sender<Cmd>,
 }
 
-/// 打开串口并启动收发线程。打开失败直接返回错误。
+/// 启动收发线程。驱动打开结果异步返回 Opened 或 Closed，UI 不等待驱动和占用查询。
 pub fn open(gen: u64, name: &str, cfg: PortConfig, dtr: bool, rts: bool, tx: Sender<Evt>, ctx: egui::Context) -> Result<Connection, String> {
     open_side(gen, name, cfg, dtr, rts, false, tx, ctx)
 }
@@ -222,23 +222,40 @@ pub fn open_side(gen: u64, name: &str, cfg: PortConfig, dtr: bool, rts: bool, si
     if name.starts_with(crate::circuit::simport::PREFIX) {
         return open_sim(gen, name, cfg, side_b, tx, ctx);
     }
-    let mut port = cfg
-        .builder(name)
-        .timeout(Duration::from_millis(20))
-        .open_native()
-        .map_err(|e| crate::portuse::busy_hint(name, &e.to_string()))?;
-    let mut monitor = recovery::Monitor::new(&port, cfg);
-    if port.write_data_terminal_ready(dtr).is_ok() {
-        monitor.pin(true, dtr);
-    }
-    if port.write_request_to_send(rts).is_ok() {
-        monitor.pin(false, rts);
-    }
     let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
     let name = name.to_string();
     thread::Builder::new()
         .name("serial-io".into())
-        .spawn(move || io_loop(gen, port, name, side_b, cmd_rx, tx, ctx, monitor))
+        .spawn(move || {
+            let mut port = match cfg.builder(&name).timeout(Duration::from_millis(20)).open_native() {
+                Ok(port) => port,
+                Err(e) => {
+                    let error = crate::portuse::busy_hint(&name, &e.to_string());
+                    let _ = tx.send(Evt::Closed(gen, Some(error)));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            // Unplug, cancel or handoff may have happened while the driver was opening.
+            let first = match cmd_rx.try_recv() {
+                Ok(Cmd::Close) | Err(TryRecvError::Disconnected) => return,
+                Ok(Cmd::Release(done)) => {
+                    drop(port);
+                    let _ = done.send(());
+                    return;
+                }
+                Ok(cmd) => Some(cmd),
+                Err(TryRecvError::Empty) => None,
+            };
+            let mut monitor = recovery::Monitor::new(&port, cfg);
+            if port.write_data_terminal_ready(dtr).is_ok() {
+                monitor.pin(true, dtr);
+            }
+            if port.write_request_to_send(rts).is_ok() {
+                monitor.pin(false, rts);
+            }
+            io_loop(gen, port, name, side_b, cmd_rx, tx, ctx, monitor, first)
+        })
         .map_err(|e| e.to_string())?;
     Ok(Connection { cmd: cmd_tx })
 }
@@ -305,7 +322,7 @@ fn read_signals(port: &mut NativePort) -> [bool; 4] {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn io_loop(gen: u64, mut port: NativePort, name: String, side_b: bool, cmd_rx: Receiver<Cmd>, tx: Sender<Evt>, ctx: egui::Context, mut monitor: recovery::Monitor) {
+fn io_loop(gen: u64, mut port: NativePort, name: String, side_b: bool, cmd_rx: Receiver<Cmd>, tx: Sender<Evt>, ctx: egui::Context, mut monitor: recovery::Monitor, mut first: Option<Cmd>) {
     let _ = tx.send(Evt::Opened(gen, name));
     ctx.request_repaint();
     let mut buf = vec![0u8; 16 * 1024];
@@ -342,7 +359,7 @@ fn io_loop(gen: u64, mut port: NativePort, name: String, side_b: bool, cmd_rx: R
             Err(e) => break Some(e.to_string()),
         }
         loop {
-            match cmd_rx.try_recv() {
+            match first.take().map_or_else(|| cmd_rx.try_recv(), Ok) {
                 Ok(cmd @ (Cmd::Send(_) | Cmd::SendObserved(_))) => {
                     let (data, observed) = match cmd {
                         Cmd::Send(data) => (data, false),
@@ -547,6 +564,15 @@ pub fn score(data: &[u8]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_serial_port_reports_error_from_worker() {
+        let (tx, rx) = mpsc::channel();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent-device");
+        let _conn = open(42, path.to_str().unwrap(), PortConfig::default(), false, false, tx, Default::default()).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Evt::Closed(42, Some(_)))));
+    }
 
     #[test]
     fn readable_text_scores_high() {

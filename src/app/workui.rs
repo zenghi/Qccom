@@ -962,7 +962,7 @@ impl App {
             _ => true,
         };
         let enabled = self.autobaud.is_none() && (ready || live || waiting);
-        let (txt, col, tip) = if net && live && self.connected.is_none() {
+        let (txt, col, tip) = if live && self.connected.is_none() {
             (t("取消"), WARN(), t("正在连接…"))
         } else if live {
             (if net { t("断开") } else { t("关闭") }, ERR(), if net { t("断开连接") } else { t("关闭串口") })

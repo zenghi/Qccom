@@ -146,7 +146,11 @@ fn chinese() -> bool {
 }
 
 fn wording(zh: &'static str, en: &'static str) -> &'static str {
-    if chinese() { zh } else { en }
+    if chinese() {
+        zh
+    } else {
+        en
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -182,7 +186,11 @@ impl PageRef {
     }
 
     fn count(self) -> usize {
-        if matches!(self, Self::Demo(_)) { 3 } else { 1 }
+        if matches!(self, Self::Demo(_)) {
+            3
+        } else {
+            1
+        }
     }
 }
 
@@ -573,7 +581,11 @@ impl Guide {
                 ui.label(RichText::new(position).font(FontId::monospace(11.5)).color(TEXT3()));
                 if let Some(link) = self.related(page) {
                     ui.label(RichText::new("·").color(TEXT3()));
-                    let name = if link.shelf() == Shelf::Manual { wording("阅读详情", "Read more") } else { wording("观看演示", "Watch demo") };
+                    let name = if link.shelf() == Shelf::Manual {
+                        wording("阅读详情", "Read more")
+                    } else {
+                        wording("观看演示", "Watch demo")
+                    };
                     if ui.link(name).on_hover_text(link.title(&self.manual)).clicked() {
                         self.jump(link.shelf(), Some(link));
                         ui.ctx().request_repaint();
@@ -653,7 +665,8 @@ impl Guide {
                 let w = (size.x * 0.58).min(448.);
                 self.tabs(ui, w);
                 self.search_box(ui, (ui.available_width() - 1.).max(75.))
-            }).inner
+            })
+            .inner
         } else {
             self.tabs(ui, size.x);
             self.search_box(ui, size.x)
@@ -673,7 +686,11 @@ impl Guide {
                 for i in 0..self.results.len() {
                     let page = self.results[i];
                     let title = page.title(&self.manual);
-                    let label = if self.query.is_empty() { title.to_string() } else { format!("{}  ·  {title}", page.shelf().name()) };
+                    let label = if self.query.is_empty() {
+                        title.to_string()
+                    } else {
+                        format!("{}  ·  {title}", page.shelf().name())
+                    };
                     if ui.selectable_label(i == self.current, label).clicked() {
                         self.select(i);
                     }

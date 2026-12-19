@@ -174,9 +174,17 @@ impl Manual {
                 }
                 Block::Table(rows)
             } else if let Some(text) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
-                Block::Item { nested: raw.len() > raw.trim_start().len(), marker: "•".into(), text: Line::parse(text) }
+                Block::Item {
+                    nested: raw.len() > raw.trim_start().len(),
+                    marker: "•".into(),
+                    text: Line::parse(text),
+                }
             } else if let Some((n, text)) = s.split_once(". ").filter(|(n, _)| n.parse::<u16>().is_ok()) {
-                Block::Item { nested: false, marker: format!("{n}."), text: Line::parse(text) }
+                Block::Item {
+                    nested: false,
+                    marker: format!("{n}."),
+                    text: Line::parse(text),
+                }
             } else {
                 let line = Line::parse(s);
                 if line.text.trim().is_empty() {
@@ -210,9 +218,9 @@ impl Manual {
     }
 
     pub(super) fn matches(&self, index: usize, query: &str) -> bool {
-        self.0.get(index).is_some_and(|chapter| {
-            query.to_lowercase().split_whitespace().all(|word| chapter.index.contains(word))
-        })
+        self.0
+            .get(index)
+            .is_some_and(|chapter| query.to_lowercase().split_whitespace().all(|word| chapter.index.contains(word)))
     }
 
     pub(super) fn draw(&self, ui: &mut Ui, index: usize, query: &str) {
@@ -357,7 +365,15 @@ fn table(ui: &mut Ui, rows: &[Vec<Line>], words: &[&str]) {
                                 3 => [0.22, 0.34, 0.44][j],
                                 n => 1. / n as f32,
                             };
-                            let style = if i == 0 { Style::Strong } else if j == 0 && keys { Style::Code } else if j == 0 { Style::Strong } else { Style::Body };
+                            let style = if i == 0 {
+                                Style::Strong
+                            } else if j == 0 && keys {
+                                Style::Code
+                            } else if j == 0 {
+                                Style::Strong
+                            } else {
+                                Style::Body
+                            };
                             let w = (width * share).floor();
                             ui.allocate_ui_with_layout(vec2(w, 0.), egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.set_width(w);

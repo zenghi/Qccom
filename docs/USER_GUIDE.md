@@ -302,7 +302,10 @@ Click `</>` in the activity bar, then **Open folder** to open your firmware proj
 - **Tabs**: `Ctrl+PgDn` switches tabs and `Ctrl+W` closes one. Middle-click also closes a tab. Drag tabs to reorder them. Right-click a tab to close others, close to the right, close saved tabs, split right, copy the path or reveal it in the file manager.
 - **Split editor** (`Ctrl+\`, or the button on the right of the breadcrumb bar): two files side by side; drag the divider to resize.
 - **Highlighting** for C / C++, Rust, Python, JavaScript / TypeScript, Go, Java / Kotlin, shell, JSON, Makefile / CMake, INI / TOML / YAML, Markdown and assembly.
-- **Find files and text** (`F1` with the Code pane focused) searches file names, paths and literal text together, including unsaved edits. Without a project folder it searches open files. Choose files, text or both, restrict to open files, or toggle Aa for case-sensitive text. Click Filters to include paths such as `*.c, *.h` and exclude paths such as `build/`. Use ↑/↓ to select a result, Tab to switch between files and matching lines, and Enter to open it. Esc returns to the previous focus.
+- **Find files and text** (`F1` in Code) searches paths and text together, including unsaved edits. Enter `src/main.c:42` and select a file to jump to line 42. Use ↑ / ↓ to select, Tab to switch groups, Enter to open and Esc to return. Without a project it searches open files.
+- **Include / exclude** accepts lists separated by commas or semicolons. Try `src/**, *.h` for includes and `Drivers/, tests/, *.log` for exclusions. Right-click a result to exclude a file, directory or extension, or search only that directory. Remember scope for one project and use Reset to clear it. Build outputs and ignored paths are skipped by default except for open files. Explicit exclusions still apply to open files.
+- **Changed only** searches files with Git changes and unsaved edits. Combine it with open files only. Aa, ab and .* control case, whole words and regex for text matches. Queries and temporary switches are not saved with the project.
+- **Reopen and share**. Use `Ctrl+Shift+T` repeatedly to reopen up to 32 recently closed files in this project. Reopening reads the current file from disk. It cannot recover discarded edits. Right-click a tab to copy the relative path with or without a line number.
 - **Quick open** (`Ctrl+P`): type part of a file name. You can also prefix the query:
   - `#` searches symbols across the workspace (`Ctrl+T`).
   - `@` lists the symbols in the current file (`Ctrl+Shift+O`).
@@ -575,6 +578,8 @@ Use one assignment per line. Blank lines and lines starting with `#` are skipped
 
 Click the branch icon in the activity bar. It opens the repository that contains the code-viewer folder, or you can pick another one. It needs `git` to be installed and in your `PATH`.
 
+- **Compare commits**. Right-click a commit and choose Select for comparison. Right-click another one and choose Compare with selected, or compare directly with HEAD. Click a file to view its diff, or swap the endpoints. The comparison excludes uncommitted changes and leaves the working tree alone.
+- **Filter history** by message, `author:Alex` or `path:src/main.c`. Paths are relative to the repository root. Directories such as `path:src/` also work. Use one filter at a time.
 - **Branch card**: the current branch, its upstream, ahead / behind counts and the number of uncommitted changes. The buttons fetch from all remotes, refresh, and open a different repository.
 - **Working tree changes**: staged, unstaged and untracked files. Click one to see its diff.
 - **Commits on all branches**: a commit graph with colored lanes, branch and tag labels, author, relative time and short hash. Use ↑ / ↓ to move, and scroll to load more history. The search box filters by commit message (case-insensitive).
@@ -722,6 +727,7 @@ Every shortcut can be changed in Settings → Keyboard Shortcuts (`Ctrl+K Ctrl+S
 | Keys | Action |
 |---|---|
 | F1 | Find files and text |
+| Ctrl+Shift+T | Reopen closed file |
 | Ctrl+P | Quick open |
 | Ctrl+T | Go to a symbol in the workspace |
 | Ctrl+Shift+O | Go to a symbol in the file |

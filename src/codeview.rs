@@ -303,6 +303,28 @@ impl Doc {
         self.ed.dirty()
     }
 
+    // A background tab restored from a session may still have a pending jump.
+    fn tab_location(&self) -> (usize, usize) {
+        let head = match self.goto {
+            Some((_, Some((_, end)))) => end,
+            Some((line, None)) => self.buf.start(line),
+            None => self.ed.head(),
+        };
+        let head = self.buf.floor(head.min(self.buf.text.len()));
+        let line = self.buf.line_of(head);
+        (line, self.buf.text[self.buf.start(line)..head].chars().count())
+    }
+
+    fn tab_reference(&self, root: Option<&Path>, with_line: bool) -> String {
+        let path = root.and_then(|r| self.path.strip_prefix(r).ok()).or_else(|| self.path.file_name().map(Path::new)).unwrap_or(&self.path);
+        let relative = path.to_string_lossy().replace('\\', "/");
+        if with_line {
+            format!("{relative}:{}", self.tab_location().0 + 1)
+        } else {
+            relative
+        }
+    }
+
     fn line_text(&self, l: usize) -> &str {
         self.buf.line(l)
     }
@@ -528,12 +550,22 @@ pub enum CodeEvt {
     Tool(&'static str, String),
 }
 
+// Store positions only. Reopening always reads the current file from disk.
+struct ClosedTab {
+    path: PathBuf,
+    index: usize,
+    cursor: (usize, usize),
+    scroll: egui::Vec2,
+    show_special: bool,
+}
+
 pub struct CodeView {
     pub s: CodeSettings,
     root: Option<PathBuf>,
     tree: HashMap<PathBuf, Vec<Node>>,
     expanded: HashSet<PathBuf>,
     tabs: Vec<Doc>,
+    closed_tabs: Vec<ClosedTab>,
     active: usize,
     side: Side,
     filter: String,
@@ -651,6 +683,7 @@ impl CodeView {
             tree: HashMap::new(),
             expanded: HashSet::new(),
             tabs: vec![],
+            closed_tabs: vec![],
             active: 0,
             side: Side::Files,
             filter: String::new(),
@@ -840,6 +873,7 @@ impl CodeView {
         self.tree.clear();
         self.expanded.clear();
         self.tabs.clear();
+        self.closed_tabs.clear();
         self.results.clear();
         self.result_rows.clear();
         self.results_for.clear();
@@ -1039,6 +1073,7 @@ impl CodeView {
                 }
             }
         }
+        self.closed_tabs.retain(|tab| tab.path != p);
         if let Some(g) = goto {
             self.tabs[self.active].goto = Some(g);
         }
@@ -1082,8 +1117,57 @@ impl CodeView {
         }
     }
 
+    fn reopen_tab(&mut self) {
+        while let Some(tab) = self.closed_tabs.pop() {
+            if self.tabs.iter().any(|doc| doc.path == tab.path) || !tab.path.is_file() {
+                continue;
+            }
+            let root = self.root.as_deref().unwrap_or_else(|| Path::new(""));
+            let mut doc = match Doc::load(&tab.path, root) {
+                Ok(doc) => doc,
+                Err(err) => {
+                    self.toast(err, ERR());
+                    return;
+                }
+            };
+            // A different version on disk can be shorter or contain different UTF-8 characters.
+            let line = tab.cursor.0.min(doc.buf.lines().saturating_sub(1));
+            let text = doc.buf.line(line);
+            let col = text.char_indices().nth(tab.cursor.1).map_or(text.len(), |(i, _)| i);
+            let head = doc.buf.start(line) + col;
+            doc.ed.scroll = tab.scroll;
+            doc.ed.select(head, head);
+            doc.ed.focus_req = true;
+            doc.cursor = (line, text[..col].chars().count());
+            doc.show_special = tab.show_special && doc.special.is_some();
+            self.active = tab.index.min(self.tabs.len());
+            self.tabs.insert(self.active, doc);
+            self.hover = None;
+            self.pick = None;
+            self.sync_tabs();
+            self.sync_split();
+            self.update_find();
+            return;
+        }
+        self.toast(t("没有可重新打开的文件"), TEXT2());
+    }
+
     fn close_tab(&mut self, i: usize) {
         if i < self.tabs.len() {
+            let doc = &self.tabs[i];
+            if !doc.virt {
+                self.closed_tabs.retain(|tab| tab.path != doc.path);
+                self.closed_tabs.push(ClosedTab {
+                    path: doc.path.clone(),
+                    index: i,
+                    cursor: doc.tab_location(),
+                    scroll: doc.ed.scroll,
+                    show_special: doc.show_special,
+                });
+                if self.closed_tabs.len() > 32 {
+                    self.closed_tabs.remove(0);
+                }
+            }
             drop_backup(&mut self.tabs[i]);
             if self.tabs[i].dirty() {
                 let name = self.tabs[i].rel.clone();
@@ -2123,6 +2207,9 @@ impl CodeView {
         if has(Act::OpenFile) {
             self.pick_file();
         }
+        if has(Act::ReopenTab) {
+            self.reopen_tab();
+        }
         if !self.tabs.is_empty() {
             if has(Act::FindInFile) || has(Act::ReplaceInFile) {
                 let replace = has(Act::ReplaceInFile);
@@ -2846,6 +2933,11 @@ impl CodeView {
         match res {
             Ok(p) => {
                 if e.op == TreeOp::Rename {
+                    for tab in &mut self.closed_tabs {
+                        if let Ok(rest) = tab.path.strip_prefix(&e.at) {
+                            tab.path = if rest.as_os_str().is_empty() { p.clone() } else { p.join(rest) };
+                        }
+                    }
                     // 打开着的标签跟着改名（包括改名的文件夹下面的文件）
                     let root = self.root.clone().unwrap_or_default();
                     for d in &mut self.tabs {
@@ -2881,6 +2973,7 @@ impl CodeView {
         match r {
             Ok(()) => {
                 crate::history::removed(p);
+                self.closed_tabs.retain(|tab| !tab.path.starts_with(p));
                 // 关掉已删除文件的标签（没保存的修改也一起丢弃，之前已经确认过）
                 while let Some(i) = self.tabs.iter().position(|d| d.path.starts_with(p)) {
                     drop_backup(&mut self.tabs.remove(i));
@@ -3329,6 +3422,18 @@ impl CodeView {
         self.todo_rx = Some(rx);
     }
 
+    fn open_todo(&mut self, path: &Path, line: usize, tag: &str) {
+        self.open_file(path, None);
+        let Some(doc) = self.tabs.get_mut(self.active).filter(|doc| doc.path == path) else { return };
+        // Search snippets can be trimmed, centered and prefixed with an ellipsis.
+        // Resolve the tag against the original line, including unsaved edits.
+        let line = line.min(doc.buf.lines().saturating_sub(1));
+        let start = doc.buf.start(line);
+        let re = regex_lite::Regex::new(TODO_RE).expect("todo regex");
+        let selection = re.find_iter(doc.buf.line(line)).find(|m| m.as_str() == tag).map(|m| (start + m.start(), start + m.end()));
+        doc.goto = Some((line, selection));
+    }
+
     fn todo_panel(&mut self, ui: &mut Ui) {
         if let Some(rx) = &self.todo_rx {
             if let Ok(v) = rx.try_recv() {
@@ -3375,7 +3480,7 @@ impl CodeView {
         });
         ui.add_space(2.0);
         let root = self.root.clone().unwrap_or_default();
-        let mut open: Option<(PathBuf, usize, (usize, usize))> = None;
+        let mut open: Option<(PathBuf, usize, String)> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut last: Option<&PathBuf> = None;
@@ -3406,13 +3511,12 @@ impl CodeView {
                 let rest = if rest.is_empty() { h.text.as_str() } else { rest };
                 p.text(pos2(pill.right() + 8.0, r.center().y), Align2::LEFT_CENTER, rest, FontId::proportional(12.0), TEXT2());
                 if resp.on_hover_text(format!("{}:{}  {}", h.path.display(), h.line + 1, h.text)).clicked() {
-                    open = Some((root.join(&h.path), h.line as usize, h.m));
+                    open = Some((root.join(&h.path), h.line as usize, tag.to_owned()));
                 }
             }
         });
-        if let Some((p, l, _)) = open {
-            self.open_file(&p, None);
-            self.goto_line(l);
+        if let Some((path, line, tag)) = open {
+            self.open_todo(&path, line, &tag);
         }
     }
 
@@ -3570,6 +3674,19 @@ impl CodeView {
                 self.pick_file();
             }
         });
+        if let Some(tab) = self.closed_tabs.last() {
+            ui.add_space(6.0);
+            let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
+            let shortcut = self.key_labels.get(&Act::ReopenTab).map_or("", String::as_str);
+            let label = format!("{}  ·  {name}", t("重新打开关闭的文件"));
+            if ui
+                .add(egui::Button::new(label).shortcut_text(shortcut).truncate().frame(false))
+                .on_hover_text(tab.path.display().to_string())
+                .clicked()
+            {
+                self.reopen_tab();
+            }
+        }
         ui.add_space(18.0);
         if self.root.is_none() && !self.s.recent.is_empty() {
             ui.label(RichText::new(t("最近打开")).font(FontId::new(11.5, bold())).color(TEXT3()));
@@ -3916,10 +4033,24 @@ impl CodeView {
                                 (1, t("关闭其他")),
                                 (2, t("关闭右侧")),
                                 (3, t("关闭已保存的")),
+                                (7, t("重新打开关闭的文件")),
                                 (4, t("向右拆分")),
                                 (5, t("复制路径")),
+                                (8, t("复制相对路径")),
+                                (9, t("复制相对路径和行号")),
                                 (6, t("在文件管理器中显示")),
                             ] {
+                                if k == 7 {
+                                    let keys = self.key_labels.get(&Act::ReopenTab).map_or("", String::as_str);
+                                    if ui.add_enabled(!self.closed_tabs.is_empty(), egui::Button::new(label).shortcut_text(keys)).clicked() {
+                                        menu = Some((i, k));
+                                        ui.close_menu();
+                                    }
+                                    continue;
+                                }
+                                if d.virt && matches!(k, 8 | 9) {
+                                    continue;
+                                }
                                 if k == 4 || k == 5 {
                                     ui.separator();
                                 }
@@ -4047,6 +4178,11 @@ impl CodeView {
                     }
                 }
                 5 => ui.ctx().copy_text(self.tabs[i].path.to_string_lossy().to_string()),
+                7 => self.reopen_tab(),
+                8 | 9 => {
+                    ui.ctx().copy_text(self.tabs[i].tab_reference(self.root.as_deref(), k == 9));
+                    self.toast(t("已复制"), OK());
+                }
                 _ => reveal(&self.tabs[i].path),
             }
         }
@@ -5313,6 +5449,9 @@ fn small_toggle(ui: &mut Ui, v: &mut bool, label: &str, tip: &str) -> bool {
 }
 
 fn find_word(line: &str, w: &str) -> Option<usize> {
+    if w.is_empty() {
+        return None;
+    }
     let mut from = 0;
     while let Some(k) = line[from..].find(w) {
         let a = from + k;
@@ -5502,6 +5641,97 @@ mod close_tests {
         assert_eq!(std::fs::read_to_string(&source).unwrap(), external);
         assert!(view.tabs[0].dirty());
         assert!(view.tabs[0].ext_changed);
+    }
+
+    #[test]
+    fn todo_navigation_resolves_the_tag_in_the_live_untrimmed_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.c");
+        let text = format!("\t  // TODO: short\n  // {} FIXME: long\n", "驱动".repeat(120));
+        std::fs::write(&path, &text).unwrap();
+        let mut view = CodeView::new(CodeSettings::default());
+        view.open_todo(&path, 0, "TODO");
+        let start = text.find("TODO").unwrap();
+        assert_eq!(view.tabs[0].goto, Some((0, Some((start, start + 4)))));
+        let doc = &mut view.tabs[0];
+        let line_start = doc.buf.start(1);
+        doc.ed.replace_ranges(&mut doc.buf, vec![(line_start..line_start, "   ".into())], 0.0);
+        view.open_todo(&path, 1, "FIXME");
+        let start = text.find("FIXME").unwrap() + 3;
+        assert_eq!(view.tabs[0].goto, Some((1, Some((start, start + 5)))));
+        view.open_todo(&path, 1, "NOTE");
+        assert_eq!(view.tabs[0].goto, Some((1, None)));
+        assert_eq!(find_word("abc", ""), None);
+    }
+
+    #[test]
+    fn reopen_tabs_restores_order_scroll_and_utf8_caret_from_an_empty_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.c");
+        let b = dir.path().join("b.c");
+        std::fs::write(&a, "first\nabcde").unwrap();
+        std::fs::write(&b, "second").unwrap();
+        let mut view = CodeView::new(CodeSettings::default());
+        let ctx = egui::Context::default();
+        view.open_file_nohist(&a, None);
+        view.tabs[0].ed.select(8, 8);
+        view.tabs[0].ed.scroll = vec2(2.0, 5.0);
+        view.open_file_nohist(&b, None);
+        view.close_tab(0);
+        view.close_tab(0);
+        assert!(view.tabs.is_empty());
+        std::fs::write(&a, "new\n串口数据").unwrap();
+        view.shortcuts(&ctx, &[Act::ReopenTab]);
+        assert_eq!(view.open_files(), [b.clone()]);
+        view.shortcuts(&ctx, &[Act::ReopenTab]);
+        assert_eq!(view.open_files(), [a, b]);
+        assert_eq!(view.active, 0);
+        let d = &view.tabs[0];
+        assert_eq!(d.ed.head(), "new\n串口".len());
+        assert_eq!(d.ed.scroll, vec2(2.0, 5.0));
+        assert_eq!(d.cursor, (1, 2));
+        assert!(d.ed.focus_req && !d.dirty());
+        assert_eq!(view.s.tabs.len(), 2);
+    }
+
+    #[test]
+    fn reopen_skips_missing_virtual_and_manually_opened_files_and_resets_per_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut view = CodeView::new(CodeSettings::default());
+        let paths = ["a.c", "b.c", "c.c", "diff"].map(|name| dir.path().join(name));
+        for (i, path) in paths.iter().enumerate() {
+            std::fs::write(path, "abc").unwrap();
+            view.open_file_nohist(path, None);
+            view.tabs[0].virt = i == 3;
+            view.close_tab(0);
+        }
+        assert_eq!(view.closed_tabs.len(), 3);
+        std::fs::remove_file(&paths[2]).unwrap();
+        view.open_file_nohist(&paths[1], None);
+        view.reopen_tab();
+        assert_eq!(view.open_files(), [paths[0].clone(), paths[1].clone()]);
+        assert!(view.closed_tabs.is_empty());
+        view.close_tab(0);
+        assert_eq!(view.closed_tabs.len(), 1);
+        let other = tempfile::tempdir().unwrap();
+        view.open_root(other.path().to_owned());
+        assert!(view.closed_tabs.is_empty());
+    }
+
+    #[test]
+    fn tab_references_use_the_target_document_and_one_based_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        let path = src.join("串口.c");
+        std::fs::write(&path, "one\ntwo\nthree").unwrap();
+        let mut doc = Doc::load(&path, dir.path()).unwrap();
+        assert_eq!(doc.tab_reference(Some(dir.path()), false), "src/串口.c");
+        assert_eq!(doc.tab_reference(Some(dir.path()), true), "src/串口.c:1");
+        doc.ed.select(5, 5);
+        assert_eq!(doc.tab_reference(Some(dir.path()), true), "src/串口.c:2");
+        doc.goto = Some((2, None));
+        assert_eq!(doc.tab_reference(None, true), "串口.c:3");
     }
 
     #[test]

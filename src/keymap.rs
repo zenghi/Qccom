@@ -350,6 +350,7 @@ pub enum Act {
     InsertSnippet,
     ToggleVim,
     CloseTab,
+    ReopenTab,
     NextTab,
     SaveFile,
     ZoomIn,
@@ -513,6 +514,7 @@ acts! {
     Act::InsertSnippet, "code.snippet", "插入代码片段", Code, ["Ctrl+Alt+J"];
     Act::ToggleVim, "code.vim", "打开 / 关闭 Vim 键位", Code, [];
     Act::CloseTab, "code.close_tab", "关闭标签页", Code, ["Ctrl+W"];
+    Act::ReopenTab, "code.reopen_tab", "重新打开关闭的文件", Code, ["Ctrl+Shift+T"];
     Act::NextTab, "code.next_tab", "下一个标签页", Code, ["Ctrl+PageDown"];
     Act::SaveFile, "code.save", "保存文件", Code, ["Ctrl+S"];
     Act::ZoomIn, "code.zoom_in", "放大字号", Code, ["Ctrl+=", "Ctrl++"];
@@ -848,6 +850,28 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopen_tab_is_code_only_and_leaves_terminal_keys_alone() {
+        for (scope, term, expected) in [(Scope::Code, false, true), (Scope::Code, true, false), (Scope::Debug, false, false), (Scope::Git, false, false)] {
+            let ctx = egui::Context::default();
+            let mut km = Keymap::with_scheme(&Overrides::new(), Scheme::Qccom);
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::T,
+                    physical_key: None,
+                    pressed: true,
+                    modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+                    repeat: false,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                assert_eq!(km.poll(ctx, scope, term).contains(&Act::ReopenTab), expected);
+                assert_eq!(ctx.input(|i| i.key_pressed(Key::T)), !expected);
+            });
+        }
+    }
 
     #[test]
     fn a_focused_remote_terminal_receives_unmodified_function_keys() {

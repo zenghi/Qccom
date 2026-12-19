@@ -34,28 +34,130 @@ enum Results {
 #[derive(Clone, Default, PartialEq)]
 struct Filters {
     results: Results,
-    open_only: bool,
-    include: String,
-    exclude: String,
+    scope: cindex::Scope,
+    changed_only: bool,
     case: bool,
+    word: bool,
+    regex: bool,
+}
+
+fn normalized_rules(s: &str) -> String {
+    s.replace('\\', "/").replace(['，', '；'], ",")
 }
 
 impl Filters {
-    fn candidates(&self, files: Vec<PathBuf>, open: &[PathBuf]) -> Vec<PathBuf> {
-        if !self.open_only && self.include.trim().is_empty() && self.exclude.trim().is_empty() {
-            return files;
+    fn pattern(&self, q: String) -> Pat {
+        Pat {
+            q,
+            case: self.case,
+            word: self.word,
+            regex: self.regex,
         }
-        // Explicit filters also apply to unsaved files. The implicit project
-        // exclusions for text search are applied separately below.
-        cindex::Scope {
-            include: self.include.clone(),
-            exclude: self.exclude.clone(),
-            open_only: self.open_only,
+    }
+
+    fn candidates(&self, root: Option<&Path>, files: Vec<PathBuf>, open: &[PathBuf]) -> Vec<PathBuf> {
+        // Apply user rules first, including to unsaved buffers. Only the two
+        // implicit project ignores allow explicitly opened files through.
+        let mut scope = cindex::Scope {
+            include: normalized_rules(&self.scope.include),
+            exclude: normalized_rules(&self.scope.exclude),
+            only_c: false,
             gitignore: false,
             no_build: false,
-            ..Default::default()
+            ..self.scope.clone()
+        };
+        let mut candidates = if scope.narrowed() { scope.filter(Path::new(""), &files, open) } else { files };
+        if self.scope.only_c {
+            scope = cindex::Scope {
+                only_c: true,
+                gitignore: false,
+                no_build: false,
+                ..Default::default()
+            };
+            candidates = scope.filter(Path::new(""), &candidates, &[]);
         }
-        .filter(Path::new(""), &files, open)
+        if let Some(root) = root.filter(|_| !self.scope.open_only && (self.scope.gitignore || self.scope.no_build)) {
+            let opened: HashSet<_> = open.iter().collect();
+            let mut filtered = cindex::Scope {
+                gitignore: self.scope.gitignore,
+                no_build: self.scope.no_build,
+                ..Default::default()
+            }
+            .filter(root, &candidates, &[]);
+            filtered.extend(candidates.into_iter().filter(|p| opened.contains(p)));
+            filtered.sort_unstable();
+            filtered.dedup();
+            filtered
+        } else {
+            candidates
+        }
+    }
+}
+
+// The action must never turn a punctuation character in a file name into a
+// wildcard or a second rule. For separators, keep the safe extension action.
+fn literal_rule(path: &str) -> Option<String> {
+    if path.is_empty() || path.contains([',', ';', '，', '；', '\n', '\r']) || path.ends_with(' ') {
+        return None;
+    }
+    Some(path.replace('[', "[[]").replace('*', "[*]").replace('?', "[?]"))
+}
+
+enum ScopeAction {
+    Exclude(String),
+    Only(String),
+}
+
+impl ScopeAction {
+    fn apply(self, scope: &mut cindex::Scope) {
+        match self {
+            Self::Only(dir) => scope.include = dir,
+            Self::Exclude(rule) => {
+                let s = &mut scope.exclude;
+                if !cindex::split_globs(&normalized_rules(s)).contains(&rule) {
+                    if !s.trim().is_empty() {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&rule);
+                }
+            }
+        }
+    }
+}
+
+fn result_menu(ui: &mut egui::Ui, path: &Path, project: bool, action: &mut Option<ScopeAction>) {
+    let rel = path.to_string_lossy().replace('\\', "/");
+    if project {
+        if let Some(file) = literal_rule(&rel) {
+            if ui.button(t("从搜索中排除此文件")).clicked() {
+                *action = Some(ScopeAction::Exclude(format!("/{file}")));
+                ui.close_menu();
+            }
+        }
+        if let Some((parent, _)) = rel.rsplit_once('/') {
+            if let Some(dir) = literal_rule(parent) {
+                if ui.button(tf("从搜索中排除文件夹 {}/", &[&parent])).clicked() {
+                    *action = Some(ScopeAction::Exclude(format!("/{dir}/")));
+                    ui.close_menu();
+                }
+                if ui.button(tf("只在 {}/ 中搜索", &[&parent])).clicked() {
+                    *action = Some(ScopeAction::Only(format!("/{dir}/")));
+                    ui.close_menu();
+                }
+            }
+        }
+    }
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if let Some(rule) = literal_rule(ext) {
+            if ui.button(tf("从搜索中排除 *.{} 文件", &[&ext])).clicked() {
+                *action = Some(ScopeAction::Exclude(format!("*.{rule}")));
+                ui.close_menu();
+            }
+        }
+    }
+    if ui.button(if project { t("复制相对路径") } else { t("复制路径") }).clicked() {
+        ui.ctx().copy_text(rel);
+        ui.close_menu();
     }
 }
 
@@ -63,6 +165,7 @@ impl Filters {
 pub(super) struct Finder {
     filters: Filters,
     patterns: bool,
+    remember: bool,
     query: String,
     selected: usize,
     previous_focus: Option<egui::Id>,
@@ -101,8 +204,25 @@ impl Finder {
     }
 }
 
+// Resolve copied path:line references only for file hits. Text and regex
+// searches keep the full query, including any colons.
+fn file_location(query: &str) -> (&str, Option<usize>) {
+    let query = query.trim();
+    if let Some((path, n)) = query.rsplit_once(':') {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        if (name.contains('.') || name.eq_ignore_ascii_case("Makefile")) && !name.contains(':') {
+            if let Ok(line) = n.parse::<usize>() {
+                if line > 0 {
+                    return (path, Some(line));
+                }
+            }
+        }
+    }
+    (query, None)
+}
+
 fn ranked_files(files: &[PathBuf], query: &str, cancel: &AtomicBool) -> Vec<PathBuf> {
-    let q = query.to_lowercase().replace('\\', "/");
+    let q = file_location(query).0.to_lowercase().replace('\\', "/");
     let mut ranked = Vec::new();
     for file in files {
         if cancel.load(Ordering::Relaxed) {
@@ -112,7 +232,7 @@ fn ranked_files(files: &[PathBuf], query: &str, cancel: &AtomicBool) -> Vec<Path
         let Some(score) = cindex::fuzzy(&path, &q) else { continue };
         let name = path.rsplit('/').next().unwrap_or(&path).to_lowercase();
         // Prefer the file itself over a fuzzy match in a parent directory.
-        let rank = if name == q {
+        let rank = if name == q || path.eq_ignore_ascii_case(&q) {
             0
         } else if name.starts_with(&q) {
             1
@@ -134,9 +254,22 @@ fn ranked_files(files: &[PathBuf], query: &str, cancel: &AtomicBool) -> Vec<Path
 impl CodeView {
     pub(super) fn open_finder(&mut self, ctx: &egui::Context) {
         self.finder_restore = None;
-        let finder = self.finder.get_or_insert_with(|| Finder {
-            previous_focus: ctx.memory(|m| m.focused()),
-            ..Default::default()
+        let finder = self.finder.get_or_insert_with(|| {
+            let saved = self
+                .root
+                .as_ref()
+                .and_then(|r| self.s.projects.get(r.to_string_lossy().as_ref()))
+                .and_then(|st| st.finder_scope.clone());
+            Finder {
+                previous_focus: ctx.memory(|m| m.focused()),
+                patterns: saved.is_some(),
+                remember: saved.is_some(),
+                filters: Filters {
+                    scope: saved.unwrap_or_default(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
         });
         finder.focus = true;
         self.quick = None;
@@ -147,6 +280,20 @@ impl CodeView {
     pub(crate) fn close_finder(&mut self) {
         self.finder = None;
         self.finder_restore = None;
+    }
+
+    fn save_finder_scope(&mut self, finder: &Finder) {
+        let Some(root) = &self.root else { return };
+        let key = root.to_string_lossy();
+        if finder.remember {
+            let scope = cindex::Scope {
+                open_only: false,
+                ..finder.filters.scope.clone()
+            };
+            self.s.projects.entry(key.into_owned()).or_default().finder_scope = Some(scope);
+        } else if let Some(st) = self.s.projects.get_mut(key.as_ref()) {
+            st.finder_scope = None;
+        }
     }
 
     fn finder_task(&self, query: String, filters: Filters, ctx: egui::Context) -> Task {
@@ -167,6 +314,14 @@ impl CodeView {
             }
             open.push(path);
         }
+        // Reuse the project tree's background Git status, not one git process per keystroke.
+        let changes = filters.changed_only.then(|| {
+            self.git_marks
+                .iter()
+                .filter(|(_, mark)| matches!(mark, 'U' | 'M' | 'A'))
+                .map(|(path, _)| PathBuf::from(path))
+                .collect::<HashSet<_>>()
+        });
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -175,7 +330,10 @@ impl CodeView {
             files.extend(open.iter().cloned());
             files.sort_unstable();
             files.dedup();
-            let mut files = filters.candidates(files, &open);
+            if let Some(changes) = changes {
+                files.retain(|p| changes.contains(p) || overrides.contains_key(p));
+            }
+            let files = filters.candidates(root.as_deref(), files, &open);
             if stop.load(Ordering::Relaxed) {
                 return;
             }
@@ -187,11 +345,7 @@ impl CodeView {
             if filters.results == Results::Files {
                 return;
             }
-            let pat = Pat {
-                q: query,
-                case: filters.case,
-                ..Default::default()
-            };
+            let pat = filters.pattern(query);
             let re = match pat.compile() {
                 Ok(re) => re,
                 Err(err) => {
@@ -200,13 +354,6 @@ impl CodeView {
                     return;
                 }
             };
-            if let Some(root) = &root {
-                files = cindex::Scope::default().filter(root, &files, &[]);
-                // Opening a normally excluded file explicitly makes its buffer searchable.
-                files.extend(filters.candidates(open.clone(), &open));
-                files.sort_unstable();
-                files.dedup();
-            }
             let job = cindex::SearchJob {
                 root: root.unwrap_or_default(),
                 files,
@@ -238,7 +385,8 @@ impl CodeView {
         let empty = self.root.is_none() && self.tabs.iter().all(|d| d.virt);
         let mut chosen = None;
         let mut pick_folder = false;
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        let mut action = None;
+        if !ctx.memory(|m| m.any_popup_open()) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.finder_restore = finder.previous_focus;
             ctx.request_repaint();
             return;
@@ -249,27 +397,46 @@ impl CodeView {
         let frame = egui::Frame::popup(&ctx.style()).inner_margin(egui::Margin::same(14));
         let modal = egui::Modal::new(id).area(area).frame(frame).show(ctx, |ui| {
             ui.set_width((screen.x - 48.0).clamp(80.0, 600.0));
-            ui.label(RichText::new(t("搜索文件和文本")).font(FontId::new(17.0, bold())).color(TEXT()));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(t("搜索文件和文本")).font(FontId::new(17.0, bold())).color(TEXT()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let scoped = finder.filters.scope != Default::default();
+                    let arrow = if finder.patterns { "▴" } else { "▾" };
+                    if ui
+                        .selectable_label(scoped || finder.patterns, format!("{}  {arrow}", t("包含 / 排除")))
+                        .on_hover_text(t("设置要包含 / 排除的文件"))
+                        .clicked()
+                    {
+                        finder.patterns = !finder.patterns;
+                        finder.focus = true;
+                    }
+                });
+            });
             ui.add_space(4.0);
             // An Area's first sizing pass disables its widgets and surrenders
             // their focus during registration. Keep the request for the live pass.
             if finder.focus || (!empty && ui.memory(|m| m.focused().is_none())) {
                 ui.memory_mut(|m| m.request_focus(input));
             }
-            let (up, down, enter, group) = ui.input_mut(|i| {
-                (
-                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    i.consume_key(Modifiers::NONE, Key::Enter),
-                    (!finder.files.is_empty() && !finder.text.is_empty()) && (i.consume_key(Modifiers::NONE, Key::Tab) || i.consume_key(Modifiers::SHIFT, Key::Tab)),
-                )
-            });
+            let query_focus = ui.memory(|m| m.has_focus(input)) && !ctx.memory(|m| m.any_popup_open());
+            let (up, down, enter, group) = if !query_focus {
+                (false, false, false, false)
+            } else {
+                ui.input_mut(|i| {
+                    (
+                        i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                        i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                        i.consume_key(Modifiers::NONE, Key::Enter),
+                        (!finder.files.is_empty() && !finder.text.is_empty()) && (i.consume_key(Modifiers::NONE, Key::Tab) || i.consume_key(Modifiers::SHIFT, Key::Tab)),
+                    )
+                })
+            };
             let field = ui.add(
                 egui::TextEdit::singleline(&mut finder.query)
                     .id(input)
                     .margin(vec2(10.0, 7.0))
                     .font(FontId::proportional(15.0))
-                    .hint_text(RichText::new(t("输入文件名、路径或文本")).color(TEXT2()))
+                    .hint_text(RichText::new(format!("{}   ·   src/main.c:42", t("输入文件名、路径或文本"))).color(TEXT2()))
                     .desired_width(f32::INFINITY),
             );
             if finder.focus {
@@ -282,40 +449,98 @@ impl CodeView {
             let filters = &mut finder.filters;
             let mut changed = false;
             let mut refocus = false;
+            let mut save = false;
             ui.horizontal_wrapped(|ui| {
                 for (key, label) in [(Results::All, t("全部")), (Results::Files, t("文件")), (Results::Text, t("文本"))] {
                     refocus |= ui.selectable_value(&mut filters.results, key, label).changed();
                 }
                 ui.separator();
-                refocus |= ui.checkbox(&mut filters.open_only, t("仅已打开")).changed();
                 if filters.results != Results::Files {
                     refocus |= ui.toggle_value(&mut filters.case, "Aa").on_hover_text(t("区分大小写")).changed();
+                    refocus |= ui.toggle_value(&mut filters.word, "ab").on_hover_text(t("全字匹配")).changed();
+                    refocus |= ui.toggle_value(&mut filters.regex, ".*").on_hover_text(t("正则表达式")).changed();
+                    ui.separator();
                 }
-                if ui.selectable_label(finder.patterns, t("筛选")).clicked() {
-                    finder.patterns = !finder.patterns;
+                refocus |= ui.toggle_value(&mut filters.scope.open_only, t("仅已打开")).on_hover_text(t("只搜编辑器里打开的文件")).changed();
+                if self.root.is_some() && ui.toggle_value(&mut filters.changed_only, t("仅改动")).on_hover_text(t("搜索 Git 改动和未保存的文件")).changed() {
+                    if filters.changed_only {
+                        self.refresh_git();
+                    }
+                    refocus = true;
                 }
-                if *filters != Filters::default() && ui.small_button(t("重置")).clicked() {
+                if (*filters != Filters::default() || finder.remember) && ui.small_button(t("重置")).clicked() {
                     *filters = Filters::default();
+                    finder.remember = false;
+                    save = true;
                     refocus = true;
                 }
             });
+            let scope = &mut filters.scope;
             if finder.patterns {
-                for (name, pattern, hint) in [(t("包含"), &mut filters.include, "src/**, *.h"), (t("排除"), &mut filters.exclude, "build/, *.log")] {
+                for (name, pattern, hint) in [(t("包含"), &mut scope.include, "src/**, *.h"), (t("排除"), &mut scope.exclude, "Drivers/, *.log, **/test/**")] {
                     ui.horizontal(|ui| {
-                        ui.label(name);
-                        let r = ui.add(egui::TextEdit::singleline(pattern).hint_text(hint).desired_width(f32::INFINITY));
+                        ui.label(RichText::new(name).color(TEXT2()));
+                        let w = (ui.available_width() - 28.).max(24.);
+                        let r = ui.add(
+                            egui::TextEdit::singleline(pattern)
+                                .font(FontId::new(12.5, FontFamily::Monospace))
+                                .margin(vec2(7., 5.))
+                                .hint_text(hint)
+                                .desired_width(w - 14.),
+                        );
                         changed |= r.changed();
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            field.request_focus();
+                        }
+                        if !pattern.is_empty() && ui.small_button("×").on_hover_text(t("清空")).clicked() {
+                            pattern.clear();
+                            r.request_focus();
+                            changed = true;
+                        }
                     });
                 }
-            } else if !filters.include.is_empty() || !filters.exclude.is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!("{}  {}    {}  {}", t("包含"), filters.include, t("排除"), filters.exclude))
-                            .small()
-                            .color(ACCENT()),
-                    )
-                    .truncate(),
-                );
+                ui.horizontal_wrapped(|ui| {
+                    refocus |= chip(ui, &mut scope.only_c, t("仅 C/H"), &cindex::C_FILES.join(", "));
+                    refocus |= chip(ui, &mut scope.no_vendor, t("排除厂商库"), &cindex::VENDOR_DIRS.join(", "));
+                    if self.root.is_some() {
+                        refocus |= chip(ui, &mut scope.no_build, t("排除编译产物"), t("默认跳过编译产物和 .gitignore 中的文件，已打开的文件除外"));
+                        refocus |= chip(ui, &mut scope.gitignore, ".gitignore", t("默认跳过编译产物和 .gitignore 中的文件，已打开的文件除外"));
+                        save |= ui.checkbox(&mut finder.remember, t("记住此工程的范围")).changed();
+                    }
+                });
+            } else {
+                let mut items = vec![];
+                if !scope.include.trim().is_empty() {
+                    items.push(format!("{}  {}", t("包含"), scope.include));
+                }
+                if !scope.exclude.trim().is_empty() {
+                    items.push(format!("{}  {}", t("排除"), scope.exclude));
+                }
+                if scope.only_c {
+                    items.push(t("仅 C/H").to_string());
+                }
+                if scope.no_vendor {
+                    items.push(t("排除厂商库").to_string());
+                }
+                if !scope.gitignore {
+                    items.push("− .gitignore".to_string());
+                }
+                if !scope.no_build {
+                    items.push(format!("− {}", t("排除编译产物")));
+                }
+                if !items.is_empty() {
+                    let hint = items.join("   ·   ");
+                    if ui
+                        .add(egui::Label::new(RichText::new(&hint).small().color(ACCENT())).truncate().sense(Sense::click()))
+                        .on_hover_text(&hint)
+                        .clicked()
+                    {
+                        finder.patterns = true;
+                    }
+                }
+            }
+            if save || finder.remember && (refocus || changed) {
+                self.save_finder_scope(&finder);
             }
             if refocus {
                 field.request_focus();
@@ -324,7 +549,7 @@ impl CodeView {
                 finder.changed(now);
             }
             if let Some(due) = finder.due {
-                if !indexing && !empty && now >= due {
+                if !indexing && !empty && now >= due && !(finder.filters.changed_only && self.git_rx.is_some()) {
                     finder.task = Some(self.finder_task(finder.query.clone(), finder.filters.clone(), ctx.clone()));
                     finder.due = None;
                 } else if now < due {
@@ -371,6 +596,9 @@ impl CodeView {
                                 let path = &finder.files[row];
                                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                                 add(&name, TEXT());
+                                if let Some(line) = file_location(&finder.query).1 {
+                                    add(&format!(":{line}"), ACCENT());
+                                }
                                 if let Some(parent) = path.parent() {
                                     add("    ", TEXT3());
                                     add(&parent.to_string_lossy(), TEXT3());
@@ -414,6 +642,10 @@ impl CodeView {
                             label.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width() - 12.0);
                             let selected = finder.selected == idx;
                             let resp = ui.add(egui::SelectableLabel::new(selected, label)).on_hover_text(tooltip);
+                            resp.context_menu(|ui| {
+                                let path = if file { &finder.files[row] } else { &finder.text[row].path };
+                                result_menu(ui, path, self.root.is_some(), &mut action);
+                            });
                             if selected && (up || down || group) {
                                 resp.scroll_to_me(None);
                             }
@@ -439,6 +671,17 @@ impl CodeView {
             };
             draw(t("文件"), finder.files.len(), 0, true);
             draw(t("文本"), finder.text.len(), finder.files.len(), false);
+            if let Some(scope_action) = action.take() {
+                scope_action.apply(&mut finder.filters.scope);
+                finder.patterns = true;
+                finder.focus = true;
+                finder.changed(now);
+                if finder.remember {
+                    self.save_finder_scope(&finder);
+                }
+                chosen = None;
+                ctx.request_repaint();
+            }
             if count > 0 {
                 ui.label(RichText::new(t("↑↓ 选择 · Tab 切换分组 · Enter 打开 · Esc 关闭")).small().color(TEXT2()));
             }
@@ -464,7 +707,7 @@ impl CodeView {
                 }
             };
             let path = self.root.as_deref().unwrap_or(Path::new("")).join(rel);
-            self.open_finder_result(&path, hit, &finder.query, finder.filters.case);
+            self.open_finder_result(&path, hit, &finder.filters.pattern(finder.query));
         } else if pick_folder {
             self.pick_folder();
         } else if modal.should_close() {
@@ -475,21 +718,36 @@ impl CodeView {
         }
     }
 
-    fn open_finder_result(&mut self, path: &Path, line: Option<usize>, query: &str, case: bool) {
+    fn open_finder_result(&mut self, path: &Path, line: Option<usize>, pat: &Pat) {
         self.ts.focus = false;
         self.open_file(path, None);
         let Some(doc) = self.tabs.get_mut(self.active).filter(|d| d.path == path) else { return };
         if let Some(line) = line {
             let line = line.min(doc.buf.lines() - 1);
             let start = doc.buf.start(line);
-            let pat = Pat {
-                q: query.into(),
-                case,
-                ..Default::default()
-            };
-            let span = pat.compile().ok().and_then(|re| re.find(doc.buf.line(line)).map(|m| (start + m.start(), start + m.end())));
+            let end = doc.buf.end(line);
+            let span = pat.compile().ok().and_then(|re| {
+                let text = &doc.buf.text;
+                let mut at = start;
+                while at <= end {
+                    let m = re.find_at(text, at)?;
+                    if m.start() > end {
+                        return None;
+                    }
+                    if !m.is_empty() {
+                        return Some((m.start(), m.end()));
+                    }
+                    at = m.start() + text[m.start()..].chars().next()?.len_utf8();
+                }
+                None
+            });
             doc.show_special = false;
             doc.goto = Some((line, span));
+        } else if let Some(number) = file_location(&pat.q).1 {
+            let line = (number - 1).min(doc.buf.lines().saturating_sub(1));
+            let start = doc.buf.start(line);
+            doc.show_special = false;
+            doc.goto = Some((line, Some((start, start))));
         }
         doc.ed.focus_req = true;
         self.finder_restore = Some(doc.ed.id);
@@ -564,7 +822,7 @@ mod tests {
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].path, expected);
             assert_eq!(hits[0].line, 1);
-            view.open_finder_result(&path, Some(hits[0].line as usize), "gpio", false);
+            view.open_finder_result(&path, Some(hits[0].line as usize), &Filters::default().pattern("gpio".into()));
             let (1, Some((a, b))) = view.tabs[view.active].goto.unwrap() else {
                 panic!("missing match selection")
             };
@@ -660,12 +918,115 @@ mod tests {
         let open = vec![PathBuf::from("src/main.c"), "build/generated.c".into()];
         let all = vec!["src/main.c".into(), "build/generated.c".into(), "lib.c".into(), "src/main.h".into()];
         let f = Filters {
-            include: "*.c".into(),
-            exclude: "build/".into(),
-            open_only: true,
+            scope: cindex::Scope {
+                include: "*.c".into(),
+                exclude: "build/".into(),
+                open_only: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
-        assert_eq!(f.candidates(all, &open), [PathBuf::from("src/main.c")]);
-        assert_eq!(f.candidates(open.clone(), &open), [PathBuf::from("src/main.c")]);
+        assert_eq!(f.candidates(None, all, &open), [PathBuf::from("src/main.c")]);
+        assert_eq!(f.candidates(None, open.clone(), &open), [PathBuf::from("src/main.c")]);
+    }
+
+    #[test]
+    fn pasted_tab_reference_targets_the_exact_file_and_one_based_line() {
+        let q = r"src\电机.c:3";
+        let paths: Vec<PathBuf> = ["other/src/电机.c", "src/电机.c"].into_iter().map(PathBuf::from).collect();
+        assert_eq!(ranked_files(&paths, q, &AtomicBool::new(false))[0], paths[1]);
+        assert_eq!(file_location("+CSQ:27"), ("+CSQ:27", None));
+        assert_eq!(file_location("name.c:0"), ("name.c:0", None));
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("电机.c");
+        std::fs::write(&p, "a\nb\nc\n").unwrap();
+        let mut v = CodeView::new(CodeSettings::default());
+        v.open_finder_result(&p, None, &Filters::default().pattern(q.into()));
+        assert_eq!(v.tabs[0].goto, Some((2, Some((4, 4)))));
+    }
+
+    #[test]
+    fn anchored_menu_rules_are_literal_and_combine_with_quick_filters() {
+        let inputs: Vec<PathBuf> = ["src/电机[0].c", "src/电机0.c", "Drivers/驱动.c", "demo/src/电机[0].c", "src/note.txt", "src/skip.c"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        let mut f = Filters::default();
+        f.scope.no_vendor = true;
+        f.scope.only_c = true;
+        f.scope.include = r"src\**， demo/**".into();
+        f.scope.exclude = "skip.c".into();
+        let rule = format!("/{}", literal_rule("src/电机[0].c").unwrap());
+        for _ in 0..2 {
+            ScopeAction::Exclude(rule.clone()).apply(&mut f.scope);
+        }
+        assert_eq!(cindex::split_globs(&f.scope.exclude).len(), 2);
+        assert_eq!(f.candidates(None, inputs.clone(), &inputs), [PathBuf::from("src/电机0.c"), "demo/src/电机[0].c".into()]);
+        ScopeAction::Only("/src/".into()).apply(&mut f.scope);
+        assert_eq!(f.candidates(None, inputs.clone(), &inputs), [PathBuf::from("src/电机0.c")]);
+        assert!(literal_rule("demo,1.c").is_none());
+    }
+
+    #[test]
+    fn remembered_f1_scope_is_local_and_does_not_keep_transient_toggles() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut v = CodeView::new(CodeSettings::default());
+        v.root = Some(temp.path().to_owned());
+        let mut f = Finder { remember: true, ..Default::default() };
+        f.filters.scope.include = "src/".into();
+        f.filters.scope.exclude = "*.txt".into();
+        f.filters.scope.open_only = true;
+        f.filters.changed_only = true;
+        f.filters.regex = true;
+        v.save_finder_scope(&f);
+        v.snapshot();
+        let mut v = CodeView::new(v.s.clone());
+        let ctx = egui::Context::default();
+        v.root = Some(temp.path().join("other"));
+        v.open_finder(&ctx);
+        assert!(v.finder.take().unwrap().filters.scope.include.is_empty());
+        v.root = Some(temp.path().to_owned());
+        v.open_finder(&ctx);
+        let mut saved = v.finder.take().unwrap();
+        assert!(saved.remember && saved.patterns);
+        assert_eq!(saved.filters.scope.include, "src/");
+        assert_eq!(saved.filters.scope.exclude, "*.txt");
+        assert!(!saved.filters.scope.open_only && !saved.filters.changed_only && !saved.filters.regex);
+        saved.remember = false;
+        v.save_finder_scope(&saved);
+        v.open_finder(&ctx);
+        assert!(!v.finder.unwrap().remember);
+    }
+
+    #[test]
+    fn changed_search_combines_git_and_dirty_buffers_and_regex_opens_the_real_word() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["item1.c", "item2.c", "item3.c", "item4.c"] {
+            std::fs::write(temp.path().join(name), "item12foo item24\n").unwrap();
+        }
+        let mut v = CodeView::new(CodeSettings::default());
+        v.root = Some(temp.path().to_owned());
+        v.index = Some(Arc::new(cindex::build(temp.path(), &cindex::shared_progress())));
+        v.git_marks.insert("item1.c".into(), 'M');
+        v.git_marks.insert("item2.c".into(), 'U');
+        let mut d = Doc::load(&temp.path().join("item3.c"), temp.path()).unwrap();
+        d.ed.replace_ranges(&mut d.buf, vec![(0..0, "item90\n".into())], 0.);
+        v.tabs.push(d);
+        let mut f = Filters {
+            changed_only: true,
+            ..Default::default()
+        };
+        f.scope.exclude = "item2.c".into();
+        let task = v.finder_task("item".into(), f.clone(), egui::Context::default());
+        let Batch::Files(paths) = task.rx.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!() };
+        assert_eq!(paths, [PathBuf::from("item1.c"), "item3.c".into()]);
+        let Batch::Text(hits) = task.rx.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!() };
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[1].text, "item90");
+        f.regex = true;
+        f.word = true;
+        let pat = f.pattern("item[0-9]+".into());
+        v.open_finder_result(&temp.path().join("item1.c"), Some(0), &pat);
+        assert_eq!(v.tabs[v.active].goto, Some((0, Some((10, 16)))));
     }
 }

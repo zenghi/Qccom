@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.7
+
+- Compare any two commits or a commit with HEAD without switching branches. Reverse the comparison, filter by path and inspect individual diffs. Filter commit history with `author:` or `path:`.
+- Use F1 to exclude a file, directory or extension directly from results, keep search rules for one project, search Git changes and unsaved files, or use whole-word and regular-expression matching. Paste a reference such as `src/main.c:42` to jump to a line.
+- Reopen closed editor tabs with Ctrl+Shift+T and copy a relative path with its line number. Center long-line previews on the match and locate TODO markers in the current buffer.
+
 ## 2.1.6
 
 - Add Graphite, Dusk Rose, Glacier and Celadon themes with previews. Match editor backgrounds and syntax colors to the theme while keeping custom colors.

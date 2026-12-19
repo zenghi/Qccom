@@ -259,14 +259,25 @@ pub struct Commit {
 pub fn log(root: &Path, scope: Option<&str>, limit: usize, grep: &str) -> Result<Vec<Commit>, String> {
     let n = format!("-n{limit}");
     let mut args = vec!["log", "--date-order", "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%D%x00%s", n.as_str()];
-    let g;
-    if !grep.trim().is_empty() {
-        g = format!("--grep={}", grep.trim());
-        args.extend(["-i", g.as_str()]);
+    let query = grep.trim();
+    let path = query.strip_prefix("path:").map(str::trim).filter(|p| !p.is_empty());
+    let pattern;
+    if let Some(author) = query.strip_prefix("author:").map(str::trim).filter(|a| !a.is_empty()) {
+        pattern = format!("--author={author}");
+        args.extend(["-i", "--fixed-strings", pattern.as_str()]);
+    } else if path.is_none() && !query.is_empty() {
+        pattern = format!("--grep={query}");
+        args.extend(["-i", pattern.as_str()]);
     }
     match scope {
         Some(s) => args.push(s),
         None => args.extend(["--branches", "--remotes", "--tags", "HEAD"]),
+    }
+    // Match the repository path literally, including spaces, leading dashes and brackets.
+    let spec;
+    if let Some(path) = path {
+        spec = format!(":(literal){}", path.replace('\\', "/"));
+        args.extend(["--", spec.as_str()]);
     }
     let out = git(root, &args)?;
     Ok(out
@@ -359,7 +370,7 @@ pub fn graph(commits: &[Commit]) -> Vec<GraphRow> {
 
 // ---------------------------------------------------------------- 提交详情 / 差异
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileChange {
     pub status: char,
     pub path: String,
@@ -413,6 +424,77 @@ pub fn commit_info(root: &Path, hash: &str) -> Result<CommitInfo, String> {
         }
     }
     Ok(CommitInfo { body: body.trim().into(), files })
+}
+
+/// Net changes between two immutable snapshots. Binary files have no line counts.
+#[derive(Debug, Default, PartialEq)]
+pub struct ComparedFiles {
+    pub files: Vec<FileChange>,
+    pub adds: u64,
+    pub dels: u64,
+}
+
+pub fn compare_commits(root: &Path, from: &str, to: &str) -> Result<(String, ComparedFiles), String> {
+    // Resolve the shortcut just once. Later file opens must use this same tree,
+    // even when a checkout happens in a different application.
+    let target = if to == "HEAD" {
+        git(root, &["rev-parse", "--verify", "HEAD^{commit}"])?.trim().to_owned()
+    } else {
+        to.to_owned()
+    };
+    let raw = git(root, &["diff", "--no-ext-diff", "--no-textconv", "--raw", "--numstat", "-z", "-M", from, &target, "--"])?;
+    let result = parse_comparison(&raw).ok_or_else(|| t("无法解析 Git 提交差异").to_owned())?;
+    Ok((target, result))
+}
+
+// --raw --numstat -z emits the status records first and the statistics in
+// matching order. Keep tab/newline in paths and check both names on renames.
+fn parse_comparison(raw: &str) -> Option<ComparedFiles> {
+    let mut fields = raw.split_terminator('\0').peekable();
+    let mut result = ComparedFiles::default();
+    while fields.peek().is_some_and(|s| s.starts_with(':')) {
+        let status = fields.next()?.split_ascii_whitespace().last()?.chars().next()?;
+        let old_path = if matches!(status, 'R' | 'C') { Some(fields.next()?.to_owned()) } else { None };
+        let path = fields.next()?.to_owned();
+        result.files.push(FileChange {
+            status,
+            old_path,
+            path,
+            ..Default::default()
+        });
+    }
+    for file in &mut result.files {
+        let mut record = fields.next()?.splitn(3, '\t');
+        let (adds, dels, path) = (record.next()?, record.next()?, record.next()?);
+        let path = if path.is_empty() {
+            if Some(fields.next()?) != file.old_path.as_deref() {
+                return None;
+            }
+            fields.next()?
+        } else {
+            path
+        };
+        if path != file.path {
+            return None;
+        }
+        if (adds, dels) != ("-", "-") {
+            let (a, d) = (adds.parse::<u32>().ok()?, dels.parse::<u32>().ok()?);
+            file.adds = Some(a);
+            file.dels = Some(d);
+            result.adds += u64::from(a);
+            result.dels += u64::from(d);
+        }
+    }
+    fields.next().is_none().then_some(result)
+}
+
+pub fn comparison_diff(root: &Path, from: &str, to: &str, file: &FileChange) -> Result<String, String> {
+    let mut args = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "-M", "-U3", from, to, "--"];
+    if let Some(old) = &file.old_path {
+        args.push(old);
+    }
+    args.push(&file.path);
+    git(root, &args)
 }
 
 pub fn commit_diff(root: &Path, hash: &str, path: &str) -> Result<String, String> {
@@ -488,8 +570,13 @@ pub struct DiffLine {
 pub fn parse_diff(d: &str) -> Vec<DiffLine> {
     let mut v = vec![];
     let (mut o, mut n) = (0u32, 0u32);
+    let mut in_hunk = false;
     for l in d.lines() {
+        if l.starts_with("diff --git") {
+            in_hunk = false;
+        }
         if l.starts_with("@@") {
+            in_hunk = true;
             // @@ -12,7 +12,8 @@ fn foo
             let num = |pfx: char| {
                 l.split_whitespace()
@@ -507,8 +594,7 @@ pub fn parse_diff(d: &str) -> Vec<DiffLine> {
             });
         } else if l.starts_with("diff --git")
             || l.starts_with("index ")
-            || l.starts_with("--- ")
-            || l.starts_with("+++ ")
+            || (!in_hunk && (l.starts_with("--- ") || l.starts_with("+++ ")))
             || l.starts_with("new file")
             || l.starts_with("deleted file")
             || l.starts_with("similarity")
@@ -606,7 +692,89 @@ mod tests {
     }
 
     #[test]
+    fn history_filters_support_author_and_literal_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Demo Engineer"]);
+        run(&["config", "user.email", "demo@example.invalid"]);
+        for file in ["uart[0].c", "uart0.c"] {
+            std::fs::write(root.join(file), "new\n").unwrap();
+            run(&["add", "."]);
+            run(&["commit", "-qm", file]);
+        }
+        let search = |q: &str| log(root, Some("HEAD"), 50, q).unwrap();
+        assert_eq!(search("author:demo engineer").len(), 2);
+        assert!(search("author:Tester").is_empty());
+        assert_eq!(search("path:uart[0].c").len(), 1);
+        assert_eq!(search("path:uart[0].c")[0].subject, "uart[0].c");
+        assert_eq!(search("uart0").len(), 1);
+    }
+
+    #[test]
+    fn comparison_preserves_control_characters_and_rejects_mismatched_stats() {
+        let raw = ":100644 100644 abc def R090\0src/x\t1\0new/x\n1\x002\t1\t\0src/x\t1\0new/x\n1\0";
+        let result = parse_comparison(raw).unwrap();
+        assert_eq!(result.files[0].old_path.as_deref(), Some("src/x\t1"));
+        assert_eq!(result.files[0].path, "new/x\n1");
+        assert_eq!((result.adds, result.dels), (2, 1));
+        assert!(parse_comparison(":100644 100644 abc def M\0a\x001\t0\tb\0").is_none());
+    }
+
+    #[test]
+    fn comparing_snapshots_is_read_only_and_uses_fixed_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Tester"]);
+        run(&["config", "user.email", "tester@example.invalid"]);
+        run(&["config", "core.autocrlf", "false"]);
+        let write = |path: &str, text: &str| std::fs::write(root.join(path), text).unwrap();
+        write("old.c", "before\n");
+        write("renamed.c", "unchanged\n");
+        write("uart[0].c", "base\n");
+        write("uart0.c", "separate\n");
+        run(&["add", "."]);
+        run(&["commit", "-qm", "base"]);
+        let a = run(&["rev-parse", "HEAD"]).trim().to_owned();
+        run(&["mv", "renamed.c", "new name.c"]);
+        run(&["rm", "old.c"]);
+        write("new.c", "new\n");
+        write("uart[0].c", "second\n");
+        write("uart0.c", "unrelated\n");
+        write("binary.dat", "\0\u{1}");
+        run(&["add", "."]);
+        run(&["commit", "-qm", "target"]);
+        let b = run(&["rev-parse", "HEAD"]).trim().to_owned();
+        write("uart[0].c", "staged\n");
+        run(&["add", "uart*"]);
+        write("uart[0].c", "working copy\n");
+        let before = run(&["status", "--porcelain", "-b"]);
+        let (resolved, changes) = compare_commits(root, &a, "HEAD").unwrap();
+        assert_eq!(resolved, b);
+        assert_eq!((changes.files.len(), changes.adds, changes.dels), (6, 3, 3));
+        let file = |name: &str| changes.files.iter().find(|f| f.path == name).unwrap();
+        assert_eq!(file("binary.dat").adds, None);
+        assert_eq!(file("new name.c").old_path.as_deref(), Some("renamed.c"));
+        let diff = |name: &str| comparison_diff(root, &a, &resolved, file(name)).unwrap();
+        assert!(diff("new name.c").contains("rename from renamed.c"));
+        assert!(diff("old.c").contains("-before"));
+        assert!(diff("new.c").contains("+new"));
+        assert_eq!(compare_commits(root, &b, &b).unwrap().1, ComparedFiles::default());
+        assert_eq!(run(&["status", "--porcelain", "-b"]), before);
+        assert_eq!(run(&["show", ":uart[0].c"]), "staged\n");
+        assert_eq!(std::fs::read_to_string(root.join("uart[0].c")).unwrap(), "working copy\n");
+        run(&["commit", "-qm", "move HEAD"]);
+        let patch = diff("uart[0].c");
+        assert!(patch.contains("+second") && !patch.contains("unrelated") && !patch.contains("staged"));
+    }
+
+    #[test]
     fn diff_numbers() {
+        let markers = parse_diff("@@ -1 +1 @@\n--- old\n+++ new\n");
+        assert!(markers[1].kind == DiffKind::Del && markers[2].kind == DiffKind::Add);
         let d = parse_diff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -10,3 +10,4 @@ fn\n ctx\n-old\n+new\n+more\n ctx2\n");
         let add: Vec<_> = d.iter().filter(|l| l.kind == DiffKind::Add).map(|l| l.new.unwrap()).collect();
         assert_eq!(add, vec![11, 12]);

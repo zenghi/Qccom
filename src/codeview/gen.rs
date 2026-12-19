@@ -47,6 +47,8 @@ pub struct ProjState {
     pub bookmarks: BTreeMap<String, Vec<usize>>,
     /// 全局搜索的包含 / 排除设置
     pub search: crate::cindex::Scope,
+    /// F1 可选的工程范围，不保存查询词或临时的已打开/改动筛选。
+    pub(super) finder_scope: Option<crate::cindex::Scope>,
 }
 
 pub(super) enum PromptKind {
@@ -1266,6 +1268,7 @@ impl CodeView {
         let mut st = ProjState {
             active: self.active,
             search: self.scope.clone(),
+            finder_scope: self.s.projects.get(&root).and_then(|st| st.finder_scope.clone()),
             ..Default::default()
         };
         for d in self.tabs.iter().filter(|d| !d.virt) {

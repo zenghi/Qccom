@@ -1003,6 +1003,34 @@ impl SearchJob {
     }
 }
 
+/// 预览首个匹配所在行。匹配太长时保留开头，省略号不计入高亮范围。
+fn hit_preview(line: &str, start: usize, end: usize) -> (String, (usize, usize)) {
+    const LIMIT: usize = 200;
+    let unindented = line.trim_start();
+    let lead = line.len() - unindented.len();
+    let line = unindented.trim_end();
+    let a = start.saturating_sub(lead).min(line.len());
+    let b = end.saturating_sub(lead).min(line.len());
+    if line.len() <= LIMIT {
+        return (line.to_owned(), (a, b));
+    }
+
+    // 左右平分剩余空间，靠近行首或行尾时把空余空间留给另一侧。
+    let context = LIMIT.saturating_sub(b - a) / 2;
+    let left = line.ceil_char_boundary(a.saturating_sub(context).min(line.len() - LIMIT));
+    let right = line.floor_char_boundary(left + LIMIT);
+    let mut shown = String::with_capacity(right - left + 2 * '…'.len_utf8());
+    if left > 0 {
+        shown.push('…');
+    }
+    let prefix = shown.len();
+    shown.push_str(&line[left..right]);
+    if right < line.len() {
+        shown.push('…');
+    }
+    (shown, (prefix + (a - left), prefix + (b.min(right) - left)))
+}
+
 /// 在整段文字上跑正则，再换算成行（每行只记第一处）
 fn hits_in(rel: &Path, text: &str, re: &regex_lite::Regex, limit: usize) -> Vec<Hit> {
     let mut out = vec![];
@@ -1025,22 +1053,12 @@ fn hits_in(rel: &Path, text: &str, re: &regex_lite::Regex, limit: usize) -> Vec<
         last_line = Some(line);
         let line_end = memchr::memchr(b'\n', &bytes[line_start..]).map_or(text.len(), |e| line_start + e);
         let full = text[line_start..line_end].trim_end_matches('\r');
-        let lead = full.len() - full.trim_start().len();
-        let shown = clip(full.trim(), 200);
-        let a = (m.start() - line_start).saturating_sub(lead).min(shown.len());
-        let mut b = (m.end().min(line_end) - line_start).saturating_sub(lead).min(shown.len());
-        while !shown.is_char_boundary(b) {
-            b -= 1;
-        }
-        let mut a = a.min(b);
-        while !shown.is_char_boundary(a) {
-            a -= 1;
-        }
+        let (text, m) = hit_preview(full, m.start() - line_start, m.end() - line_start);
         out.push(Hit {
             path: rel.to_path_buf(),
             line,
-            text: shown,
-            m: (a, b),
+            text,
+            m,
         });
         if out.len() >= limit {
             break;
@@ -1248,6 +1266,46 @@ pub fn shared_progress() -> Arc<Progress> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_line_preview_centers_first_match_in_utf8_context() {
+        let text = format!("  {}左侧温度右侧{}温度", "设备".repeat(100), "🌡".repeat(100));
+        let hits = hits_in(Path::new("log.txt"), &text, &regex_lite::Regex::new("温度").unwrap(), 10);
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        let (a, b) = hit.m;
+        assert!(hit.text.starts_with('…') && hit.text.ends_with('…'));
+        assert!(hit.text[..a].ends_with("左侧"));
+        assert_eq!(&hit.text[a..b], "温度");
+        assert!(hit.text[b..].starts_with("右侧"));
+    }
+
+    #[test]
+    fn oversized_match_highlights_only_visible_characters() {
+        let text = format!("{}告警{}", "a".repeat(400), "码".repeat(500));
+        let hits = hits_in(Path::new("log.txt"), &text, &regex_lite::Regex::new("告警.+").unwrap(), 10);
+        let hit = &hits[0];
+        let (a, b) = hit.m;
+        assert_eq!(&hit.text[..a], "…");
+        assert_eq!(&hit.text[b..], "…");
+        assert!((197..=200).contains(&(b - a)));
+        assert!(text[400..].starts_with(&hit.text[a..b]));
+    }
+
+    #[test]
+    fn multiline_match_stops_at_line_end_and_keeps_following_offsets() {
+        let text = format!("skip\r\n{}LINK\r\nUP\r\n\t值 VALUE VALUE  \r\nVALUE", "前".repeat(90));
+        let re = regex_lite::Regex::new(r"LINK\r?\nUP|VALUE").unwrap();
+        let hits = hits_in(Path::new("log.txt"), &text, &re, 2);
+        assert_eq!(hits.len(), 2);
+        let first = &hits[0];
+        assert_eq!(first.line, 1);
+        assert!(first.text.starts_with('…') && first.text.ends_with("LINK"));
+        assert_eq!(&first.text[first.m.0..first.m.1], "LINK");
+        assert_eq!(hits[1].line, 3);
+        assert_eq!(hits[1].text, "值 VALUE VALUE");
+        assert_eq!(hits[1].m, (4, 9));
+    }
 
     const SRC: &str = r#"
 #include "stm32.h"

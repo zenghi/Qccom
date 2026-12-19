@@ -18,6 +18,7 @@ use crate::keymap::Act;
 use crate::theme::*;
 
 mod history_checkout;
+mod history_compare;
 mod ops;
 mod svn;
 mod watch;
@@ -79,7 +80,8 @@ enum Msg {
     Branches(u64, Result<Vec<Branch>, String>),
     Log(u64, Result<Vec<Commit>, String>),
     Info(String, Result<CommitInfo, String>),
-    Diff(u64, Result<(String, usize), String>),
+    Comparison(u64, Result<(String, git::ComparedFiles), String>),
+    Diff(u64, Result<DiffContent, String>),
     Status(u64, Result<Status, String>),
     SvnStatus(Result<svn::Status, String>),
     SvnCompare(Result<GitEvt, String>),
@@ -94,8 +96,36 @@ enum Sel {
     None,
     Work,
     Commit(String),
+    Compare(history_compare::Comparison),
     /// 固件体积历史
     Sizes,
+}
+
+// Parse and measure large patches on the same worker that read them.
+struct DiffContent {
+    raw: String,
+    staged_hunks: usize,
+    lines: Vec<DiffLine>,
+    adds: usize,
+    dels: usize,
+    max_chars: usize,
+}
+
+impl DiffContent {
+    fn prepare((raw, staged_hunks): (String, usize)) -> Self {
+        let lines = git::parse_diff(&raw);
+        let adds = lines.iter().filter(|l| l.kind == DiffKind::Add).count();
+        let dels = lines.iter().filter(|l| l.kind == DiffKind::Del).count();
+        let max_chars = lines.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+        Self {
+            raw,
+            staged_hunks,
+            lines,
+            adds,
+            dels,
+            max_chars,
+        }
+    }
 }
 
 struct DiffView {
@@ -174,6 +204,8 @@ pub struct GitView {
     branch_filter: String,
     confirm: Option<Confirm>,
     history_click: Option<(String, Instant)>,
+    compare_anchor: Option<String>,
+    compare_filter: String,
     history_choices: Vec<Branch>,
     checkout_error: Option<String>,
     occupied_worktree: Option<(String, String)>,
@@ -236,6 +268,8 @@ impl GitView {
             branch_filter: String::new(),
             confirm: None,
             history_click: None,
+            compare_anchor: None,
+            compare_filter: String::new(),
             history_choices: Vec::new(),
             checkout_error: None,
             occupied_worktree: None,
@@ -316,6 +350,8 @@ impl GitView {
         self.limit = PAGE;
         self.confirm = None;
         self.history_click = None;
+        self.compare_anchor = None;
+        self.compare_filter.clear();
         self.history_choices.clear();
         self.checkout_error = None;
         self.occupied_worktree = None;
@@ -493,7 +529,7 @@ impl GitView {
             work,
             staged_hunks: 0,
         });
-        self.spawn(move |r| Msg::Diff(g, job(r)));
+        self.spawn(move |r| Msg::Diff(g, job(r).map(DiffContent::prepare)));
     }
 
     fn run_op(&mut self, label: String, args: Vec<String>) {
@@ -596,23 +632,28 @@ impl GitView {
                         }
                     }
                 }
+                Msg::Comparison(id, result) => {
+                    if let Sel::Compare(c) = &mut self.sel {
+                        if c.id == id && c.result.is_none() {
+                            c.result = Some(result.map(|(resolved, changes)| {
+                                c.target = resolved;
+                                Arc::new(changes)
+                            }));
+                        }
+                    }
+                }
                 Msg::Diff(g, r) if g == self.diff_gen => {
                     if let Some(d) = self.diff.as_mut() {
                         d.loading = false;
                         match r {
-                            Ok((text, staged_hunks)) => {
+                            Ok(content) => {
                                 d.err = None;
-                                d.staged_hunks = staged_hunks;
-                                d.raw = text;
-                                d.lines = git::parse_diff(&d.raw)
-                                    .into_iter()
-                                    .filter(|l| {
-                                        !(l.kind == DiffKind::Meta && (l.text.starts_with("diff --git") || l.text.starts_with("index ") || l.text.starts_with("--- ") || l.text.starts_with("+++ ")))
-                                    })
-                                    .collect();
-                                d.adds = d.lines.iter().filter(|l| l.kind == DiffKind::Add).count();
-                                d.dels = d.lines.iter().filter(|l| l.kind == DiffKind::Del).count();
-                                d.max_chars = d.lines.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+                                d.staged_hunks = content.staged_hunks;
+                                d.raw = content.raw;
+                                d.lines = content.lines;
+                                d.adds = content.adds;
+                                d.dels = content.dels;
+                                d.max_chars = content.max_chars;
                             }
                             Err(e) => d.err = Some(e),
                         }
@@ -639,6 +680,10 @@ impl GitView {
                         Ok(_) => {
                             // Ignore status and ref reads started before checkout finished.
                             self.repo_gen += 1;
+                            self.compare_anchor = None;
+                            if matches!(self.sel, Sel::Compare(_)) {
+                                self.sel = Sel::None;
+                            }
                             self.scope = None;
                             self.diff = None;
                             self.file_sel = None;
@@ -751,7 +796,11 @@ impl GitView {
                     Act::GitRefresh => self.refresh(),
                     Act::GitFetch => self.run_op(t("拉取"), vec!["fetch".into(), "--all".into(), "--prune".into()]),
                     Act::GitFind => {
-                        let hint = if self.sel == Sel::Work { t("筛选文件名…") } else { t("搜索提交说明…") };
+                        let hint = if matches!(self.sel, Sel::Work | Sel::Compare(_)) {
+                            t("筛选文件名…")
+                        } else {
+                            t("提交说明、author: 或 path:")
+                        };
                         ctx.memory_mut(|m| m.request_focus(egui::Id::new(("search-box", hint.as_str()))));
                     }
                     _ => {}
@@ -787,6 +836,7 @@ impl GitView {
                     match self.sel.clone() {
                         Sel::Work => self.work_panel(ui, false),
                         Sel::Commit(h) => self.commit_panel(ui, &h),
+                        Sel::Compare(c) => self.comparison_panel(ui, c),
                         Sel::Sizes => self.sizes_panel(ui),
                         Sel::None => {}
                     }
@@ -814,6 +864,10 @@ impl GitView {
             }
             if self.diff.is_some() {
                 self.diff_view(ui);
+            } else if narrow && matches!(self.sel, Sel::Compare(_)) {
+                if let Sel::Compare(c) = self.sel.clone() {
+                    self.comparison_panel(ui, c);
+                }
             } else if narrow && self.sel == Sel::Sizes {
                 if icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
                     self.show_history();
@@ -848,9 +902,15 @@ impl GitView {
         self.occupied_worktree_modal(ctx);
         self.confirm_modal(ctx);
         self.tag_window(ctx);
-        if !had_dialog && self.diff.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
-            self.diff = None;
-            self.file_sel = None;
+        if !had_dialog && ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
+            if self.diff.is_some() {
+                self.diff = None;
+                self.file_sel = None;
+            } else if matches!(self.sel, Sel::Compare(_)) {
+                self.finish_comparison();
+            } else {
+                self.compare_anchor = None;
+            }
         }
     }
 
@@ -1124,7 +1184,7 @@ impl GitView {
         self.history_click = None;
         self.show_narrow_commit = false;
         let scoped = self.scope.take().is_some();
-        if scoped || matches!(self.sel, Sel::Work | Sel::Sizes) {
+        if scoped || matches!(self.sel, Sel::Work | Sel::Sizes | Sel::Compare(_)) {
             self.sel = Sel::None;
             self.info = None;
         }
@@ -1174,7 +1234,7 @@ impl GitView {
                 ui.label(RichText::new(if self.loading_log && n == 0 { t("加载中…") } else { tf("{} 个提交", &[&n]) }).size(11.5).color(TEXT3()));
                 if !stacked {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if search_box(ui, &mut self.query, &t("搜索提交说明…"), 230.0) {
+                        if search_box(ui, &mut self.query, &t("提交说明、author: 或 path:"), 230.0) {
                             self.query_at = Some(Instant::now());
                         }
                     });
@@ -1192,7 +1252,8 @@ impl GitView {
                     ui.add(egui::Label::new(RichText::new(&branch.name).monospace().color(VIOLET())).truncate()).on_hover_text(&branch.name);
                 });
             }
-            if stacked && search_box(ui, &mut self.query, &t("搜索提交说明…"), ui.available_width()) {
+            self.comparison_banner(ui);
+            if stacked && search_box(ui, &mut self.query, &t("提交说明、author: 或 path:"), ui.available_width()) {
                 self.query_at = Some(Instant::now());
             }
         });
@@ -1237,6 +1298,7 @@ impl GitView {
         let gw = 14.0 + self.graph_w as f32 * LANE_W;
         let mut clicked: Option<usize> = None;
         let mut menu: Option<(usize, u8)> = None;
+        let mut compare = None;
         let head_hash = self.branches.iter().find(|b| b.head).map(|b| b.hash.clone()).unwrap_or_default();
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("git-log", self.log_scroll_id));
         if self.scroll_to_sel {
@@ -1264,8 +1326,9 @@ impl GitView {
                 let g = &self.rows[i];
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
                 let p = ui.painter();
-                let selected = matches!(&self.sel, Sel::Commit(h) if h == &c.hash);
-                list_selection(p, rect, &resp, selected, ACCENT());
+                let selected = matches!(&self.sel, Sel::Commit(h) if h == &c.hash) || matches!(&self.sel,Sel::Compare(pair) if pair.target==c.hash);
+                let base = self.compare_anchor.as_ref() == Some(&c.hash) || matches!(&self.sel,Sel::Compare(pair) if pair.base==c.hash);
+                list_selection(p, rect, &resp, selected || base, if base { VIOLET() } else { ACCENT() });
                 let graph_width = gw.min(w * 0.28);
                 let graph_rect = Rect::from_min_size(rect.min, vec2(graph_width, ROW_H));
                 draw_graph_row(&p.with_clip_rect(graph_rect), rect, g, c.parents.len() > 1, c.hash == head_hash);
@@ -1347,6 +1410,11 @@ impl GitView {
                         menu = Some((i, 1));
                         ui.close_menu();
                     }
+                    ui.separator();
+                    if let Some(action) = history_compare::menu(ui, &c.hash, self.compare_anchor.as_deref()) {
+                        compare = Some((c.hash.clone(), action));
+                    }
+                    ui.separator();
                     if ui.button(t("检出此提交…")).clicked() {
                         menu = Some((i, 2));
                         ui.close_menu();
@@ -1368,6 +1436,10 @@ impl GitView {
                 ui.ctx().request_repaint_after(delay);
             }
             self.select_commit(&hash);
+        }
+        if let Some((hash, action)) = compare {
+            self.compare_action(hash, action);
+            return;
         }
         if menu.is_some() {
             self.history_click = None;
@@ -1408,6 +1480,7 @@ impl GitView {
         let mut open: Option<(String, Option<String>)> = None;
         let mut jump: Option<String> = None;
         let mut cmp: Option<git::FileChange> = None;
+        let mut compare = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new()
                 .inner_margin(egui::Margin {
@@ -1437,6 +1510,9 @@ impl GitView {
                             ui.ctx().copy_text(c.hash.clone());
                             self.events.push(GitEvt::Toast(t("已复制"), OK()));
                         }
+                        ui.menu_button(t("比较"), |ui| {
+                            compare = history_compare::menu(ui, hash, self.compare_anchor.as_deref());
+                        });
                         if ui.small_button(t("检出此提交…")).clicked() {
                             self.request_history_checkout(c.hash.clone());
                         }
@@ -1527,6 +1603,10 @@ impl GitView {
             } else {
                 self.toast(t("父提交不在当前列表里（可能被筛选掉了）"), WARN());
             }
+        }
+        if let Some(action) = compare {
+            self.compare_action(hash.to_owned(), action);
+            return;
         }
         if let Some((path, _)) = open {
             let title = c.subject.clone();
@@ -1722,7 +1802,7 @@ impl GitView {
         diff.loading = true;
         self.diff_gen += 1;
         let g = self.diff_gen;
-        self.spawn(move |r| Msg::Diff(g, git::worktree_diff(&r, &file)));
+        self.spawn(move |r| Msg::Diff(g, git::worktree_diff(&r, &file).map(DiffContent::prepare)));
     }
 
     /// 第 k 块的补丁（文件头 + 这一块）
@@ -1788,16 +1868,18 @@ impl GitView {
         let Some(d) = self.diff.as_ref() else { return };
         let mut back = false;
         let mut to_code: Option<usize> = None;
+        let comparison = matches!(self.sel, Sel::Compare(_));
         let bar = egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let wide = ui.available_width() >= 620.0;
             ui.horizontal(|ui| {
-                if icon_button(ui, Icon::Back, &t("返回提交列表  Esc"), false).clicked() {
+                let back_tip = if comparison { t("提交比较") } else { t("返回提交列表  Esc") };
+                if icon_button(ui, Icon::Back, &back_tip, false).clicked() {
                     back = true;
                 }
                 let name = d.path.rsplit('/').next().unwrap_or(&d.path);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, Icon::Code, &t("在代码查看中打开"), false).clicked() {
+                    if !comparison && icon_button(ui, Icon::Code, &t("在代码查看中打开"), false).clicked() {
                         to_code = Some(d.lines.iter().find_map(|l| (l.kind != DiffKind::Ctx).then_some(l.new).flatten()).unwrap_or(1) as usize);
                     }
                     if wide {
@@ -1907,7 +1989,7 @@ impl GitView {
                                 p.galley(tx, g, TEXT());
                             }
                         }
-                        if resp.double_clicked() {
+                        if !comparison && resp.double_clicked() {
                             if let Some(n) = l.new {
                                 to_code = Some(n as usize);
                             }

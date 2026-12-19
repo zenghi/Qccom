@@ -167,12 +167,21 @@ impl Panel {
                 self.load();
                 return;
             }
-            let mut list = egui::ScrollArea::vertical().id_salt("git-recovery-list").auto_shrink([false, false]);
+            let mut list = egui::ScrollArea::vertical().id_salt("git-recovery-list").auto_shrink([false, trees]);
             if modified {
                 self.filter();
                 list = list.vertical_scroll_offset(0.);
             }
-            let reserved = if trees { 233. } else { 167. };
+            // Leave the preview button in view when a translated form wraps.
+            let reserved = if trees {
+                if ui.available_width() < 500. {
+                    332.
+                } else {
+                    280.
+                }
+            } else {
+                185.
+            };
             let room = (height - reserved - if self.notice.is_some() { 25. } else { 0. }).max(92.);
             if self.matches.is_empty() {
                 let note = if !trees && self.data.rows.is_empty() {
@@ -221,7 +230,7 @@ impl Panel {
                 } else {
                     format!("recover/{}", short(&self.draft.source))
                 };
-                let width = (ui.available_width() - 135.).max(80.);
+                let width = (ui.available_width() - 174.).clamp(80., 540.);
                 ui.add(egui::TextEdit::singleline(&mut self.draft.branch).hint_text(hint).desired_width(width));
                 preview = primary(ui, if trees { t("预览工作树") } else { t("预览恢复") });
             });
@@ -340,7 +349,7 @@ fn worktree_form(ui: &mut Ui, root: &Path, draft: &mut Draft, branches: &[Branch
         ui.add(
             egui::TextEdit::singleline(&mut draft.source)
                 .hint_text(t("分支名或提交哈希"))
-                .desired_width(ui.available_width().max(92.)),
+                .desired_width((ui.available_width() - 20.).clamp(92., 640.)),
         );
     });
     if let Some(path) = &mut draft.destination {
@@ -353,7 +362,7 @@ fn worktree_form(ui: &mut Ui, root: &Path, draft: &mut Draft, branches: &[Branch
                     *path = dir.join(leaf).display().to_string();
                 }
             }
-            ui.add(egui::TextEdit::singleline(path).desired_width(ui.available_width().max(92.)));
+            ui.add(egui::TextEdit::singleline(path).desired_width((ui.available_width() - 20.).clamp(92., 640.)));
         });
     }
 }

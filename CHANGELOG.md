@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.6
+
+- Add Graphite, Dusk Rose, Glacier and Celadon themes with previews. Match editor backgrounds and syntax colors to the theme while keeping custom colors.
+- Refine classic serial controls with direct connect, visible pause status, previous and next search results, filtered line counts and a clear path back to the complete log.
+- Reveal active code tabs, highlight the caret in the minimap and keep F1 matches visible on long lines. Improve branch names, filtered history, commit selection and staging feedback in Git.
+- Drag the terminal scroll bar, see the distance from live output and jump back to the latest line. Improve SSH session tabs and saved host filtering.
+- Validate MQTT subscription filters and keep recent topics stable during bursts. Add BLE signal presets, device counts, copy actions and search in long GATT lists.
+
 ## 2.1.5
 
 - Restore keyboard focus when manually reconnecting in serial terminal mode. Use BS (0x08) by default for switch consoles, remember DEL (0x7F) per port, and send the alternate byte with Ctrl+Backspace. Local shells and SSH retain DEL.

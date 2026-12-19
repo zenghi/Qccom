@@ -2473,12 +2473,16 @@ impl CodeView {
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| root.to_string_lossy().to_string());
-            ui.label(RichText::new(name.to_uppercase()).font(FontId::new(11.5, bold())).color(TEXT2()))
-                .on_hover_text(root.to_string_lossy());
-            if !self.git_branch.is_empty() {
+            let width = ui.available_width();
+            let with_branch = !self.git_branch.is_empty() && width >= 128.;
+            let title = egui::Label::new(RichText::new(name.to_uppercase()).font(FontId::new(11.5, bold())).color(TEXT2())).truncate();
+            let title_width = if with_branch { width * 0.48 } else { width };
+            ui.add_sized(vec2(title_width, 20.), title.halign(egui::Align::Min)).on_hover_text(root.to_string_lossy());
+            if with_branch {
                 let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                 draw_icon(ui.painter(), r, Icon::Branch, VIOLET());
-                ui.label(RichText::new(&self.git_branch).font(FontId::new(11.0, FontFamily::Monospace)).color(VIOLET()));
+                ui.add(egui::Label::new(RichText::new(&self.git_branch).font(FontId::new(11.0, FontFamily::Monospace)).color(VIOLET())).truncate())
+                    .on_hover_text(&self.git_branch);
             }
         });
         ui.add_space(4.0);
@@ -3056,22 +3060,19 @@ impl CodeView {
                         let dir = h.path.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                         let p = ui.painter_at(r);
-                        if resp.hovered() {
-                            p.rect_filled(r, 0.0, tint(6));
-                        }
+                        p.rect_filled(r.shrink2(vec2(4.0, 0.0)), 4.0, if resp.hovered() { BG3() } else { BG2() });
                         chevron(&p, pos2(r.left() + 14.0, r.center().y), !collapsed, TEXT3());
                         file_badge(&p, pos2(r.left() + 30.0, r.center().y), &name);
-                        let g = p.layout_no_wrap(name.clone(), FontId::proportional(12.5), TEXT());
-                        let w = g.size().x;
+                        let cnt = p.layout_no_wrap(n.to_string(), FontId::new(10.5, mono_bold()), ACCENT());
+                        let chip = Rect::from_min_size(pos2(r.right() - cnt.size().x - 21.0, r.center().y - 8.0), vec2(cnt.size().x + 12.0, 16.0));
+                        p.rect_filled(chip, 5.0, ACCENT().gamma_multiply(0.12));
+                        p.galley(chip.center() - cnt.size() * 0.5, cnt, ACCENT());
+                        let mut job = egui::text::LayoutJob::simple_singleline(name, FontId::proportional(12.5), TEXT());
+                        job.append(&dir, 7.0, egui::TextFormat::simple(FontId::proportional(11.0), TEXT3()));
+                        job.wrap = egui::text::TextWrapping::truncate_at_width((chip.left() - r.left() - 48.0).max(0.0));
+                        let g = ui.fonts(|f| f.layout_job(job));
                         p.galley(pos2(r.left() + 42.0, r.center().y - g.size().y / 2.0), g, TEXT());
-                        let cnt = p.layout_no_wrap(n.to_string(), FontId::new(10.5, FontFamily::Monospace), TEXT3());
-                        let cw = cnt.size().x;
-                        p.galley(pos2(r.right() - 10.0 - cw, r.center().y - cnt.size().y / 2.0), cnt, TEXT3());
-                        // 路径太长时截断，不压到右边的计数
-                        let mut job = egui::text::LayoutJob::simple_singleline(dir.clone(), FontId::proportional(11.0), TEXT3());
-                        job.wrap = egui::text::TextWrapping::truncate_at_width((r.right() - 18.0 - cw - (r.left() + 48.0 + w)).max(0.0));
-                        let dg = ui.fonts(|f| f.layout_job(job));
-                        p.galley(pos2(r.left() + 48.0 + w, r.center().y - dg.size().y / 2.0), dg, TEXT3());
+                        let resp = resp.on_hover_text(h.path.to_string_lossy());
                         if resp.clicked() {
                             toggle = Some(h.path.clone());
                         }
@@ -3155,8 +3156,8 @@ impl CodeView {
                         0.0,
                         egui::TextFormat {
                             font_id: font.clone(),
-                            color: TEXT(),
-                            background: WARN().gamma_multiply(0.35),
+                            color: FIND_FG(),
+                            background: FIND_BG(),
                             ..Default::default()
                         },
                     );
@@ -3170,8 +3171,11 @@ impl CodeView {
                     FontId::new(10.5, FontFamily::Monospace),
                     TEXT3(),
                 );
-                p.galley(pos2(r.left() + 38.0, r.center().y - g.size().y / 2.0), g, TEXT());
-                if resp.clicked() {
+                // A long prefix should not push the actual match off the right edge.
+                let snippet = Rect::from_min_max(r.min + vec2(38.0, 0.0), r.max - vec2(8.0, 0.0));
+                let shift = search_hit_offset(&g, txt, (a, e), snippet.width());
+                p.with_clip_rect(snippet).galley(pos2(snippet.left() - shift, r.center().y - g.size().y / 2.0), g, TEXT());
+                if resp.on_hover_text(txt).clicked() {
                     open = Some((root.join(&h.path), h.line as usize));
                 }
             }
@@ -3776,30 +3780,84 @@ impl CodeView {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         ui.painter().rect_filled(bar, 0.0, BG1());
         ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, st(1.0, LINE()));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar));
         let mut close = None;
         let mut activate = None;
+        // Measure once so the list of open documents only takes space on overflow.
+        let max_label = (bar.width() - 128.0).clamp(48.0, 210.0);
+        let labels: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, doc)| {
+                let name = if doc.virt {
+                    doc.rel.clone()
+                } else {
+                    doc.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                };
+                let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), FontId::proportional(12.5), if i == self.active { TEXT() } else { TEXT2() });
+                job.wrap = egui::text::TextWrapping::truncate_at_width(max_label);
+                (name, ui.fonts(|f| f.layout_job(job)))
+            })
+            .collect();
+        let overflow = self.tabs.len() > 1 && labels.iter().map(|(_, g)| g.size().x + 64.0).sum::<f32>() > bar.width();
+        let mut viewport = bar;
+        let reveal_id = ui.make_persistent_id("tab-reveal");
+        if overflow {
+            let menu_rect = Rect::from_min_max(pos2((bar.right() - 62.0).max(bar.left()), bar.top()), bar.max);
+            viewport.max.x = menu_rect.left();
+            let mut picker = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("tab-picker")
+                    .max_rect(menu_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            picker.painter().vline(menu_rect.left(), menu_rect.y_range(), st(1.0, LINE()));
+            picker.add_space(5.0);
+            let button = picker.menu_button(format!("{} ▾", self.tabs.len()), |ui| {
+                ui.set_width((ui.ctx().screen_rect().width() - 48.0).clamp(120.0, 380.0));
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for (i, doc) in self.tabs.iter().enumerate() {
+                        let text = if doc.dirty() {
+                            RichText::new(format!("●  {}", doc.rel)).color(WARN())
+                        } else {
+                            RichText::new(&doc.rel)
+                        };
+                        let row = egui::Button::new(text).truncate().selected(i == self.active).frame(false);
+                        if ui.add_sized([ui.available_width(), 24.0], row).on_hover_text(&doc.rel).clicked() {
+                            activate = Some(i);
+                            ui.close_menu();
+                        }
+                    }
+                });
+            });
+            button.response.on_hover_text(t("已打开的文件"));
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
+        child.shrink_clip_rect(viewport);
+        // Keep keyboard/F1 navigation visible without fighting manual scrolling.
+        let active_key = egui::Id::new((self.active, self.tabs.get(self.active).map(|d| &d.path), viewport.width().round() as i32));
+        let reveal_active = ui.data_mut(|d| {
+            let changed = d.get_temp::<egui::Id>(reveal_id) != Some(active_key);
+            d.insert_temp(reveal_id, active_key);
+            changed
+        });
         let mut rects: Vec<Rect> = vec![];
         let mut drag_start = None;
         let mut menu: Option<(usize, u8)> = None;
         let mut cmp: Option<(usize, Option<usize>)> = None;
         let mut cmp_saved: Option<usize> = None;
         let mut cmp_head: Option<usize> = None;
-        let others: Vec<(String, bool)> = self.tabs.iter().map(|d| (d.rel.clone(), d.virt)).collect();
         let split_other = self.split.as_ref().map(|s| s.other.clone());
         egui::ScrollArea::horizontal()
             .id_salt("code-tabs")
+            .min_scrolled_width(0.0)
+            .animated(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut child, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     for (i, d) in self.tabs.iter().enumerate() {
-                        let name = if d.virt {
-                            d.rel.clone()
-                        } else {
-                            d.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
-                        };
-                        let g = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(12.5), TEXT());
+                        let (name, g) = &labels[i];
                         let w = g.size().x + 64.0;
                         let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click_and_drag());
                         rects.push(r);
@@ -3807,16 +3865,20 @@ impl CodeView {
                             drag_start = Some(i);
                         }
                         let on = i == self.active;
+                        if on && reveal_active && overflow {
+                            resp.scroll_to_me(None);
+                        }
                         let p = ui.painter();
                         if on {
                             p.rect_filled(r, 0.0, BG0());
-                            p.hline(r.x_range(), r.top() + 1.0, st(2.0, ACCENT()));
+                            p.rect_filled(r, 0.0, ACCENT().gamma_multiply(0.055));
+                            p.rect_filled(Rect::from_min_size(r.min + vec2(5.0, 0.0), vec2(w - 10.0, 2.5)), 1.0, ACCENT());
                         } else if resp.hovered() {
-                            p.rect_filled(r, 0.0, BG2());
+                            p.rect_filled(r.shrink2(vec2(3.0, 4.0)), R_WIDGET, BG2());
                         }
-                        p.vline(r.right() - 0.5, r.y_range(), st(1.0, LINE()));
-                        file_badge(p, pos2(r.left() + 16.0, r.center().y), &name);
-                        p.galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, if on { TEXT() } else { TEXT2() });
+                        p.vline(r.right() - 0.5, r.y_range().shrink(8.0), st(1.0, LINE()));
+                        file_badge(p, pos2(r.left() + 16.0, r.center().y), name);
+                        p.galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g.clone(), TEXT());
                         let xr = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(16.0, 16.0));
                         let xh = ui.rect_contains_pointer(xr);
                         if split_other.as_ref() == Some(&d.path) {
@@ -3841,7 +3903,13 @@ impl CodeView {
                         if resp.middle_clicked() {
                             close = Some(i);
                         }
-                        resp.on_hover_text(&d.rel).context_menu(|ui| {
+                        resp.on_hover_ui(|ui| {
+                            ui.label(if xh { t("关闭标签页") } else { &d.rel });
+                            if d.dirty() {
+                                ui.colored_label(WARN(), t("未保存"));
+                            }
+                        })
+                        .context_menu(|ui| {
                             ui.set_min_width(180.0);
                             for (k, label) in [
                                 (0u8, t("关闭")),
@@ -3870,15 +3938,15 @@ impl CodeView {
                                             ui.close_menu();
                                         }
                                         ui.separator();
-                                        for (j, o) in others.iter().enumerate() {
-                                            if j != i && !o.1 {
-                                                if ui.button(&o.0).clicked() {
+                                        for (j, o) in self.tabs.iter().enumerate() {
+                                            if j != i && !o.virt {
+                                                if ui.button(&o.rel).clicked() {
                                                     cmp = Some((i, Some(j)));
                                                     ui.close_menu();
                                                 }
                                             }
                                         }
-                                        if others.len() > 1 {
+                                        if self.tabs.len() > 1 {
                                             ui.separator();
                                         }
                                         if ui.button(t("选择文件…")).clicked() {
@@ -3924,6 +3992,7 @@ impl CodeView {
             }
         }
         if let Some(i) = activate {
+            ui.data_mut(|d| d.remove::<egui::Id>(reveal_id));
             self.active = i;
             self.hover = None;
         }
@@ -4987,12 +5056,15 @@ fn hover_card(ctx: &egui::Context, word: &str, at: Rect, idx: Option<&Index>, do
 
 pub(crate) fn tree_row(ui: &mut Ui, depth: usize, name: &str, note: Option<&str>, dir: bool, open: Option<bool>, active: bool, mark: Option<char>) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
+    if !ui.is_rect_visible(r) {
+        return resp;
+    }
     let p = ui.painter();
     if active {
-        p.rect_filled(r, 0.0, ACCENT().gamma_multiply(0.12));
-        p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, ACCENT());
+        p.rect_filled(r.shrink2(vec2(4.0, 0.0)), R_WIDGET, ACCENT().gamma_multiply(if resp.hovered() { 0.18 } else { 0.12 }));
+        p.rect_filled(Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(2.5, r.height() - 8.0)), 1.0, ACCENT());
     } else if resp.hovered() {
-        p.rect_filled(r, 0.0, tint(7));
+        p.rect_filled(r.shrink2(vec2(4.0, 0.0)), R_WIDGET, BG2());
     }
     // 缩进参考线
     for k in 0..depth {
@@ -5019,12 +5091,15 @@ pub(crate) fn tree_row(ui: &mut Ui, depth: usize, name: &str, note: Option<&str>
         Some('◆') => Some(ACCENT()),
         _ => None,
     };
-    let g = p.layout_no_wrap(name.to_string(), FontId::proportional(12.5), mc.unwrap_or(if active { TEXT() } else { TEXT2() }));
-    let gw = g.size().x;
-    p.galley(pos2(x + 33.0, r.center().y - g.size().y / 2.0), g, TEXT());
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(12.5), mc.unwrap_or(if active { TEXT() } else { TEXT2() }));
     if let Some(n) = note {
-        p.text(pos2(x + 40.0 + gw, r.center().y), Align2::LEFT_CENTER, n, FontId::proportional(11.0), TEXT3());
+        job.append(n, 7.0, egui::TextFormat::simple(FontId::proportional(11.0), TEXT3()));
     }
+    let label_right = r.right() - if mc.is_some() { 28.0 } else { 8.0 };
+    job.wrap = egui::text::TextWrapping::truncate_at_width((label_right - x - 33.0).max(0.0));
+    let g = ui.fonts(|f| f.layout_job(job));
+    let truncated = g.elided;
+    p.galley(pos2(x + 33.0, r.center().y - g.size().y / 2.0), g, TEXT());
     if let (Some(c), Some(m)) = (mc, mark) {
         if m == '•' {
             p.circle_filled(pos2(r.right() - 14.0, r.center().y), 3.0, c);
@@ -5043,7 +5118,29 @@ pub(crate) fn tree_row(ui: &mut Ui, depth: usize, name: &str, note: Option<&str>
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp
+    if truncated {
+        resp.on_hover_ui(|ui| {
+            ui.label(name);
+            if let Some(n) = note {
+                ui.weak(n);
+            }
+        })
+    } else {
+        resp
+    }
+}
+
+fn search_hit_offset(g: &egui::Galley, text: &str, (a, b): (usize, usize), width: f32) -> f32 {
+    if g.size().x <= width || width <= 0.0 {
+        return 0.0;
+    }
+    let x = |i| g.pos_from_ccursor(egui::text::CCursor::new(i)).left();
+    let chars = text[..a].chars().count();
+    let start = x(chars);
+    let end = x(chars + text[a..b].chars().count());
+    // Show the complete hit when it fits and its beginning when it does not.
+    let context = (width - (end - start)).clamp(0.0, width / 3.0);
+    (start - context).clamp(0.0, g.size().x - width)
 }
 
 fn search_result_list(ui: &mut Ui, count: usize, query_id: egui::Id, render: impl FnOnce(&mut Ui, std::ops::Range<usize>)) {
@@ -5408,6 +5505,39 @@ mod close_tests {
     }
 
     #[test]
+    fn overflow_tabs_follow_the_active_document_in_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut code = CodeView::new(CodeSettings::default());
+        for i in 0..6 {
+            let path = dir.path().join(format!("driver_{i}.c"));
+            std::fs::write(&path, "int i;").unwrap();
+            code.tabs.push(Doc::load(&path, dir.path()).unwrap());
+        }
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let draw = |code: &mut CodeView| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(288.0, 120.0))),
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| code.tab_bar(ui));
+            })
+        };
+        for i in [0, 5, 0] {
+            code.active = i;
+            let _ = draw(&mut code);
+            let output = draw(&mut code);
+            let name = format!("driver_{i}.c");
+            assert!(
+                output.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(text) if text.galley.job.text == name
+                && s.clip_rect.contains(text.pos + text.galley.size()*0.5))),
+                "{name} should be visible"
+            );
+        }
+    }
+
+    #[test]
     fn closing_the_last_c_tab_during_paint_leaves_the_viewer_usable() {
         let path = std::env::temp_dir().join(format!("qccom-last-tab-{}.c", std::process::id()));
         std::fs::write(&path, "int main(void) { return 0; }\n").unwrap();
@@ -5480,6 +5610,26 @@ mod search_scroll_tests {
             }
         }
         (more, hits)
+    }
+
+    #[test]
+    fn long_search_lines_keep_the_match_visible_after_a_utf8_prefix() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let prefix = "信号 UART ".repeat(40);
+            for (hit, suffix) in [("baud", ""), ("serial_config", " long trailing text"), ("012345678901234567890123456789", "")] {
+                let text = format!("{prefix}{hit}{suffix}");
+                let g = ctx.fonts(|f| f.layout_no_wrap(text.clone(), FontId::monospace(12.0), TEXT()));
+                let shift = search_hit_offset(&g, &text, (prefix.len(), prefix.len() + hit.len()), 110.0);
+                let x = |i| g.pos_from_ccursor(egui::text::CCursor::new(i)).left();
+                let left = x(prefix.chars().count());
+                let right = x(prefix.chars().count() + hit.chars().count());
+                assert!(shift > 0.0 && shift <= left + 0.1);
+                assert!(right - shift <= 110.1 || (left - shift).abs() < 0.1);
+                assert_eq!(search_hit_offset(&g, &text, (0, "信号".len()), 110.0), 0.0);
+            }
+        });
     }
 
     #[test]

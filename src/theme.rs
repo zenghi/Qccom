@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 /// 一套界面配色。深色靠底色深浅和细分隔线分层，浅色反过来用白卡片 + 浅灰面板。
 pub struct Palette {
+    pub light: bool,
     pub bg0: Color32,
     pub bg1: Color32,
     pub bg2: Color32,
@@ -37,6 +38,7 @@ pub struct Palette {
 }
 
 pub const DARK: Palette = Palette {
+    light: false,
     bg0: Color32::from_rgb(0x0d, 0x11, 0x18),
     bg1: Color32::from_rgb(0x13, 0x19, 0x23),
     bg2: Color32::from_rgb(0x1a, 0x22, 0x30),
@@ -61,6 +63,7 @@ pub const DARK: Palette = Palette {
 };
 
 pub const LIGHT: Palette = Palette {
+    light: true,
     bg0: Color32::from_rgb(0xff, 0xff, 0xff),
     bg1: Color32::from_rgb(0xf2, 0xf5, 0xf9),
     bg2: Color32::from_rgb(0xff, 0xff, 0xff),
@@ -172,37 +175,136 @@ const LINEN: Palette = Palette {
     ..LIGHT
 };
 
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-const PALETTES: [&Palette; 6] = [&DARK, &LIGHT, &INDIGO, &AMBER, &PINE, &LINEN];
-const MODES: [&str; 6] = ["dark", "light", "indigo", "amber", "pine", "linen"];
+const GRAPHITE: Palette = Palette {
+    bg0: Color32::from_rgb(0x10, 0x11, 0x13),
+    bg1: Color32::from_rgb(0x18, 0x1a, 0x1d),
+    bg2: Color32::from_rgb(0x22, 0x25, 0x29),
+    bg3: Color32::from_rgb(0x30, 0x34, 0x39),
+    line: Color32::from_rgb(0x37, 0x3b, 0x40),
+    line_hi: Color32::from_rgb(0x53, 0x5a, 0x61),
+    text: Color32::from_rgb(0xf1, 0xf4, 0xf6),
+    text2: Color32::from_rgb(0xc3, 0xc9, 0xce),
+    text3: Color32::from_rgb(0x9a, 0xa2, 0xab),
+    log_text: Color32::from_rgb(0xe0, 0xe4, 0xe7),
+    accent: Color32::from_rgb(0xc2, 0xe7, 0x79),
+    on_accent: Color32::from_rgb(0x1a, 0x26, 0x0c),
+    violet: Color32::from_rgb(0xc7, 0xb1, 0xff),
+    ok: Color32::from_rgb(0x61, 0xdc, 0xb7),
+    warn: Color32::from_rgb(0xff, 0xc1, 0x6b),
+    err: Color32::from_rgb(0xff, 0x8d, 0x83),
+    debug: Color32::from_rgb(0x87, 0xbf, 0xfa),
+    trace: Color32::from_rgb(0x99, 0xa4, 0xab),
+    ..DARK
+};
 
-pub fn choices() -> [(&'static str, &'static str); 7] {
+const ORCHID: Palette = Palette {
+    bg0: Color32::from_rgb(0x19, 0x15, 0x21),
+    bg1: Color32::from_rgb(0x22, 0x1d, 0x2e),
+    bg2: Color32::from_rgb(0x30, 0x28, 0x3e),
+    bg3: Color32::from_rgb(0x41, 0x35, 0x4d),
+    line: Color32::from_rgb(0x43, 0x39, 0x50),
+    line_hi: Color32::from_rgb(0x65, 0x54, 0x73),
+    text: Color32::from_rgb(0xf7, 0xf0, 0xfc),
+    text2: Color32::from_rgb(0xd2, 0xc5, 0xe0),
+    text3: Color32::from_rgb(0xac, 0x9c, 0xbe),
+    log_text: Color32::from_rgb(0xe9, 0xdd, 0xf5),
+    accent: Color32::from_rgb(0xf5, 0xa4, 0xc1),
+    on_accent: Color32::from_rgb(0x38, 0x13, 0x2b),
+    violet: Color32::from_rgb(0xbb, 0xa7, 0xff),
+    ok: Color32::from_rgb(0x67, 0xd6, 0xbf),
+    warn: Color32::from_rgb(0xf4, 0xc8, 0x82),
+    err: Color32::from_rgb(0xff, 0x95, 0x84),
+    debug: Color32::from_rgb(0x86, 0xc9, 0xfb),
+    trace: Color32::from_rgb(0xad, 0xa0, 0xc2),
+    ..DARK
+};
+
+const GLACIER: Palette = Palette {
+    bg0: Color32::from_rgb(0xfa, 0xfd, 0xff),
+    bg1: Color32::from_rgb(0xec, 0xf3, 0xfb),
+    bg2: Color32::from_rgb(0xff, 0xff, 0xff),
+    bg3: Color32::from_rgb(0xdc, 0xe9, 0xfb),
+    line: Color32::from_rgb(0xcf, 0xdd, 0xee),
+    line_hi: Color32::from_rgb(0xa3, 0xba, 0xd9),
+    text: Color32::from_rgb(0x14, 0x28, 0x49),
+    text2: Color32::from_rgb(0x30, 0x4e, 0x72),
+    text3: Color32::from_rgb(0x50, 0x67, 0x83),
+    log_text: Color32::from_rgb(0x19, 0x33, 0x52),
+    accent: Color32::from_rgb(0x23, 0x5a, 0xb9),
+    on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
+    violet: Color32::from_rgb(0x69, 0x42, 0xb0),
+    ok: Color32::from_rgb(0x09, 0x69, 0x4f),
+    warn: Color32::from_rgb(0x8f, 0x51, 0x08),
+    err: Color32::from_rgb(0xb5, 0x2f, 0x4c),
+    debug: Color32::from_rgb(0x16, 0x59, 0x99),
+    trace: Color32::from_rgb(0x51, 0x68, 0x84),
+    ..LIGHT
+};
+
+const CELADON: Palette = Palette {
+    bg0: Color32::from_rgb(0xfb, 0xfd, 0xf9),
+    bg1: Color32::from_rgb(0xeb, 0xf3, 0xee),
+    bg2: Color32::from_rgb(0xff, 0xff, 0xfe),
+    bg3: Color32::from_rgb(0xdc, 0xec, 0xe2),
+    line: Color32::from_rgb(0xd1, 0xe0, 0xd7),
+    line_hi: Color32::from_rgb(0xa6, 0xc2, 0xb2),
+    text: Color32::from_rgb(0x1c, 0x35, 0x2e),
+    text2: Color32::from_rgb(0x37, 0x57, 0x49),
+    text3: Color32::from_rgb(0x50, 0x6c, 0x5f),
+    log_text: Color32::from_rgb(0x23, 0x3f, 0x37),
+    accent: Color32::from_rgb(0x12, 0x65, 0x4c),
+    on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
+    violet: Color32::from_rgb(0x75, 0x47, 0x9c),
+    ok: Color32::from_rgb(0x11, 0x68, 0x45),
+    warn: Color32::from_rgb(0x90, 0x50, 0x00),
+    err: Color32::from_rgb(0xaf, 0x38, 0x40),
+    debug: Color32::from_rgb(0x22, 0x5d, 0x93),
+    trace: Color32::from_rgb(0x53, 0x6b, 0x61),
+    ..LIGHT
+};
+
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+// Keep the persisted mode, preview and localized name in the same registry.
+// The first two entries are also used for the operating system defaults.
+pub(crate) const THEMES: [(&str, &Palette, &str); 10] = [
+    ("dark", &DARK, "深色"),
+    ("light", &LIGHT, "浅色"),
+    ("indigo", &INDIGO, "靛蓝"),
+    ("amber", &AMBER, "黑金"),
+    ("pine", &PINE, "松石"),
+    ("linen", &LINEN, "暖瓷"),
+    ("graphite", &GRAPHITE, "曜石"),
+    ("orchid", &ORCHID, "暮樱"),
+    ("glacier", &GLACIER, "冰川"),
+    ("celadon", &CELADON, "青瓷"),
+];
+
+pub fn choices() -> [(&'static str, &'static str); THEMES.len() + 1] {
     use crate::i18n::t;
-    [
-        ("system", t("跟随系统")),
-        ("dark", t("深色")),
-        ("light", t("浅色")),
-        ("indigo", t("靛蓝")),
-        ("amber", t("黑金")),
-        ("pine", t("松石")),
-        ("linen", t("暖瓷")),
-    ]
+    std::array::from_fn(|index| {
+        if index == 0 {
+            ("system", t("跟随系统"))
+        } else {
+            let (mode, _, name) = THEMES[index - 1];
+            (mode, t(name))
+        }
+    })
 }
 
 fn palette_index(mode: &str) -> Option<usize> {
-    MODES.iter().position(|&name| name == mode)
+    THEMES.iter().position(|&(name, _, _)| name == mode)
 }
 
 pub fn sample(mode: &str) -> Option<&'static Palette> {
-    palette_index(mode).map(|i| PALETTES[i])
+    palette_index(mode).map(|i| THEMES[i].1)
 }
 
 pub fn is_light() -> bool {
-    matches!(ACTIVE.load(Ordering::Relaxed), 1 | 5)
+    pal().light
 }
 
 pub fn pal() -> &'static Palette {
-    PALETTES[ACTIVE.load(Ordering::Relaxed)]
+    THEMES[ACTIVE.load(Ordering::Relaxed)].1
 }
 
 pub fn shared_mode() -> String {
@@ -287,7 +389,7 @@ pub fn apply(ctx: &egui::Context, font_size: f32, mode: &str) {
     v.faint_bg_color = BG2();
     v.code_bg_color = BG2();
     v.hyperlink_color = ACCENT();
-    v.selection.bg_fill = ACCENT().gamma_multiply(0.28);
+    v.selection.bg_fill = ACCENT().gamma_multiply(if light { 0.18 } else { 0.24 });
     v.selection.stroke = st(1.0, ACCENT());
     v.window_stroke = st(1.0, LINE_HI());
     v.menu_corner_radius = R_CARD;
@@ -319,19 +421,19 @@ pub fn apply(ctx: &egui::Context, font_size: f32, mode: &str) {
     w.inactive.weak_bg_fill = BG2();
     w.inactive.bg_stroke = st(1.0, LINE().lerp_to_gamma(LINE_HI(), 0.32));
     w.inactive.fg_stroke = st(1.0, TEXT());
-    w.hovered.bg_fill = BG3();
-    w.hovered.weak_bg_fill = BG3();
+    w.hovered.bg_fill = BG3().lerp_to_gamma(ACCENT(), 0.055);
+    w.hovered.weak_bg_fill = w.hovered.bg_fill;
     w.hovered.bg_stroke = st(1.0, LINE_HI().lerp_to_gamma(ACCENT(), 0.42));
     w.hovered.fg_stroke = st(1.0, TEXT());
     w.hovered.expansion = 0.0;
     w.active.bg_fill = BG3().lerp_to_gamma(ACCENT(), 0.14);
-    w.active.weak_bg_fill = BG3();
+    w.active.weak_bg_fill = w.active.bg_fill;
     w.active.bg_stroke = st(1.0, ACCENT().gamma_multiply(0.8));
     w.active.fg_stroke = st(1.0, TEXT());
     w.active.expansion = 0.0;
-    w.open.bg_fill = BG3();
-    w.open.weak_bg_fill = BG3();
-    w.open.bg_stroke = st(1.0, LINE_HI());
+    w.open.bg_fill = BG2().lerp_to_gamma(ACCENT(), 0.08);
+    w.open.weak_bg_fill = w.open.bg_fill;
+    w.open.bg_stroke = st(1.0, LINE_HI().lerp_to_gamma(ACCENT(), 0.55));
     w.open.fg_stroke = st(1.0, ACCENT());
     for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
         s.corner_radius = R_WIDGET;
@@ -356,6 +458,9 @@ pub fn apply(ctx: &egui::Context, font_size: f32, mode: &str) {
         s.spacing.scroll = egui::style::ScrollStyle::thin();
         s.spacing.scroll.bar_width = 7.;
         s.spacing.scroll.floating_width = 3.;
+        s.spacing.scroll.dormant_handle_opacity = 0.36;
+        s.spacing.scroll.active_handle_opacity = 0.64;
+        s.spacing.scroll.interact_handle_opacity = 0.92;
         s.interaction.selectable_labels = false;
         s.text_styles = [
             (TextStyle::Heading, FontId::new(15.0, bold())),
@@ -754,7 +859,9 @@ mod tests {
 
 #[test]
 fn all_theme_previews_have_readable_text_and_actions() {
-    for mode in MODES {
+    for (mode, _, name) in THEMES {
+        assert_eq!(THEMES.iter().filter(|v| v.0 == mode).count(), 1);
+        assert!(!name.is_empty());
         let pal = sample(mode).unwrap();
         for (fg, bg) in [(pal.text, pal.bg1), (pal.text2, pal.bg2), (pal.text3, pal.bg1), (pal.on_accent, pal.accent), (pal.accent, pal.bg0)] {
             assert!(contrast(luminance(fg), luminance(bg)) >= 4.5, "{mode} {fg:?} {bg:?}");

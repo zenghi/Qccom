@@ -116,6 +116,8 @@ pub(super) struct Panel {
     remember: bool,
     sub_level: u8,
     recent: VecDeque<(String, u64)>,
+    // Freeze rows while the menu is open so an RX burst cannot move a topic under the pointer.
+    recent_menu: Option<Vec<(String, u64)>>,
     refreshed: Option<Instant>,
     error: Option<String>,
 }
@@ -123,6 +125,7 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn clear_topics(&mut self) {
         self.recent.clear();
+        self.recent_menu = None;
     }
     pub(super) fn endpoint_changed(&mut self) {
         self.remember = false;
@@ -183,6 +186,17 @@ impl Panel {
     }
 }
 
+/// Keep both the root and the distinguishing tail of a long MQTT path.
+fn topic_label(topic: &str, limit: usize) -> String {
+    let n = limit.max(5);
+    if topic.chars().nth(n).is_none() {
+        return topic.to_owned();
+    }
+    let left = n / 3;
+    let tail: String = topic.chars().rev().take(n - left - 1).collect();
+    format!("{}…{}", topic.chars().take(left).collect::<String>(), tail.chars().rev().collect::<String>())
+}
+
 impl App {
     /// Route diagram for the idle pane. No extra textures, timers or background animation.
     pub(super) fn mqtt_empty(&self, p: &egui::Painter, rect: Rect) {
@@ -213,24 +227,14 @@ impl App {
                     p.circle_filled(c + vec2(sign * 64., y * 0.82), 2., col);
                 }
             }
-            let base = Rect::from_center_size(c, vec2(52., 52.));
-            p.add(
-                epaint::Shadow {
-                    offset: [0, 5],
-                    blur: 15,
-                    spread: 0,
-                    color: shade(66),
-                }
-                .as_shape(base, 14.),
-            );
-            p.rect(base, 14., BG2(), st(1., LINE_HI()), egui::StrokeKind::Inside);
-            p.rect(base.shrink(4.), 11., ACCENT().gamma_multiply(0.07), st(1., ACCENT().gamma_multiply(0.22)), egui::StrokeKind::Inside);
-            protocol_icon(&p, c, toolbox::Tool::Mqtt, ACCENT());
+            protocol_badge(&p, c, toolbox::Tool::Mqtt);
         }
         let label = if self.connected.is_some() {
             t("已连接，等待数据")
         } else if self.conn.is_some() {
             t("正在连接…")
+        } else if self.reconnect.is_some() {
+            t("等待自动重连…")
         } else {
             t("准备就绪")
         };
@@ -241,7 +245,12 @@ impl App {
         p.text(pos2(c.x, y + 26.), Align2::CENTER_CENTER, truncate(&addr, max), FontId::new(12.5, FontFamily::Monospace), TEXT2());
         if tall {
             let key = self.km.label(Act::Connect);
-            let label = format!("{}  {}     ·     {}  {}", key, t("连接"), t("订阅主题"), cfg.subs.len());
+            let action = if self.conn.is_some() || self.reconnect.is_some() {
+                format!("RX {}   TX {}", self.rx_bytes, self.tx_bytes)
+            } else {
+                format!("{}  {}", key, t("连接"))
+            };
+            let label = format!("{}     ·     {}  {}", action, t("订阅主题"), cfg.subs.len());
             p.text(pos2(c.x, y + 54.), Align2::CENTER_CENTER, label, FontId::proportional(12.), TEXT3());
         }
     }
@@ -267,7 +276,7 @@ impl App {
         self.s.mqtt_last = name.into();
         self.mq.profile = name.into();
         self.sub_input.clear();
-        self.mq.recent.clear();
+        self.mq.clear_topics();
         self.search.clear();
         self.search_hit = None;
         self.filter_only = false;
@@ -380,31 +389,93 @@ impl App {
 
     pub(super) fn mqtt_subscriptions(&mut self, ui: &mut egui::Ui) {
         eyebrow(ui, t("订阅主题"), &tf("{} 个", &[&self.s.net.mqtt.subs.len()]));
-        let mut remove = None;
         let m = &mut self.s.net.mqtt;
+        let input_id = ui.make_persistent_id("mqtt-subscription-entry");
+        let hint = t("订阅主题无效，+ 匹配一层，# 只能放在末层");
+        let mut submit = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            let button = ui.painter().layout_no_wrap(t("订阅").into(), FontId::proportional(13.), TEXT());
+            let w = (ui.available_width() - 76. - button.size().x).max(35.);
+            let field = ui.add_sized(
+                vec2(w, 26.),
+                egui::TextEdit::singleline(&mut self.sub_input)
+                    .id(input_id)
+                    .hint_text("device/+/state")
+                    .font(FontId::new(12., FontFamily::Monospace)),
+            );
+            submit = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.menu_button(format!("Q{}", self.mq.sub_level), |ui| {
+                for level in 0..=2 {
+                    if ui.selectable_value(&mut self.mq.sub_level, level, format!("QoS {level}")).clicked() {
+                        ui.close_menu();
+                    }
+                }
+            });
+            let valid = net::mqtt::valid_topic(self.sub_input.trim(), true);
+            if !valid && !self.sub_input.trim().is_empty() {
+                ui.painter().rect_stroke(field.rect, R_WIDGET, st(1., WARN()), egui::StrokeKind::Inside);
+                field.on_hover_text(hint);
+            }
+            let subscribe = egui::Button::new(RichText::new(t("订阅")).color(if valid { ON_ACCENT() } else { TEXT2() }))
+                .fill(if valid { ACCENT() } else { BG3() })
+                .min_size(vec2(0., 26.));
+            submit |= ui.add_enabled(valid, subscribe).on_disabled_hover_text(hint).clicked();
+        });
+        if submit {
+            let topic = self.sub_input.trim().to_string();
+            if !net::mqtt::valid_topic(&topic, true) {
+                ui.memory_mut(|mem| mem.request_focus(input_id));
+                self.toast(hint, WARN());
+                return;
+            }
+            if !m.subs.contains(&topic) {
+                m.subs.push(topic.clone());
+            }
+            m.sub_qos.insert(topic.clone(), self.mq.sub_level);
+            if let Some(c) = &self.conn {
+                let _ = c.cmd.send(Cmd::Subscribe(topic, self.mq.sub_level));
+            }
+            self.sub_input.clear();
+            ui.memory_mut(|mem| mem.request_focus(input_id));
+        }
+        let mut remove = None;
         for (i, topic) in m.subs.iter().enumerate() {
             let level = m.sub_qos.get(topic).copied().unwrap_or(m.qos).min(2);
-            ui.push_id(("topic", i), |ui| {
+            ui.push_id(("topic", topic), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.;
                     let col = kw_colors()[i % 6];
                     let (r, _) = ui.allocate_exact_size(vec2(3., 16.), Sense::hover());
                     ui.painter().rect_filled(r, 2., col);
-                    let w = (ui.available_width() - 76.).max(35.);
+                    let w = (ui.available_width() - 78.).max(35.);
+                    let label = topic_label(topic, ((w - 10.) / 7.5) as usize);
+                    let chosen = self.sub_input == *topic;
                     let row = ui
-                        .allocate_ui_with_layout(vec2(w, 24.), Layout::left_to_right(Align::Center), |ui| {
-                            ui.set_min_width(w);
-                            ui.add(egui::Label::new(RichText::new(topic).font(FontId::new(12.5, FontFamily::Monospace))).truncate().sense(Sense::click()))
-                        })
-                        .inner
-                        .on_hover_text(topic);
+                        .add_sized(
+                            vec2(w, 26.),
+                            egui::Button::new(RichText::new(label).font(FontId::new(12.5, FontFamily::Monospace)).color(if chosen { ACCENT() } else { TEXT() }))
+                                .truncate()
+                                .selected(chosen),
+                        )
+                        .on_hover_text(format!("{topic} · QoS {level}"));
+                    row.context_menu(|ui| {
+                        if ui.button(t("复制")).clicked() {
+                            ui.ctx().copy_text(topic.clone());
+                            ui.close_menu();
+                        }
+                    });
                     if row.clicked() {
                         self.sub_input.clone_from(topic);
                         self.mq.sub_level = level;
+                        ui.memory_mut(|mem| mem.request_focus(input_id));
                     }
                     ui.menu_button(format!("Q{level}"), |ui| {
                         for q in 0..=2 {
                             if ui.selectable_label(q == level, format!("QoS {q}")).clicked() {
+                                if chosen {
+                                    self.mq.sub_level = q;
+                                }
                                 m.sub_qos.insert(topic.clone(), q);
                                 if let Some(c) = &self.conn {
                                     let _ = c.cmd.send(Cmd::Subscribe(topic.clone(), q));
@@ -425,42 +496,6 @@ impl App {
             if let Some(c) = &self.conn {
                 let _ = c.cmd.send(Cmd::Unsubscribe(topic));
             }
-        }
-        let mut submit = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            let button = ui.painter().layout_no_wrap(t("订阅").into(), FontId::proportional(13.), TEXT());
-            let w = (ui.available_width() - 76. - button.size().x).max(35.);
-            let field = ui.add_sized(
-                vec2(w, 26.),
-                egui::TextEdit::singleline(&mut self.sub_input)
-                    .hint_text("device/+/state")
-                    .font(FontId::new(12., FontFamily::Monospace)),
-            );
-            submit = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            ui.menu_button(format!("Q{}", self.mq.sub_level), |ui| {
-                for level in 0..=2 {
-                    if ui.selectable_value(&mut self.mq.sub_level, level, format!("QoS {level}")).clicked() {
-                        ui.close_menu();
-                    }
-                }
-            });
-            submit |= ui.button(t("订阅")).clicked();
-        });
-        if submit {
-            let topic = self.sub_input.trim().to_string();
-            if !net::mqtt::valid_topic(&topic, true) {
-                self.toast(t("订阅主题无效，+ 匹配一层，# 只能放在末层"), WARN());
-                return;
-            }
-            if !m.subs.contains(&topic) {
-                m.subs.push(topic.clone());
-            }
-            m.sub_qos.insert(topic.clone(), self.mq.sub_level);
-            if let Some(c) = &self.conn {
-                let _ = c.cmd.send(Cmd::Subscribe(topic, self.mq.sub_level));
-            }
-            self.sub_input.clear();
         }
     }
     pub(super) fn mqtt_actions(&mut self, ui: &mut egui::Ui) {
@@ -551,23 +586,64 @@ impl App {
                 }
             }
             if !self.mq.recent.is_empty() {
-                ui.menu_button(t("最近主题"), |ui| {
-                    if ui.button(t("重置")).clicked() {
-                        self.filter_only = false;
-                        self.search.clear();
-                        self.view_dirty = true;
-                        ui.close_menu();
-                    }
-                    for (topic, count) in &self.mq.recent {
-                        if ui.button(format!("{}   ·   {count}", truncate(topic, 42))).on_hover_text(topic).clicked() {
-                            self.search = format!("[{topic}]");
-                            self.filter_only = true;
-                            self.view_dirty = true;
-                            self.search_hit = None;
-                            ui.close_menu();
+                let mut chosen = None;
+                let menu = ui.menu_button(t("最近主题"), |ui| {
+                    let rows = self.mq.recent_menu.get_or_insert_with(|| self.mq.recent.iter().cloned().collect());
+                    ui.set_width(280.);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t("只看匹配")).small().color(TEXT2()));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button(t("重置")).clicked() {
+                                chosen = Some(String::new());
+                                ui.close_menu();
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                        for (topic, count) in rows.iter() {
+                            let pattern = format!("[{topic}]");
+                            let active = self.filter_only && self.search == pattern;
+                            ui.horizontal(|ui| {
+                                let w = (ui.available_width() - 40.).max(70.);
+                                let b = egui::Button::new(RichText::new(topic_label(topic, 22)).monospace().size(12.))
+                                    .shortcut_text(count.to_string())
+                                    .truncate()
+                                    .selected(active);
+                                if ui.add_sized(vec2(w, 26.), b).on_hover_text(topic).clicked() {
+                                    chosen = Some(pattern);
+                                    ui.close_menu();
+                                }
+                                if icon_button(ui, Icon::Copy, t("复制"), false).clicked() {
+                                    ui.ctx().copy_text(topic.clone());
+                                    ui.close_menu();
+                                }
+                            });
                         }
-                    }
+                    });
                 });
+                if menu.inner.is_none() {
+                    self.mq.recent_menu = None;
+                }
+                if let Some(pattern) = chosen {
+                    self.search = pattern;
+                    self.filter_only = !self.search.is_empty();
+                    self.search_hit = None;
+                    self.view_dirty = true;
+                }
+            }
+            if self.filter_only && self.search.starts_with('[') && self.search.ends_with(']') {
+                let label = topic_label(&self.search, 18);
+                if ui
+                    .add(egui::Button::new(RichText::new(format!("{label}  ×")).monospace().size(11.5).color(ACCENT())).selected(true))
+                    .on_hover_text(format!("{} · {}", self.search, t("清空搜索")))
+                    .clicked()
+                {
+                    self.search.clear();
+                    self.filter_only = false;
+                    self.search_hit = None;
+                    self.view_dirty = true;
+                }
             }
             ui.menu_button(t("更多"), |ui| self.quick_send_buttons(ui));
             if self.s.net.mqtt.retain {
@@ -587,6 +663,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_topic_keeps_the_leaf_and_wildcards() {
+        assert_eq!(topic_label("a/+/b", 5), "a/+/b");
+        assert_eq!(topic_label("楼层/控制器/设备/#", 7), "楼层…设备/#");
+        assert!(topic_label("site/sensors/room/temperature", 16).ends_with("emperature"));
+    }
+
     #[test]
     fn saved_profiles_and_templates_survive_restart_without_plaintext_passwords() {
         let dir = tempfile::tempdir().unwrap();

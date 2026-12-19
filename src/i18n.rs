@@ -248,6 +248,11 @@ mod tests {
                 }
             }
         }
+        for (_, _, label) in crate::theme::THEMES {
+            if !table().contains_key(label) {
+                missing.push(label);
+            }
+        }
         for d in crate::keymap::ACTIONS {
             if !table().contains_key(d.label) {
                 missing.push(d.label);

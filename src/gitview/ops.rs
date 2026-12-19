@@ -129,40 +129,54 @@ impl GitView {
                 let te = ui.add(
                     egui::TextEdit::multiline(&mut self.ops.msg)
                         .hint_text(t("提交说明（Ctrl+Enter 提交）"))
+                        .margin(egui::Margin::symmetric(8, 6))
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
                 let ctrl_enter = te.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
                 ui.add_space(4.0);
                 let busy = self.busy.is_some() || self.ops.checking;
-                ui.horizontal(|ui| {
-                    let label = if staged == 0 { tf("提交全部 {} 处", &[&n]) } else { tf("提交 {} 个文件", &[&staged]) };
-                    let go = ui.add_enabled(!busy && n > 0, egui::Button::new(RichText::new(label).color(ON_ACCENT()).strong()).fill(VIOLET()));
-                    let go = go.on_hover_text(if staged == 0 {
-                        t("没有暂存的文件时，提交全部更改")
-                    } else {
-                        t("只提交已暂存的文件")
-                    });
+                let stage_all = staged == 0;
+                let scope = if stage_all {
+                    t("没有暂存的文件时，提交全部更改")
+                } else {
+                    t("只提交已暂存的文件")
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                    let label = if stage_all { tf("提交全部 {} 处", &[&n]) } else { tf("提交 {} 个文件", &[&staged]) };
+                    let primary = egui::Button::new(RichText::new(label).color(ON_ACCENT()).strong())
+                        .fill(ACCENT())
+                        .corner_radius(R_WIDGET)
+                        .min_size(vec2(0.0, 26.0));
+                    let go = ui.add_enabled(!busy && n > 0, primary).on_hover_text(&scope);
                     if go.clicked() || (ctrl_enter && !busy && n > 0) {
                         self.start_commit(false);
                     }
-                    if ui.add_enabled(!busy && n > 0, egui::Button::new(t("提交并推送"))).clicked() {
+                    if ui
+                        .add_enabled(!busy && n > 0, egui::Button::new(t("提交并推送")).min_size(vec2(0.0, 26.0)))
+                        .on_hover_text(&scope)
+                        .clicked()
+                    {
                         self.start_commit(true);
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(t("生成")).on_hover_text(t("根据暂存的文件写一句提交说明")).clicked() {
-                            let stage_all = staged == 0;
-                            self.spawn(move |r| {
-                                if stage_all {
-                                    let _ = git::git(&r, &["add", "-A"]);
-                                }
-                                Msg::Ops(OpMsg::Draft(gitops::draft_message(&r)))
-                            });
-                        }
-                        if self.ops.checking {
-                            ui.spinner();
-                        }
-                    });
+                    // The draft action also stages all files when the index is empty.
+                    let draft = if stage_all { format!("{} + {}", t("全部暂存"), t("生成")) } else { t("生成") };
+                    if ui
+                        .add_enabled(!busy, egui::Button::new(RichText::new(draft).size(12.0)).min_size(vec2(0.0, 26.0)))
+                        .on_hover_text(t("根据暂存的文件写一句提交说明"))
+                        .clicked()
+                    {
+                        self.spawn(move |r| {
+                            if stage_all {
+                                let _ = git::git(&r, &["add", "-A"]);
+                            }
+                            Msg::Ops(OpMsg::Draft(gitops::draft_message(&r)))
+                        });
+                    }
+                    if self.ops.checking {
+                        ui.spinner();
+                    }
                 });
                 // 提交前检查发现的问题
                 let mut act = None;

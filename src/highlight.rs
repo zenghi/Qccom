@@ -697,6 +697,13 @@ pub mod pal {
                     match self { $(Self::$name => $name()),* }
                 }
                 pub fn default_rgb(self, light: bool) -> [u8; 3] {
+                    let theme = crate::theme::pal();
+                    if theme.light == light {
+                        return self.for_palette(theme);
+                    }
+                    self.base_rgb(light)
+                }
+                fn base_rgb(self, light: bool) -> [u8; 3] {
                     match self { $(Self::$name => if light { $light } else { $dark }),* }
                 }
             }
@@ -739,11 +746,58 @@ pub mod pal {
         BRACKET: "匹配括号", [0x88, 0x90, 0x9c], [0xb4, 0xb9, 0xc2];
     }
 
+    impl Role {
+        // Keep classic Light/Dark exactly as they were. Resolve the other defaults once
+        // when switching palettes, before applying the user's per-role overrides.
+        fn for_palette(self, p: &crate::theme::Palette) -> [u8; 3] {
+            let base = self.base_rgb(p.light);
+            if p.bg0 == crate::theme::DARK.bg0 || p.bg0 == crate::theme::LIGHT.bg0 {
+                return base;
+            }
+            rgb(match self {
+                Self::CANVAS => p.bg0,
+                Self::TEXT => p.log_text,
+                Self::KW | Self::PRE => p.violet,
+                Self::TY | Self::HEAD => p.accent,
+                Self::FUNC => p.warn,
+                Self::NUM => p.ok,
+                Self::COMMENT => p.text3,
+                Self::CONST | Self::MACRO => p.debug,
+                Self::GUIDE => p.line,
+                Self::GUIDE_ON => p.line_hi.lerp_to_gamma(p.accent, 0.38),
+                Self::PUNCT => p.text2,
+                _ => return base,
+            })
+        }
+    }
+
     #[derive(Clone, Default, Serialize, Deserialize)]
     #[serde(default)]
     pub struct CodeColors {
         pub dark: BTreeMap<Role, [u8; 3]>,
         pub light: BTreeMap<Role, [u8; 3]>,
+    }
+
+    #[test]
+    fn themed_syntax_follows_canvas_and_keeps_classic_defaults() {
+        for (mode, _) in crate::theme::choices() {
+            let Some(p) = crate::theme::sample(mode) else { continue };
+            assert_eq!(Role::CANVAS.for_palette(p), rgb(p.bg0));
+            if matches!(mode, "dark" | "light") {
+                for &role in Role::ALL {
+                    assert_eq!(role.for_palette(p), role.base_rgb(p.light));
+                }
+            } else {
+                for role in [Role::TEXT, Role::KW, Role::TY, Role::NUM, Role::COMMENT, Role::FUNC] {
+                    let [r, g, b] = role.for_palette(p);
+                    assert!(
+                        crate::theme::contrast(crate::theme::luminance(Color32::from_rgb(r, g, b)), crate::theme::luminance(p.bg0)) >= 4.5,
+                        "{mode} {}",
+                        role.label()
+                    );
+                }
+            }
+        }
     }
 
     impl CodeColors {

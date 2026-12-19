@@ -1663,8 +1663,8 @@ fn theme_card(ui: &mut egui::Ui, mode: &str, name: &str, on: bool) -> egui::Resp
     }
     let border = if on {
         st(2.0, ACCENT())
-    } else if resp.hovered() {
-        st(1.0, LINE_HI())
+    } else if resp.has_focus() || resp.hovered() {
+        st(1.5, LINE_HI().lerp_to_gamma(ACCENT(), 0.5))
     } else {
         st(1.0, LINE())
     };
@@ -1677,9 +1677,20 @@ fn theme_card(ui: &mut egui::Ui, mode: &str, name: &str, on: bool) -> egui::Resp
         if on { TEXT() } else { TEXT2() },
     );
     if on {
-        p.circle_filled(pos2(rect.right() - 8.0, rect.bottom() - 10.0), 4.0, ACCENT());
+        let c = preview.right_top() + vec2(-12.0, 12.0);
+        p.circle(c, 8., ACCENT(), st(1.0, BG1()));
+        p.add(Shape::line(vec![c + vec2(-3.5, 0.), c + vec2(-1., 2.5), c + vec2(4., -2.5)], st(1.7, ON_ACCENT())));
     }
-    resp
+    if let Some(pal) = crate::theme::sample(mode) {
+        let label = p.layout_no_wrap(name.into(), FontId::proportional(13.), TEXT2());
+        if label.size().x + 46. < rect.width() {
+            for (i, color) in [pal.accent, pal.violet, pal.ok].into_iter().enumerate() {
+                p.circle(pos2(rect.right() - 31. + 12. * i as f32, rect.bottom() - 10.), 4.5, color, st(0.7, LINE_HI()));
+            }
+        }
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// 在 exe 旁边建 qccom-data，并把现有设置拷过去（下次启动就从那里读）

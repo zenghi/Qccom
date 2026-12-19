@@ -379,11 +379,36 @@ impl CodeView {
                             } else {
                                 let hit = &finder.text[row];
                                 let loc = format!("{}:{}", hit.path.display(), hit.line + 1);
-                                add(&loc, ACCENT());
+                                // Keep both the line number and the hit visible on narrow panes.
+                                let budget = (ui.available_width() - 44.0).max(0.0);
+                                let prefix = &hit.text[..hit.m.0];
+                                let (loc_start, context_start) = ui.fonts(|fonts| {
+                                    let font = FontId::proportional(13.0);
+                                    let suffix_start = |s: &str, mut left: f32| {
+                                        left -= fonts.glyph_width(&font, '…');
+                                        for (byte, c) in s.char_indices().rev() {
+                                            left -= fonts.glyph_width(&font, c);
+                                            if left < 0.0 {
+                                                return byte + c.len_utf8();
+                                            }
+                                        }
+                                        0
+                                    };
+                                    (suffix_start(&loc, budget * 0.4), suffix_start(prefix, budget * 0.25))
+                                });
+                                if loc_start > 0 {
+                                    add("…", ACCENT());
+                                }
+                                add(&loc[loc_start..], ACCENT());
                                 add("    ", TEXT3());
-                                add(&hit.text[..hit.m.0], TEXT2());
-                                add(&hit.text[hit.m.0..hit.m.1], TEXT());
-                                add(&hit.text[hit.m.1..], TEXT2());
+                                if context_start > 0 {
+                                    add("…", TEXT3());
+                                }
+                                add(&prefix[context_start..], TEXT2());
+                                let mut mark = egui::TextFormat::simple(FontId::proportional(13.0), FIND_FG());
+                                mark.background = FIND_BG();
+                                label.append(&hit.text[hit.m.0..hit.m.1], 0.0, mark);
+                                label.append(&hit.text[hit.m.1..], 0.0, egui::TextFormat::simple(FontId::proportional(13.0), TEXT2()));
                                 format!("{loc}\n{}", hit.text)
                             };
                             label.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width() - 12.0);

@@ -126,14 +126,48 @@ fn signal_landscape(p: &egui::Painter, shore: egui::Pos2) {
     }
 }
 
+// Flat actions keep file operations visually separate from port and send controls.
+fn toolbar_action(ui: &mut egui::Ui, icon: Icon, text: &str, active: bool, accent: Color32) -> egui::Response {
+    let font = FontId::proportional(12.5);
+    let label = ui.painter().layout_no_wrap(text.into(), font, TEXT());
+    let (rect, response) = ui.allocate_exact_size(vec2(label.size().x + 34., 26.), Sense::click());
+    let p = ui.painter();
+    let hot = response.hovered() || response.has_focus();
+    if active || hot {
+        let fill = if active { accent.gamma_multiply(0.13) } else { BG3() };
+        p.rect_filled(rect, R_WIDGET, fill);
+    }
+    if response.has_focus() {
+        p.rect_stroke(rect, R_WIDGET, st(1., accent), egui::StrokeKind::Inside);
+    }
+    let center = rect.left_center() + vec2(0., if response.is_pointer_button_down_on() { 1. } else { 0. });
+    draw_icon(p, Rect::from_center_size(center + vec2(14., 0.), vec2(15., 15.)), icon, if hot || active { accent } else { TEXT3() });
+    p.galley_with_override_text_color(
+        center + vec2(27., -label.size().y * 0.5),
+        label,
+        if active {
+            accent
+        } else if hot {
+            TEXT()
+        } else {
+            TEXT2()
+        },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), text));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 impl App {
-    pub(super) fn serial_idle(&self, ui: &egui::Ui, rect: Rect) {
+    pub(super) fn serial_idle(&mut self, ui: &egui::Ui, rect: Rect) {
         if rect.width() < 180. || rect.height() < 66. || self.filtering() {
             return;
         }
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let port = &self.s.port;
-        let label = if self.conn.is_some() {
+        let can_open = !port.is_empty() && self.serial_port_present(port) && self.conn.is_none() && self.autobaud.is_none() && self.reconnect.is_none() && self.lent.is_none();
+        let label = if self.serial_open_pending() {
+            t("正在连接…")
+        } else if self.conn.is_some() {
             t("已连接，等待数据")
         } else if self.autobaud.is_some() {
             t("正在识别波特率")
@@ -167,7 +201,34 @@ impl App {
         let mut job = LayoutJob::simple_singleline(label.to_owned(), FontId::new(15., bold()), TEXT2());
         job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 24.);
         let g = p.layout_job(job);
-        p.galley(center - g.size() * 0.5, g, TEXT2());
+        if can_open && rect.height() >= 110. && rect.width() >= 250. {
+            let shortcut = self.km.label(Act::Connect);
+            let key = p.layout_no_wrap(shortcut.clone(), FontId::monospace(11.), ACCENT());
+            let show_key = !shortcut.is_empty() && g.size().x + key.size().x + 72. < rect.width();
+            let key_width = if show_key { key.size().x + 22. } else { 0. };
+            let button = Rect::from_center_size(center - vec2(0., 2.), vec2(g.size().x + key_width + 28., 30.));
+            let r = ui.interact(button, ui.id().with("idle-open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, r.enabled(), label));
+            let hot = r.hovered() || r.has_focus();
+            p.rect(
+                button,
+                7.,
+                ACCENT().gamma_multiply(if hot { 0.19 } else { 0.09 }),
+                st(1., ACCENT().gamma_multiply(if hot { 0.8 } else { 0.32 })),
+                egui::StrokeKind::Inside,
+            );
+            p.galley_with_override_text_color(button.left_center() + vec2(14., -g.size().y / 2.), g, ACCENT());
+            if show_key {
+                let badge = Rect::from_center_size(button.right_center() - vec2(12. + (key.size().x + 10.) / 2., 0.), key.size() + vec2(10., 4.));
+                p.rect(badge, 4., BG1(), st(1., LINE_HI()), egui::StrokeKind::Inside);
+                p.galley(badge.min + vec2(5., 2.), key, ACCENT());
+            }
+            if r.clicked() {
+                self.toggle_connect();
+            }
+        } else {
+            p.galley(center - g.size() * 0.5, g, TEXT2());
+        }
     }
 
     pub(super) fn serial_layout_button(&mut self, ui: &mut egui::Ui) {
@@ -227,11 +288,11 @@ impl App {
     }
 
     pub(super) fn classic_serial_ui(&mut self, ui: &mut egui::Ui, target: SerialTarget, fixed: bool) {
-        let id = ui.id();
+        let id = ui.id().with(self.session_slot);
         let narrow = ui.available_width() < 620.0;
         let short = ui.available_height() < 350.0;
         let small = narrow || short;
-        let mut show_search = ui.data(|d| d.get_temp::<bool>(id.with("search"))).unwrap_or(false) || self.focus_search;
+        let mut show_search = ui.data(|d| d.get_temp::<bool>(id.with("search"))).unwrap_or(false) || self.focus_search || (self.filter_only && !self.search.is_empty());
         if !fixed {
             self.serial_tab_bar(ui);
         }
@@ -242,8 +303,10 @@ impl App {
                 if !small {
                     ui.horizontal_wrapped(|ui| {
                         self.classic_file_controls(ui);
-                        ui.add_space(5.0);
-                        self.classic_display_controls(ui, &mut show_search);
+                        if !self.s.terminal {
+                            ui.separator();
+                            self.classic_display_controls(ui, &mut show_search);
+                        }
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -261,7 +324,11 @@ impl App {
                         t("打开串口")
                     };
                     let enabled = self.autobaud.is_none() && (self.conn.is_some() || self.reconnect.is_some() || !self.s.port.is_empty());
-                    let button = egui::Button::new(RichText::new(label).strong()).selected(self.conn.is_some());
+                    let button = if self.conn.is_some() || self.reconnect.is_some() {
+                        egui::Button::new(RichText::new(label).strong().color(TEXT())).fill(BG2()).stroke(st(1., LINE_HI()))
+                    } else {
+                        egui::Button::new(RichText::new(label).strong().color(ON_ACCENT())).fill(ACCENT())
+                    };
                     if ui.add_enabled(enabled, button).on_hover_text(self.km.label(Act::Connect)).clicked() {
                         self.toggle_connect();
                     }
@@ -274,7 +341,9 @@ impl App {
                     ui.menu_button(t("更多"), |ui| {
                         if small {
                             self.classic_file_controls(ui);
-                            self.classic_display_controls(ui, &mut show_search);
+                            if !self.s.terminal {
+                                self.classic_display_controls(ui, &mut show_search);
+                            }
                             if narrow {
                                 ui.checkbox(&mut self.classic_commands, t("多条字符串"));
                             }
@@ -285,24 +354,7 @@ impl App {
                     self.serial_layout_button(ui);
                 });
                 if show_search && !self.s.terminal {
-                    ui.horizontal_wrapped(|ui| {
-                        let search = ui.add(
-                            egui::TextEdit::singleline(&mut self.search)
-                                .hint_text(t("搜索日志"))
-                                .desired_width((ui.available_width() - 125.0).clamp(60.0, 260.0)),
-                        );
-                        if std::mem::take(&mut self.focus_search) {
-                            search.request_focus();
-                        }
-                        if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                            self.find_next(ui.input(|i| i.modifiers.shift));
-                            search.request_focus();
-                        }
-                        if ui.checkbox(&mut self.filter_only, t("只看匹配")).changed() || search.changed() {
-                            self.view_dirty = true;
-                            self.search_hit = None;
-                        }
-                    });
+                    self.classic_search(ui, &mut show_search);
                 }
                 if !self.s.terminal {
                     if small {
@@ -362,7 +414,11 @@ impl App {
     }
 
     fn classic_file_controls(&mut self, ui: &mut egui::Ui) {
-        if ui.add_enabled(self.xf.run.is_none(), egui::Button::new(t("打开文件"))).clicked() {
+        if ui
+            .add_enabled_ui(self.xf.run.is_none(), |ui| toolbar_action(ui, Icon::Folder, t("打开文件"), false, ACCENT()))
+            .inner
+            .clicked()
+        {
             if let Some(path) = crate::diagnostics::file_dialog().pick_file() {
                 self.xf.path = Some(path);
             }
@@ -376,10 +432,20 @@ impl App {
             ui.label(RichText::new(&self.s.port).strong().color(TEXT()));
             self.file_send_controls(ui);
         });
-        if ui.button(t("保存日志")).clicked() {
+        if toolbar_action(ui, Icon::Save, t("保存日志"), false, ACCENT()).on_hover_text(self.km.label(Act::LogSave)).clicked() {
             self.save();
         }
-        if ui.button(t("清除窗口")).clicked() {
+        if self.s.terminal {
+            if toolbar_action(ui, Icon::Copy, t("复制整屏"), false, ACCENT()).clicked() {
+                ui.ctx().copy_text(self.tv.screen_text());
+                self.toast(t("已复制整屏"), OK());
+                self.tv.focus_req = true;
+            }
+            if toolbar_action(ui, Icon::Trash, t("清屏"), false, ERR()).on_hover_text(t("清屏并重置终端（不影响设备）")).clicked() {
+                self.tv.reset();
+                self.tv.focus_req = true;
+            }
+        } else if toolbar_action(ui, Icon::Trash, t("清除窗口"), false, ERR()).on_hover_text(self.km.label(Act::LogClear)).clicked() {
             self.clear();
         }
     }
@@ -391,14 +457,82 @@ impl App {
             self.view_dirty = true;
         }
         ui.checkbox(&mut self.s.wrap_log, t("自动换行"));
-        ui.toggle_value(&mut self.s.plot.on, t("波形"));
+        if toolbar_action(ui, Icon::Chart, t("波形"), self.s.plot.on, VIOLET()).clicked() {
+            self.s.plot.on = !self.s.plot.on;
+        }
         if !self.s.plot.on && self.plot.recording() {
             self.wave_menu(ui);
         }
-        if ui.selectable_label(*show_search, t("搜索日志")).clicked() {
+        let (icon, label) = if self.paused { (Icon::Play, t("继续")) } else { (Icon::Pause, t("暂停")) };
+        if toolbar_action(ui, icon, label, self.paused, WARN()).on_hover_text(self.km.label(Act::LogPause)).clicked() {
+            self.toggle_pause();
+        }
+        if toolbar_action(ui, Icon::Search, t("搜索日志"), *show_search, ACCENT())
+            .on_hover_text(self.km.label(Act::LogFind))
+            .clicked()
+        {
             *show_search = !*show_search;
             self.focus_search = *show_search;
+            if !*show_search {
+                self.clear_classic_search();
+            }
         }
+    }
+
+    fn clear_classic_search(&mut self) {
+        self.search.clear();
+        self.search_hit = None;
+        self.view_dirty = true;
+    }
+
+    fn classic_search(&mut self, ui: &mut egui::Ui, show: &mut bool) {
+        ui.horizontal_wrapped(|ui| {
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text(t("搜索日志"))
+                    .desired_width((ui.available_width() - 218.).clamp(64., 300.)),
+            );
+            if std::mem::take(&mut self.focus_search) {
+                search.request_focus();
+            }
+            if search.changed() {
+                self.search_hit = None;
+                self.view_dirty = true;
+            }
+            if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                self.find_next(ui.input(|i| i.modifiers.shift));
+                search.request_focus();
+            } else if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.clear_classic_search();
+                *show = false;
+            }
+            search.clone().on_hover_text(t("回车：下一个    Shift+回车：上一个"));
+            for (back, arrow, tip) in [(true, "↑", t("上一个  Shift+Enter")), (false, "↓", t("下一个  Enter"))] {
+                if ui.add_enabled(!self.search.is_empty(), egui::Button::new(arrow)).on_hover_text(tip).clicked() {
+                    self.find_next(back);
+                    search.request_focus();
+                }
+            }
+            if ui.checkbox(&mut self.filter_only, t("只看匹配")).changed() {
+                self.view_dirty = true;
+                self.search_hit = None;
+            }
+            if icon_button(ui, Icon::Close, t("清空搜索"), false).clicked() {
+                if self.search.is_empty() {
+                    *show = false;
+                } else {
+                    self.clear_classic_search();
+                    search.request_focus();
+                }
+            }
+            if !self.search.is_empty() && ui.available_width() >= 100. {
+                if self.filter_only && !self.view_dirty {
+                    ui.label(RichText::new(tf("{} 行", &[&self.rows().0])).small().color(ACCENT()));
+                } else if let Some(id) = self.search_hit.filter(|&id| id >= self.buf.dropped) {
+                    ui.label(RichText::new(tf("第 {} 行", &[&(id + 1)])).small().color(TEXT2()));
+                }
+            }
+        });
     }
 
     fn classic_parameters(&mut self, ui: &mut egui::Ui) {
@@ -477,18 +611,19 @@ impl App {
         let send_id = ui.make_persistent_id("send");
         let focused = ui.memory(|m| m.has_focus(send_id));
         ui.horizontal(|ui| {
-            let w = (ui.available_width() - 88.0).max(24.0);
+            let send_width = (ui.painter().layout_no_wrap(t("发送").into(), FontId::new(13., bold()), TEXT()).size().x + 24.).max(if small { 54. } else { 74. });
+            let w = (ui.available_width() - send_width - 14. - ui.spacing().item_spacing.x).max(24.0);
             egui::Frame::new()
                 .fill(BG0())
-                .stroke(st(1.0, if focused { ACCENT() } else { LINE() }))
-                .corner_radius(4)
+                .stroke(st(1.0, if focused { ACCENT() } else { LINE_HI() }))
+                .corner_radius(R_WIDGET)
                 .inner_margin(egui::Margin::symmetric(4, if small { 4 } else { 9 }))
                 .show(ui, |ui| {
                     self.command_editor(ui, send_id, focused, w);
                 });
             let send = egui::Button::new(RichText::new(t("发送")).strong().color(ON_ACCENT()))
                 .fill(ACCENT())
-                .min_size(vec2(54.0, if small { 26.0 } else { 36.0 }));
+                .min_size(vec2(send_width, if small { 26.0 } else { 36.0 }));
             if ui.add_enabled(self.can_send(), send).clicked() {
                 self.send_input(false);
             }
@@ -550,7 +685,11 @@ impl App {
             self.serial_backspace_ui(ui);
         }
         for (label, count, color) in [("TX", self.tx_bytes, VIOLET()), ("RX", self.rx_bytes, ACCENT())] {
-            ui.label(RichText::new(format!("{label} {count}")).monospace().small().color(color));
+            ui.label(
+                RichText::new(format!("{label} {count}"))
+                    .font(FontId::new(11.5, mono_bold()))
+                    .color(if count > 0 { color } else { TEXT3() }),
+            );
         }
         let (state, color) = if !self.serial_port_present(&self.s.port) && self.reconnect.is_some() {
             (t("设备丢失，等待重连"), TEXT3())
@@ -567,7 +706,17 @@ impl App {
         } else {
             (t("未连接"), TEXT3())
         };
+        let (dot, _) = ui.allocate_exact_size(vec2(8., 12.), Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3., color);
         ui.colored_label(color, state);
+        if self.paused && !self.s.terminal {
+            if ui
+                .small_button(RichText::new(tf("已暂停，缓冲 {}", &[&human_bytes(self.pause_buf.len() as u64)])).color(WARN()))
+                .clicked()
+            {
+                self.toggle_pause();
+            }
+        }
         if self.s.terminal && self.can_send() && !ui.memory(|m| m.has_focus(self.tv.id())) {
             if ui.link(t("点击这里，键盘输入会直接发给设备")).clicked() {
                 self.tv.focus_req = true;
@@ -587,6 +736,41 @@ mod tests {
         settings.simple_serial = false;
         let restored: Settings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
         assert!(!restored.simple_serial);
+    }
+
+    #[test]
+    fn classic_find_wraps_after_history_eviction_and_clear_restores_rx() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            auto_update: false,
+            telemetry: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        app.buf = LogBuf::new(3);
+        app.search = "csq".into();
+        app.filter_only = true;
+        app.view_dirty = true;
+        for line in ["+CSQ: 18,99", "OK", "+CSQ: 27,99"] {
+            app.buf.push_line(Dir::Rx, line.as_bytes().to_vec(), Encoding::Utf8);
+        }
+        app.update_view();
+        assert_eq!(app.rows().0, 2);
+        app.find_next(false);
+        assert_eq!(app.search_hit, Some(0));
+        for line in ["OK", "+CSQ: 29,99"] {
+            app.buf.push_line(Dir::Rx, line.as_bytes().to_vec(), Encoding::Utf8);
+        }
+        app.update_view();
+        app.find_next(true);
+        assert_eq!(app.search_hit, Some(4));
+        app.find_next(false);
+        assert_eq!(app.search_hit, Some(2));
+        app.clear_classic_search();
+        app.update_view();
+        assert_eq!(app.rows().0, 3);
+        assert_eq!(app.buf.get(3).unwrap().plain, "OK");
+        assert!(app.search_hit.is_none());
     }
 
     #[test]

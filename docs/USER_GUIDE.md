@@ -200,7 +200,7 @@ TLS uses the operating system's certificate store on Windows and the Mozilla roo
 
 Enable **Minimum RSSI** to filter scan results by received signal strength alongside name and address. At −70 dBm the list includes −70 and −55 dBm, but hides −80 dBm and devices with unknown RSSI.
 
-Open **BLE** from the activity bar and click **Scan**. Nearby devices appear with their name, address, a hint such as *Nordic UART* or the manufacturer, and signal bars with the RSSI. Type in the filter box to narrow the list, or use the filter button to hide devices without a name. Devices not seen for 30 seconds are dimmed.
+Open **BLE** from the activity bar and click **Scan**. Nearby devices appear with their name, address, a hint such as *Nordic UART* or the manufacturer, and signal bars with the RSSI. Type in the filter box to narrow the list, or use the filter button to hide devices without a name. Devices not seen for 30 seconds are dimmed. Choose −80, −70 or −60 dBm to set a minimum signal strength quickly. A threshold closer to zero keeps only stronger signals.
 
 Select a device and click **Connect** (or double-click it). After connecting, the sidebar lists its services and characteristics:
 
@@ -652,7 +652,7 @@ If QCCOM is already running, the file goes to the open window instead of startin
 
 ## Theme
 
-Preview Dark, Light, Indigo, Black Gold, Pine and Porcelain or follow the system in Settings → Appearance. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
+Preview Dark, Light, Indigo, Black Gold, Pine, Porcelain, Graphite, Dusk Rose, Glacier and Celadon or follow the system in Settings → Appearance. Editor backgrounds and syntax colors follow the theme. Your custom colors take precedence. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
 
 On Windows 10 / 11 the window title bar follows the theme (dark or light; on Windows 11 its color, text and border match the app).
 
@@ -696,7 +696,7 @@ Every shortcut can be changed in Settings → Keyboard Shortcuts (`Ctrl+K Ctrl+S
 | Keys | Action |
 |---|---|
 | F5 | Connect / disconnect |
-| Ctrl+F | Search the log |
+| Ctrl+F | Search the log. In the compact layout, use Enter / Shift+Enter in the search field for the next or previous match. Esc clears the search and restores all lines. |
 | Enter / Shift+Enter | Next / previous match |
 | Ctrl+L | Clear |
 | Ctrl+S | Save the log |

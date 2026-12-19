@@ -3755,3 +3755,8 @@ HEX 发送	HEX send	HEX 傳送	HEX 送信	HEX 전송	HEX senden	Envoi HEX	Enviar
 退格 BS	Backspace BS	退格 BS	後退 BS	백스페이스 BS	Rücktaste BS	Retour BS	Retroceso BS	Забой BS	Retrocesso BS
 退格 DEL	Backspace DEL	退格 DEL	後退 DEL	백스페이스 DEL	Rücktaste DEL	Retour DEL	Retroceso DEL	Забой DEL	Retrocesso DEL
 点击切换 BS (0x08) 和 DEL (0x7F)，按串口记忆。Ctrl+Backspace 临时发送另一种。	Click to switch between BS (0x08) and DEL (0x7F). Saved per port. Ctrl+Backspace sends the other byte once.	按一下切換 BS (0x08) 和 DEL (0x7F)，依序列埠記憶。Ctrl+Backspace 暫時傳送另一種。	クリックで BS (0x08) と DEL (0x7F) を切り替えます。ポートごとに保存します。Ctrl+Backspace で一度だけ逆の値を送信します。	클릭하여 BS (0x08)와 DEL (0x7F)를 전환합니다. 포트별로 저장됩니다. Ctrl+Backspace로 다른 값을 한 번 보냅니다.	Klicken wechselt zwischen BS (0x08) und DEL (0x7F). Pro Port gespeichert. Strg+Rücktaste sendet einmal den anderen Wert.	Cliquez pour basculer entre BS (0x08) et DEL (0x7F). Choix mémorisé par port. Ctrl+Retour arrière envoie l’autre valeur une fois.	Clic para alternar entre BS (0x08) y DEL (0x7F). Se guarda por puerto. Ctrl+Retroceso envía el otro valor una vez.	Нажмите для переключения между BS (0x08) и DEL (0x7F). Выбор сохраняется для каждого порта. Ctrl+Backspace однократно отправляет другой байт.	Clique para alternar entre BS (0x08) e DEL (0x7F). Salvo por porta. Ctrl+Backspace envia o outro valor uma vez.
+曜石	Graphite	曜石	黒曜石	흑요석	Graphit	Graphite	Grafito	Графит	Grafite
+暮樱	Dusk Rose	暮櫻	宵桜	저녁 벚꽃	Abendrose	Rose du soir	Rosa del ocaso	Вечерняя роза	Rosa do crepúsculo
+冰川	Glacier	冰川	氷河	빙하	Gletscher	Glacier	Glaciar	Ледник	Geleira
+青瓷	Celadon	青瓷	青磁	청자	Seladon	Céladon	Celadón	Селадон	Celadon
+已打开的文件	Open files	已開啟的檔案	開いているファイル	열린 파일	Geöffnete Dateien	Fichiers ouverts	Archivos abiertos	Открытые файлы	Arquivos abertos

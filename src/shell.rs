@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{draw_icon, icon_button, Icon};
 use crate::i18n::{t, tf};
-use crate::termview::{QuickPaste, TermView};
+use crate::termview::{active_after_close, session_label, QuickPaste, TermView};
 use crate::theme::*;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -946,9 +946,7 @@ impl Shells {
                 x => x,
             };
             self.prob_from = None;
-            if self.active >= self.tabs.len() {
-                self.active = self.tabs.len().saturating_sub(1);
-            }
+            self.active = active_after_close(self.active, i, self.tabs.len());
             if self.tabs.is_empty() {
                 self.s.open = false;
             }
@@ -1238,7 +1236,20 @@ impl Shells {
                         let name = if sh.exited.is_some() { format!("{} ✕", sh.title) } else { sh.title.clone() };
                         let bar = tab_color(sh.color);
                         let pad = if bar.is_some() { 16.0 } else { 10.0 };
-                        let w = ui.fonts(|f| f.layout_no_wrap(name.clone(), font.clone(), TEXT()).size().x) + 30.0 + pad;
+                        let title = session_label(
+                            ui,
+                            name,
+                            font,
+                            if on {
+                                TEXT()
+                            } else if sh.exited.is_some() {
+                                TEXT3()
+                            } else {
+                                TEXT2()
+                            },
+                            (tab_width - 30.0 - pad).min(166.0),
+                        );
+                        let w = title.size().x + 30.0 + pad;
                         let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
                         let key = ui.id().with("current-shell");
                         if on && ui.data(|d| d.get_temp::<usize>(key)) != Some(sh.id) {
@@ -1248,7 +1259,7 @@ impl Shells {
                         let p = ui.painter();
                         let in_split = self.split == Some(i);
                         if on || in_split {
-                            p.rect_filled(r, R_WIDGET, BG2());
+                            p.rect_filled(r, R_WIDGET, if on { ACCENT().gamma_multiply(0.10) } else { BG2() });
                             p.hline(r.x_range().shrink(6.0), r.bottom() - 0.5, st(1.5, if on { ACCENT() } else { ACCENT().gamma_multiply(0.4) }));
                         } else if resp.hovered() {
                             p.rect_filled(r, R_WIDGET, tint(6));
@@ -1256,9 +1267,12 @@ impl Shells {
                         if let Some(c) = bar {
                             p.rect_filled(Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 6.0), vec2(3.0, 12.0)), 1.5, c);
                         }
-                        p.text(pos2(r.left() + pad, r.center().y), Align2::LEFT_CENTER, &name, font, if on { TEXT() } else { TEXT3() });
+                        p.galley(pos2(r.left() + pad, r.center().y - title.size().y * 0.5), title, TEXT());
                         let xr = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(14.0, 14.0));
                         let hover_x = resp.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| xr.contains(p));
+                        if hover_x {
+                            p.rect_filled(xr.expand(2.0), 4.0, tint(20));
+                        }
                         if on || resp.hovered() {
                             draw_icon(p, xr.shrink(2.0), Icon::Close, if hover_x { TEXT() } else { TEXT3() });
                         } else if sh.attn {
@@ -1276,7 +1290,9 @@ impl Shells {
                         if resp.middle_clicked() {
                             close = Some(i);
                         }
-                        let resp = resp.on_hover_text(format!("{}\n{}", t("双击改名，右键设置颜色、拆分"), sh.cwd.display()));
+                        let resp = resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(format!("{} · {}\n{}", sh.title, sh.cwd.display(), t("双击改名，右键设置颜色、拆分")));
                         resp.context_menu(|ui| {
                             if ui.button(t("重命名…")).clicked() {
                                 rename_start = Some(i);
@@ -1566,6 +1582,9 @@ impl Shells {
         }
         if let Some(i) = close {
             self.close(i);
+            if let Some(current) = self.tabs.get_mut(self.active) {
+                current.tv.focus_req = true;
+            }
         }
         if let Some(k) = new_kind {
             self.new_shell(&ctx, k, cwd);

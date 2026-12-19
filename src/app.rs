@@ -671,7 +671,6 @@ impl App {
         s.transport = Transport::Serial;
         s.api_mode = false;
         let (upd_tx, upd_rx) = mpsc::channel();
-        s.code.colors.apply();
         let code = CodeView::new(std::mem::take(&mut s.code));
         let last_project = code.s.root.clone();
         let gitv = GitView::new(std::mem::take(&mut s.git), cc.egui_ctx.clone());
@@ -697,6 +696,7 @@ impl App {
         }
         set_font_preferences(&cc.egui_ctx, &s.fonts);
         apply(&cc.egui_ctx, s.font_size, &s.theme);
+        code.s.colors.apply();
         let (evt_tx, evt_rx) = mpsc::channel();
         let (port_tx, port_updates) = mpsc::channel();
         serial::spawn_port_scanner(extra_port.clone(), port_tx, cc.egui_ctx.clone());
@@ -1710,7 +1710,11 @@ impl App {
             return;
         }
         let total = self.buf.total();
-        let start = self.search_hit.unwrap_or(if back { total } else { self.buf.dropped.wrapping_sub(1) });
+        // A selected hit may already have left the bounded log while data kept arriving.
+        let start = self
+            .search_hit
+            .filter(|&id| (self.buf.dropped..total).contains(&id))
+            .unwrap_or(if back { total } else { self.buf.dropped.wrapping_sub(1) });
         let n = self.buf.lines.len() as u64;
         for k in 1..=n {
             let id = if back {
@@ -4090,14 +4094,15 @@ impl App {
         let row_h = (ui.fonts(|f| f.row_height(&font)) + 4.0).round();
         let (n, open) = self.rows();
 
-        if n == 0 && self.s.transport == Transport::Mqtt && !self.filtering() {
+        let idle_serial = self.s.transport == Transport::Serial && (self.s.simple_serial || preview_serial);
+        if n == 0 && self.filtering() && !self.buf.lines.is_empty() {
+            painter.text(card_rect.center(), Align2::CENTER_CENTER, t("没有匹配项"), FontId::new(14., bold()), TEXT2());
+        } else if n == 0 && self.s.transport == Transport::Mqtt && !self.filtering() {
             self.mqtt_empty(&painter, card_rect);
-        } else if n == 0 && self.s.transport == Transport::Serial && (self.s.simple_serial || preview_serial) {
-            self.serial_idle(ui, card_rect);
-        } else if n == 0 {
+        } else if n == 0 && !idle_serial {
             if self.s.transport == Transport::Ble {
                 let (title, hint) = self.ble_empty_hint();
-                empty_state(ui, card_rect, title, &hint, false, &self.logo, &self.km);
+                empty_state(ui, card_rect, title, &hint, Some(toolbox::Tool::Ble), &self.logo, &self.km);
             } else {
                 let (title, hint) = if self.can_send() {
                     (t("已连接，等待数据"), t("设备有输出时会实时显示在这里"))
@@ -4110,7 +4115,8 @@ impl App {
                 } else {
                     (t("准备就绪"), t("左侧选好端口，点「连接」；不知道波特率就点「⚡ 自动」"))
                 };
-                empty_state(ui, card_rect, title, hint, true, &self.logo, &self.km);
+                let tool = matches!(self.s.transport, Transport::TcpClient | Transport::TcpServer).then_some(toolbox::Tool::Tcp);
+                empty_state(ui, card_rect, title, hint, tool, &self.logo, &self.km);
             }
         }
 
@@ -4126,9 +4132,9 @@ impl App {
             bar_inner_margin: BAR_INNER_MARGIN,
             bar_outer_margin: BAR_OUTER_MARGIN,
             handle_min_length: 30.0,
-            floating_width: 6.0,
+            floating_width: 3.0,
             floating_allocated_width: BAR_WIDTH + BAR_INNER_MARGIN + BAR_OUTER_MARGIN,
-            dormant_handle_opacity: 0.47,
+            dormant_handle_opacity: 0.32,
             active_handle_opacity: 0.54,
             interact_handle_opacity: 0.67,
             ..egui::style::ScrollStyle::floating()
@@ -4395,7 +4401,18 @@ impl App {
                     p.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, c);
                 }
                 if self.s.show_ln {
-                    let lc = if selected || resp.hovered() { TEXT2() } else { TEXT3().gamma_multiply(0.7) };
+                    let lane = Rect::from_min_size(rect.min + vec2(2., 0.), vec2(gutter - 8., rect.height()));
+                    p.rect_filled(lane, 0., BG1().gamma_multiply(if selected || hit { 0.22 } else { 0.55 }));
+                    p.vline(lane.right(), lane.y_range(), st(1., LINE().gamma_multiply(0.65)));
+                    let lc = if selected {
+                        ACCENT()
+                    } else if hit {
+                        WARN()
+                    } else if resp.hovered() {
+                        TEXT()
+                    } else {
+                        TEXT3()
+                    };
                     p.text(
                         pos2(rect.left() + gutter - 12.0, rect.top() + row_h * 0.5),
                         Align2::RIGHT_CENTER,
@@ -4639,6 +4656,9 @@ impl App {
                     egui::Stroke::NONE,
                 ));
             }
+        }
+        if n == 0 && idle_serial && self.goto_time.is_none() {
+            self.serial_idle(ui, card_rect);
         }
         self.goto_time_box(ui, card_rect, n, open);
         // 往上翻时出现「回到最新」浮动按钮，带上离开后新来了多少行
@@ -5151,6 +5171,8 @@ impl App {
     pub(crate) fn set_theme(&mut self, ctx: &egui::Context, mode: &str) {
         self.s.theme = mode.to_string();
         apply(ctx, self.s.font_size, mode);
+        self.code.s.colors.apply();
+        self.repaint_log_windows(ctx);
         if crate::preview::is_workbench() {
             if let Err(error) = crate::history::store::write_atomic(&crate::shared_dir().join("theme"), mode.as_bytes()) {
                 self.toast(error.to_string(), WARN());
@@ -5164,6 +5186,8 @@ impl App {
     fn follow_system_theme(&mut self, ctx: &egui::Context) {
         if self.s.theme == "system" && (ctx.system_theme() == Some(egui::Theme::Light)) != is_light() {
             apply(ctx, self.s.font_size, "system");
+            self.code.s.colors.apply();
+            self.repaint_log_windows(ctx);
             self.parse_keywords();
             self.compile_rules();
         }
@@ -5678,11 +5702,16 @@ impl App {
                         }
                         ui.separator();
                         ui.menu_button(t("界面主题"), |ui| {
-                            for (m, name) in crate::theme::choices() {
-                                if lang_item(ui, name, self.s.theme == m) {
-                                    theme = Some(m);
+                            ui.set_width(188.);
+                            let height = (ui.ctx().screen_rect().height() - 48.).max(80.);
+                            egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.;
+                                for (m, name) in crate::theme::choices() {
+                                    if theme_item(ui, m, name, self.s.theme == m) {
+                                        theme = Some(m);
+                                    }
                                 }
-                            }
+                            });
                         });
                         ui.menu_button(format!("{}  ·  Language", t("界面语言")), |ui| {
                             ui.set_min_width(180.0);
@@ -6135,29 +6164,25 @@ fn activity_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool, dot: 
 fn activity_item(ui: &mut egui::Ui, tip: &str, active: bool, dot: Option<Color32>, draw: impl FnOnce(&egui::Painter, egui::Pos2, Color32)) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ACTIVITY_WIDTH, ACTIVITY_ROW_HEIGHT), Sense::click_and_drag());
     let p = ui.painter();
+    let hot = ui.ctx().animate_bool_with_time(resp.id.with("nav-hover"), resp.hovered(), 0.11);
+    let down = resp.is_pointer_button_down_on();
     if active {
-        p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, rect.height() - 12.0)), 1.0, ACCENT());
+        p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, rect.height() - 12.0)), 1.5, ACCENT());
         p.rect(
             rect.shrink2(vec2(6., 0.)),
             CornerRadius::same(7),
-            ACCENT().gamma_multiply(0.105),
-            st(1., ACCENT().gamma_multiply(0.18)),
+            ACCENT().gamma_multiply(0.12 + 0.06 * hot),
+            st(1., ACCENT().gamma_multiply(0.24 + 0.12 * hot)),
             egui::StrokeKind::Inside,
         );
-    } else if resp.hovered() {
-        p.rect_filled(rect.shrink2(vec2(6.0, 1.0)), CornerRadius::same(5), BG2());
+    } else if hot > 0.0 {
+        p.rect_filled(rect.shrink2(vec2(6.0, 0.5)), CornerRadius::same(7), BG3().gamma_multiply(hot));
     }
-    let c = if active {
-        ACCENT()
-    } else if resp.hovered() {
-        TEXT()
-    } else {
-        TEXT3()
-    };
+    let c = if active { ACCENT() } else { TEXT3().lerp_to_gamma(TEXT(), hot) };
     if resp.has_focus() {
         p.rect_stroke(rect.shrink2(vec2(5.0, 1.0)), R_CARD, st(1.5, ACCENT()), egui::StrokeKind::Inside);
     }
-    draw(p, rect.center(), c);
+    draw(p, rect.center() + vec2(0., if down { 1. } else { 0. }), c);
     if let Some(d) = dot {
         let at = pos2(rect.right() - 9.0, rect.top() + 6.0);
         p.circle(at, 3.5, d, st(2.0, BG0()));
@@ -6167,6 +6192,30 @@ fn activity_item(ui: &mut egui::Ui, tip: &str, active: bool, dot: Option<Color32
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, tip));
     resp.on_hover_text(tip)
+}
+
+fn theme_item(ui: &mut egui::Ui, mode: &str, name: &str, on: bool) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
+    let p = ui.painter();
+    if on || r.hovered() || r.has_focus() {
+        p.rect_filled(rect, R_WIDGET, if on { ACCENT().gamma_multiply(0.12) } else { BG3() });
+    }
+    let colors = crate::theme::sample(mode).map_or([DARK.bg0, LIGHT.bg0, ACCENT()], |pal| [pal.bg0, pal.accent, pal.violet]);
+    for (i, c) in colors.into_iter().enumerate() {
+        p.circle(rect.left_center() + vec2(12. + 10. * i as f32, 0.), 5.5, c, st(1., LINE()));
+    }
+    p.text(
+        rect.left_center() + vec2(46., 0.),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(13.),
+        if on { ACCENT() } else { TEXT() },
+    );
+    if on {
+        p.circle_filled(rect.right_center() - vec2(11., 0.), 3., ACCENT());
+    }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn lang_item(ui: &mut egui::Ui, name: &str, on: bool) -> bool {
@@ -6765,16 +6814,23 @@ pub(crate) fn hgrad_line(p: &egui::Painter, y: f32, x: egui::Rangef, color: Colo
     p.add(Shape::mesh(mesh));
 }
 
-pub(crate) fn hud_corners(p: &egui::Painter, r: Rect, color: Color32) {
-    let l = 10.0;
-    let s = st(1.0, color);
-    for (corner, dx, dy) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.left_bottom(), 1.0, -1.0), (r.right_bottom(), -1.0, -1.0)] {
-        p.line_segment([corner, corner + vec2(l * dx, 0.0)], s);
-        p.line_segment([corner, corner + vec2(0.0, l * dy)], s);
-    }
+fn protocol_badge(p: &egui::Painter, c: egui::Pos2, tool: toolbox::Tool) {
+    let base = Rect::from_center_size(c, vec2(52., 52.));
+    p.add(
+        epaint::Shadow {
+            offset: [0, 5],
+            blur: 15,
+            spread: 0,
+            color: shade(66),
+        }
+        .as_shape(base, 14.),
+    );
+    p.rect(base, 14., BG2(), st(1., LINE_HI()), egui::StrokeKind::Inside);
+    p.rect(base.shrink(4.), 11., ACCENT().gamma_multiply(0.07), st(1., ACCENT().gamma_multiply(0.22)), egui::StrokeKind::Inside);
+    protocol_icon(p, c, tool, ACCENT());
 }
 
-fn empty_state(ui: &egui::Ui, rect: Rect, title: &str, sub: &str, shortcuts: bool, logo: &egui::TextureHandle, km: &Keymap) {
+fn empty_state(ui: &egui::Ui, rect: Rect, title: &str, sub: &str, tool: Option<toolbox::Tool>, logo: &egui::TextureHandle, km: &Keymap) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let compact_height = rect.height() < 180.0;
     let show_logo = !compact_height;
@@ -6800,27 +6856,44 @@ fn empty_state(ui: &egui::Ui, rect: Rect, title: &str, sub: &str, shortcuts: boo
         .collect();
     let total = keys.iter().map(|(_, _, width)| width).sum::<f32>() + 8.0 * keys.len().saturating_sub(1) as f32;
     let content_height = if show_logo { 82.0 } else { 0.0 } + 22.0 + if show_sub { 6.0 + g.size().y } else { 0.0 };
-    let show_keys = shortcuts && !keys.is_empty() && total <= rect.width() - 24.0 && content_height + 68.0 <= rect.height();
+    let show_keys = tool != Some(toolbox::Tool::Ble) && !keys.is_empty() && total <= rect.width() - 24.0 && content_height + 68.0 <= rect.height();
     let c = rect.center();
     let top = c.y - (content_height + if show_keys { 44.0 } else { 0.0 }) * 0.5;
     let title_y = top + if show_logo { 82.0 } else { 0.0 };
     if show_logo {
         let center = pos2(c.x, top + 36.0);
-        p.add(
-            epaint::Shadow {
-                offset: [0, 0],
-                blur: 60,
-                spread: 0,
-                color: ACCENT().gamma_multiply(0.12),
+        if let Some(tool) = tool {
+            if rect.width() >= 240. && tool == toolbox::Tool::Ble {
+                for side in [-1., 1.] {
+                    for (i, radius) in [44., 56., 68.].into_iter().enumerate() {
+                        let points = (0..=16)
+                            .map(|step| {
+                                let rad = (step as f32 - 8.) * 0.066;
+                                center + vec2(side * radius * rad.cos(), radius * rad.sin())
+                            })
+                            .collect();
+                        p.add(Shape::line(points, st(1.6, ACCENT().gamma_multiply(0.68 - 0.19 * i as f32))));
+                    }
+                }
             }
-            .as_shape(Rect::from_center_size(center, vec2(40.0, 40.0)), 20.0),
-        );
-        p.image(
-            logo.id(),
-            Rect::from_center_size(center, vec2(72.0, 72.0)),
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            logo_tint(),
-        );
+            protocol_badge(&p, center, tool);
+        } else {
+            p.add(
+                epaint::Shadow {
+                    offset: [0, 0],
+                    blur: 60,
+                    spread: 0,
+                    color: ACCENT().gamma_multiply(0.12),
+                }
+                .as_shape(Rect::from_center_size(center, vec2(40.0, 40.0)), 20.0),
+            );
+            p.image(
+                logo.id(),
+                Rect::from_center_size(center, vec2(72.0, 72.0)),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                logo_tint(),
+            );
+        }
     }
     p.text(pos2(c.x, title_y), Align2::CENTER_TOP, title, FontId::new(17.0, bold()), TEXT());
     if show_sub {

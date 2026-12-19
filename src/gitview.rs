@@ -568,6 +568,15 @@ impl GitView {
                             self.rows = git::graph(&c);
                             self.graph_w = self.rows.iter().map(|r| r.width).max().unwrap_or(1).clamp(1, MAX_LANES);
                             self.commits = c;
+                            // A filtered-out commit must not leave a permanent loading panel.
+                            if matches!(&self.sel, Sel::Commit(hash) if !self.commits.iter().any(|c| &c.hash == hash)) {
+                                self.sel = Sel::None;
+                                self.info = None;
+                                self.diff = None;
+                                self.file_sel = None;
+                                self.show_narrow_commit = false;
+                                self.history_click = None;
+                            }
                             if self.sel == Sel::None {
                                 if let Some(c) = self.commits.first() {
                                     let h = c.hash.clone();
@@ -787,6 +796,11 @@ impl GitView {
             if !sidebar {
                 ui.horizontal(|ui| {
                     self.compact_branch_picker(ui);
+                    let head = self.head_name();
+                    if !head.is_empty() && ui.available_width() > 212.0 {
+                        ui.add_sized(vec2(ui.available_width() - 156.0, 22.0), egui::Label::new(RichText::new(&head).monospace().color(ACCENT())).truncate())
+                            .on_hover_text(tf("当前分支：{}", &[&head]));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.menu_button(t("更多 Git 操作"), |ui| {
                             ui.set_width(270.0);
@@ -887,7 +901,7 @@ impl GitView {
             let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             ui.add_sized(
                 vec2((ui.available_width() - 143.0).max(36.0), 24.0),
-                egui::Label::new(RichText::new(name.to_uppercase()).font(FontId::new(11.5, bold())).color(TEXT2())).truncate(),
+                egui::Label::new(RichText::new(name).font(FontId::new(13.0, bold())).color(TEXT())).truncate(),
             )
             .on_hover_text(root.to_string_lossy());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -910,58 +924,57 @@ impl GitView {
         ui.painter().hline(r.x_range(), r.top() + 3.0, st(1.0, LINE()));
         ui.add_space(10.0);
 
-        // 当前分支卡片
+        // Keep the checkout target separate from the history filter below.
         let head = self.head_name();
-        let hb = self.branches.iter().find(|b| b.head).cloned();
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            let w = ui.available_width() - 10.0;
-            let (rect, response) = ui.allocate_exact_size(vec2(w, 52.0), Sense::hover());
-            let painter = ui.painter().with_clip_rect(rect);
-            let p = &painter;
-            p.rect(rect, R_CARD, BG2(), st(1.0, LINE()), egui::StrokeKind::Inside);
-            p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(2.0, 32.0)), 1.0, VIOLET());
-            draw_icon(p, Rect::from_center_size(pos2(rect.left() + 20.0, rect.top() + 18.0), vec2(14.0, 14.0)), Icon::Branch, VIOLET());
-            p.text(
-                pos2(rect.left() + 34.0, rect.top() + 18.0),
-                Align2::LEFT_CENTER,
-                if head.is_empty() { "HEAD" } else { &head },
-                FontId::new(13.5, mono_bold()),
-                TEXT(),
-            );
-            let mut note = match &hb {
-                Some(b) if !b.upstream.is_empty() => {
-                    if b.gone {
-                        tf("上游 {} 已删除", &[&b.upstream])
-                    } else if b.ahead == 0 && b.behind == 0 {
-                        tf("与 {} 同步", &[&b.upstream])
-                    } else {
-                        format!("{}  ↑{} ↓{}", b.upstream, b.ahead, b.behind)
-                    }
-                }
-                Some(_) => t("没有上游分支"),
-                None => t("分离头指针"),
-            };
-            let n = self.dirty_count();
-            if n > 0 {
-                note = format!("{note}  ·  {}", tf("{} 处更改", &[&n]));
-            }
-            p.text(pos2(rect.left() + 34.0, rect.top() + 37.0), Align2::LEFT_CENTER, &note, FontId::proportional(11.5), TEXT3());
-            response.on_hover_text(format!("{head}\n{note}"));
-        });
-        ui.add_space(8.0);
+        let current = self.branches.iter().find(|b| b.head);
+        let (note, tone) = match current {
+            Some(b) if b.gone => (tf("上游 {} 已删除", &[&b.upstream]), ERR()),
+            Some(b) if b.upstream.is_empty() => (t("没有上游分支"), TEXT3()),
+            Some(b) if b.ahead == 0 && b.behind == 0 => (tf("与 {} 同步", &[&b.upstream]), OK()),
+            Some(b) => (format!("↑{} ↓{}  {}", b.ahead, b.behind, b.upstream), if b.behind > 0 { WARN() } else { OK() }),
+            None if self.branches_loading => (t("加载中…"), TEXT3()),
+            None => (t("分离头指针"), WARN()),
+        };
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.add_sized(
-                vec2(ui.available_width() - 10.0, 24.0),
-                egui::TextEdit::singleline(&mut self.branch_filter).hint_text(t("筛选分支…")).margin(vec2(6.0, 3.0)),
-            );
+            let w = ui.available_width() - 10.0;
+            let (rect, response) = ui.allocate_exact_size(vec2(w, 54.0), if current.is_some() { Sense::click() } else { Sense::hover() });
+            let p = &ui.painter().with_clip_rect(rect);
+            let hot = current.is_some() && (response.hovered() || response.has_focus());
+            p.rect(rect, R_CARD, BG2(), st(1.0, if hot { ACCENT() } else { LINE_HI() }), egui::StrokeKind::Inside);
+            let icon = Rect::from_center_size(pos2(rect.left() + 23.0, rect.center().y), vec2(28.0, 28.0));
+            p.rect_filled(icon, R_WIDGET, ACCENT().gamma_multiply(0.12));
+            draw_icon(p, icon.shrink(6.0), Icon::Branch, ACCENT());
+            let label = Rect::from_min_max(rect.min + vec2(46.0, 5.0), rect.max - vec2(10.0, 5.0));
+            let mut name = label;
+            name.max.y = name.min.y + 22.0;
+            if current.is_some() {
+                name.max.x -= 20.0;
+                draw_icon(
+                    p,
+                    Rect::from_center_size(pos2(label.right() - 6.0, name.center().y), vec2(13.0, 13.0)),
+                    Icon::Copy,
+                    if hot { ACCENT() } else { TEXT3() },
+                );
+            }
+            draw_ref_name(p, name, if head.is_empty() { "HEAD" } else { &head }, FontId::new(13.0, mono_bold()), TEXT());
+            p.with_clip_rect(label)
+                .text(pos2(label.left(), rect.bottom() - 17.0), Align2::LEFT_CENTER, &note, FontId::proportional(11.5), tone);
+            let tip = format!("{head}\n{note}");
+            if current.is_some() {
+                let r = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{tip}\n{}", t("复制名称")));
+                if r.clicked() {
+                    ui.ctx().copy_text(head.clone());
+                    self.events.push(GitEvt::Toast(t("已复制"), OK()));
+                }
+            } else {
+                response.on_hover_text(tip);
+            }
         });
-        ui.add_space(6.0);
+        ui.add_space(5.0);
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            // 工作区更改 / 全部提交
             let n = self.dirty_count();
             let r = nav_row(
                 ui,
@@ -985,8 +998,16 @@ impl GitView {
             if r.clicked() {
                 self.show_history();
             }
-            self.branch_sections(ui, false);
-            self.side_extra(ui);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                search_box(ui, &mut self.branch_filter, &t("筛选分支…"), (ui.available_width() - 10.0).max(60.0));
+            });
+            ui.add_space(5.0);
+            egui::ScrollArea::vertical().id_salt("git-sidebar-refs").auto_shrink([false, false]).show(ui, |ui| {
+                self.branch_sections(ui, false);
+                self.side_extra(ui);
+            });
         });
     }
 
@@ -1003,10 +1024,15 @@ impl GitView {
             ui.weak(t("加载中…"));
             return;
         }
-        let f = self.branch_filter.to_lowercase();
+        let f = self.branch_filter.trim().to_lowercase();
         let mut act: Option<(Branch, bool)> = None;
+        let mut matches = 0;
         for (kind, title) in [(RefKind::Local, t("本地分支")), (RefKind::Remote, t("远程分支")), (RefKind::Tag, t("标签"))] {
             let list: Vec<&Branch> = self.branches.iter().filter(|b| b.kind == kind && (f.is_empty() || b.name.to_lowercase().contains(&f))).collect();
+            matches += list.len();
+            if !f.is_empty() && list.is_empty() {
+                continue;
+            }
             let open = match kind {
                 RefKind::Local => &mut self.open_local,
                 RefKind::Remote => &mut self.open_remote,
@@ -1019,9 +1045,7 @@ impl GitView {
                 continue;
             }
             if list.is_empty() && self.branches_error.is_none() {
-                if !f.is_empty() {
-                    ui.weak(t("没有匹配项"));
-                } else if kind == RefKind::Remote {
+                if kind == RefKind::Remote {
                     ui.weak(t("没有已获取的远程分支"));
                     if ui.add_enabled(self.busy.is_none(), egui::Button::new(t("获取远程分支"))).on_hover_text("git fetch --all").clicked() {
                         self.run_op(t("获取远程分支"), vec!["fetch".into(), "--all".into()]);
@@ -1065,6 +1089,9 @@ impl GitView {
             ui.add_space(remaining as f32 * stride);
             ui.skip_ahead_auto_ids(remaining);
             ui.add_space(4.0);
+        }
+        if !f.is_empty() && matches == 0 {
+            ui.vertical_centered(|ui| ui.weak(t("没有匹配项")));
         }
         if let Some((b, checkout)) = act {
             if picker {
@@ -1118,7 +1145,7 @@ impl GitView {
     fn compact_branch_picker(&mut self, ui: &mut Ui) {
         ui.menu_button(t("切换分支"), |ui| {
             ui.set_width(260.0);
-            ui.add(egui::TextEdit::singleline(&mut self.branch_filter).hint_text(t("筛选分支…")));
+            search_box(ui, &mut self.branch_filter, &t("筛选分支…"), ui.available_width());
             egui::ScrollArea::vertical().id_salt("git-branch-picker").max_height(280.0).show(ui, |ui| {
                 self.branch_sections(ui, true);
             });
@@ -1238,19 +1265,20 @@ impl GitView {
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
                 let p = ui.painter();
                 let selected = matches!(&self.sel, Sel::Commit(h) if h == &c.hash);
-                if selected {
-                    p.rect_filled(rect, 0.0, ACCENT().gamma_multiply(0.10));
-                    p.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, ACCENT());
-                } else if resp.hovered() {
-                    p.rect_filled(rect, 0.0, tint(6));
-                }
+                list_selection(p, rect, &resp, selected, ACCENT());
                 let graph_width = gw.min(w * 0.28);
                 let graph_rect = Rect::from_min_size(rect.min, vec2(graph_width, ROW_H));
                 draw_graph_row(&p.with_clip_rect(graph_rect), rect, g, c.parents.len() > 1, c.hash == head_hash);
                 let mut right = rect.right() - 12.0;
                 let y = rect.center().y;
                 if w >= 320.0 {
-                    p.text(pos2(right, y), Align2::RIGHT_CENTER, &c.hash[..7.min(c.hash.len())], FontId::new(11.5, FontFamily::Monospace), TEXT3());
+                    p.text(
+                        pos2(right, y),
+                        Align2::RIGHT_CENTER,
+                        &c.hash[..7.min(c.hash.len())],
+                        FontId::new(11.5, FontFamily::Monospace),
+                        if selected { ACCENT() } else { TEXT3() },
+                    );
                     right -= 72.0;
                 }
                 if w >= 440.0 {
@@ -1266,8 +1294,19 @@ impl GitView {
                 }
                 let mut x = graph_rect.right();
                 let sp = p.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom())));
-                for reference in &c.refs {
-                    if x + ref_width(ui, reference) > right - 64.0 {
+                // A long ref must not hide every indication of a branch tip.
+                for (index, reference) in c.refs.iter().enumerate() {
+                    if x + ref_width(ui, reference) > right - 84.0 {
+                        if right - x >= 86.0 {
+                            let hidden = c.refs.len() - index;
+                            let label = if index == 0 && c.hash == head_hash { "HEAD".into() } else { format!("+{hidden}") };
+                            let color = if index == 0 && c.hash == head_hash { ACCENT() } else { VIOLET() };
+                            let g = sp.layout_no_wrap(label, FontId::new(10.5, mono_bold()), color);
+                            let badge = Rect::from_min_size(pos2(x, y - 9.0), vec2(g.size().x + 12.0, 18.0));
+                            sp.rect_filled(badge, R_WIDGET, color.gamma_multiply(0.14));
+                            sp.galley(badge.center() - g.size() * 0.5, g, color);
+                            x = badge.right() + 4.0;
+                        }
                         break;
                     }
                     x += ref_pill(&sp, pos2(x, y), reference) + 5.0;
@@ -1279,8 +1318,20 @@ impl GitView {
                 } else {
                     LOG_TEXT()
                 };
-                sp.text(pos2(x + 2.0, y), Align2::LEFT_CENTER, &c.subject, FontId::proportional(13.0), col);
-                let resp = resp.on_hover_text(format!("{}\n{} · {}\n{}", c.subject, c.author, absolute(c.time), c.refs.join(", ")));
+                if right > x + 6.0 {
+                    let mut job = egui::text::LayoutJob::simple_singleline(c.subject.clone(), FontId::proportional(13.0), col);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(right - x - 4.0);
+                    let subject = sp.layout_job(job);
+                    sp.galley(pos2(x + 2.0, y - subject.size().y * 0.5), subject, col);
+                }
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
+                    ui.set_max_width(380.0);
+                    ui.strong(&c.subject);
+                    ui.weak(format!("{} · {}", c.author, absolute(c.time)));
+                    if !c.refs.is_empty() {
+                        ui.label(RichText::new(c.refs.join(", ")).monospace().color(VIOLET()));
+                    }
+                });
 
                 if resp.double_clicked() && self.history_click.as_ref().is_some_and(|(hash, at)| hash == &c.hash && Instant::now() <= *at) {
                     menu = Some((i, 2));
@@ -1516,7 +1567,8 @@ impl GitView {
                     });
                 });
                 if let Some(s) = &self.status {
-                    ui.label(RichText::new(&s.branch).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT3()));
+                    ui.add(egui::Label::new(RichText::new(&s.branch).font(FontId::new(11.5, FontFamily::Monospace)).color(ACCENT())).truncate())
+                        .on_hover_text(&s.branch);
                 }
             });
         let Some(st_) = self.status.clone() else { return };
@@ -1592,7 +1644,12 @@ impl GitView {
                                 })
                                 .inner;
                             let enabled = self.busy.is_none() && !self.ops.checking;
-                            let button = egui::Button::new(RichText::new(if staged { "−" } else { "+" }).size(16.0)).frame(false).min_size(vec2(24.0, 22.0));
+                            let tone = if staged { WARN() } else { OK() };
+                            let button = egui::Button::new(RichText::new(if staged { "−" } else { "+" }).font(FontId::new(15.0, mono_bold())).color(tone))
+                                .fill(tone.gamma_multiply(0.11))
+                                .stroke(egui::Stroke::NONE)
+                                .corner_radius(R_WIDGET)
+                                .min_size(vec2(24.0, 20.0));
                             if ui.add_enabled(enabled, button).on_hover_text(t(if staged { "取消暂存" } else { "暂存" })).clicked() {
                                 self.stage_file(f, staged);
                             }
@@ -2065,7 +2122,27 @@ fn search_box(ui: &mut Ui, v: &mut String, hint: &str, w: f32) -> bool {
     ui.painter()
         .rect(rect, R_WIDGET, BG2(), st(1.0, if focused { ACCENT().gamma_multiply(0.7) } else { LINE() }), egui::StrokeKind::Inside);
     draw_icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), vec2(13.0, 13.0)), Icon::Search, TEXT3());
-    let inner = Rect::from_min_max(pos2(rect.left() + 28.0, rect.top()), pos2(rect.right() - 6.0, rect.bottom()));
+    let mut cleared = false;
+    let mut right = rect.right() - 6.0;
+    if !v.is_empty() && w >= 88.0 {
+        let clear = Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(22.0, 22.0));
+        let button = ui
+            .interact(clear, id.with("clear"), Sense::click())
+            .on_hover_text(t("清空搜索"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hot = button.hovered() || button.has_focus();
+        if hot {
+            ui.painter().rect_filled(clear, R_WIDGET, BG3());
+        }
+        draw_icon(ui.painter(), clear.shrink(5.0), Icon::Close, if hot { TEXT() } else { TEXT3() });
+        if button.clicked() {
+            v.clear();
+            ui.memory_mut(|m| m.request_focus(id));
+            cleared = true;
+        }
+        right = clear.left() - 3.0;
+    }
+    let inner = Rect::from_min_max(pos2(rect.left() + 28.0, rect.top()), pos2(right, rect.bottom()));
     let r = ui.put(
         inner,
         egui::TextEdit::singleline(v)
@@ -2075,7 +2152,7 @@ fn search_box(ui: &mut Ui, v: &mut String, hint: &str, w: f32) -> bool {
             .vertical_align(egui::Align::Center)
             .margin(vec2(0.0, 5.0)),
     );
-    r.changed()
+    cleared || r.changed()
 }
 
 fn hash_chip(ui: &mut Ui, s: &str, col: Color32) -> egui::Response {
@@ -2091,15 +2168,23 @@ fn hash_chip(ui: &mut Ui, s: &str, col: Color32) -> egui::Response {
     r
 }
 
+fn list_selection(p: &egui::Painter, rect: Rect, response: &egui::Response, active: bool, color: Color32) {
+    let bounds = rect.shrink2(vec2(4.0, 1.0));
+    if active {
+        p.rect_filled(bounds, R_WIDGET, color.gamma_multiply(if response.hovered() { 0.19 } else { 0.13 }));
+        p.rect_filled(Rect::from_min_size(bounds.min + vec2(1.0, 4.0), vec2(2.5, bounds.height() - 8.0)), 2.0, color);
+    } else if response.hovered() {
+        p.rect_filled(bounds, R_WIDGET, tint(12));
+    }
+    if response.has_focus() {
+        p.rect_stroke(bounds, R_WIDGET, st(1.0, color), egui::StrokeKind::Inside);
+    }
+}
+
 fn nav_row(ui: &mut Ui, icon: Icon, label: &str, badge: Option<String>, active: bool, col: Color32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
     let p = ui.painter();
-    if active {
-        p.rect_filled(r, 0.0, ACCENT().gamma_multiply(0.10));
-        p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, ACCENT());
-    } else if resp.hovered() {
-        p.rect_filled(r, 0.0, tint(7));
-    }
+    list_selection(p, r, &resp, active, ACCENT());
     draw_icon(
         p,
         Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(14.0, 14.0)),
@@ -2128,33 +2213,55 @@ fn nav_row(ui: &mut Ui, icon: Icon, label: &str, badge: Option<String>, active: 
 fn section_header(ui: &mut Ui, title: &str, n: usize, open: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     let p = ui.painter();
-    chevron(p, pos2(r.left() + 14.0, r.center().y), open, TEXT3());
-    p.text(
+    let hot = resp.hovered() || resp.has_focus();
+    if hot {
+        p.rect_filled(r.shrink2(vec2(4.0, 1.0)), R_WIDGET, tint(12));
+    }
+    chevron(p, pos2(r.left() + 14.0, r.center().y), open, if hot { ACCENT() } else { TEXT3() });
+    let count = p.layout_no_wrap(n.to_string(), FontId::new(10.5, mono_bold()), TEXT2());
+    let badge = Rect::from_center_size(pos2(r.right() - 19.0 - count.size().x * 0.5, r.center().y), vec2(count.size().x + 12.0, 16.0));
+    p.rect_filled(badge, R_WIDGET, BG3());
+    p.galley(badge.center() - count.size() * 0.5, count, TEXT2());
+    let label = p.with_clip_rect(Rect::from_min_max(r.min, pos2(badge.left() - 5.0, r.bottom()))).text(
         pos2(r.left() + 26.0, r.center().y),
         Align2::LEFT_CENTER,
-        title.to_uppercase(),
-        FontId::new(11.0, bold()),
-        if resp.hovered() { TEXT() } else { TEXT2() },
+        title,
+        FontId::new(11.5, bold()),
+        if hot { TEXT() } else { TEXT2() },
     );
-    p.text(
-        pos2(r.right() - 14.0, r.center().y),
-        Align2::RIGHT_CENTER,
-        n.to_string(),
-        FontId::new(11.0, FontFamily::Monospace),
-        TEXT3(),
-    );
-    resp
+    if label.right() + 20.0 < badge.left() {
+        p.hline((label.right() + 10.0)..=(badge.left() - 8.0), r.center().y, st(1.0, LINE()));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Keep the remote prefix and the distinguishing suffix when a ref is too long.
+fn draw_ref_name(p: &egui::Painter, rect: Rect, name: &str, font: FontId, color: Color32) {
+    if rect.width() <= 0.0 {
+        return;
+    }
+    let mut galley = p.layout_no_wrap(name.to_owned(), font.clone(), color);
+    if galley.size().x > rect.width() && !galley.rows.is_empty() {
+        let glyphs = &galley.rows[0].glyphs;
+        let budget = (rect.width() - p.layout_no_wrap("…".into(), font.clone(), color).size().x - 2.0).max(0.0);
+        let prefix = glyphs.iter().take_while(|g| g.max_x() <= budget * 0.4).count();
+        let used = glyphs.get(..prefix).and_then(|s| s.last()).map_or(0.0, |g| g.max_x());
+        let suffix = glyphs.partition_point(|g| g.pos.x < galley.size().x - (budget - used));
+        let short: String = glyphs[..prefix]
+            .iter()
+            .map(|g| g.chr)
+            .chain(std::iter::once('…'))
+            .chain(glyphs[suffix..].iter().map(|g| g.chr))
+            .collect();
+        galley = p.layout_no_wrap(short, font, color);
+    }
+    p.with_clip_rect(rect).galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, color);
 }
 
 fn branch_row(ui: &mut Ui, b: &Branch, active: bool, picker: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), BRANCH_ROW_H), Sense::click());
     let p = ui.painter();
-    if active {
-        p.rect_filled(r, 0.0, VIOLET().gamma_multiply(0.12));
-        p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, VIOLET());
-    } else if resp.hovered() {
-        p.rect_filled(r, 0.0, tint(7));
-    }
+    list_selection(p, r, &resp, active, VIOLET());
     let x = r.left() + 30.0;
     let ic = Rect::from_center_size(pos2(x, r.center().y), vec2(13.0, 13.0));
     let col = match b.kind {
@@ -2193,9 +2300,9 @@ fn branch_row(ui: &mut Ui, b: &Branch, active: bool, picker: bool) -> egui::Resp
                 right = br.left() - 4.0;
             }
         }
-        if b.ahead == 0 && b.behind == 0 {
+        if b.ahead == 0 && b.behind == 0 && b.time > 0 {
             let g = p.layout_no_wrap(relative(now_secs(), b.time), FontId::proportional(10.5), TEXT3());
-            if resp.hovered() || active {
+            if right - g.size().x - x >= 134.0 {
                 right -= g.size().x;
                 p.galley(pos2(right, r.center().y - g.size().y / 2.0), g, TEXT3());
                 right -= 8.0;
@@ -2203,13 +2310,27 @@ fn branch_row(ui: &mut Ui, b: &Branch, active: bool, picker: bool) -> egui::Resp
         }
     }
     let name_r = Rect::from_min_max(pos2(x + 12.0, r.top()), pos2(right, r.bottom()));
-    let np = p.with_clip_rect(name_r);
     let font = if b.head { FontId::new(12.5, mono_bold()) } else { FontId::new(12.5, FontFamily::Monospace) };
-    np.text(pos2(name_r.left(), r.center().y), Align2::LEFT_CENTER, &b.name, font, if b.head { TEXT() } else { TEXT2() });
+    draw_ref_name(
+        p,
+        name_r,
+        &b.name,
+        font,
+        if b.head {
+            ACCENT()
+        } else if active || resp.hovered() {
+            TEXT()
+        } else {
+            TEXT2()
+        },
+    );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let tip = format!("{}\n{} · {}\n{}", b.name, b.hash, absolute(b.time), b.subject);
+    let mut tip = format!("{}\n{} · {}\n{}", b.name, b.hash, absolute(b.time), b.subject);
+    if !b.head && !b.worktree.is_empty() {
+        tip.push_str(&format!("\n{}", tf("该分支已在工作树 {} 中使用。可打开该目录继续工作，或先在其中切换到其他分支。", &[&b.worktree])));
+    }
     let hint = if picker {
         if b.head {
             t("只看此分支的提交")
@@ -2247,12 +2368,7 @@ fn file_row(ui: &mut Ui, status: char, path: &str, adds: Option<u32>, dels: Opti
     };
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let p = ui.painter();
-    if active {
-        p.rect_filled(rect, 0.0, ACCENT().gamma_multiply(0.12));
-        p.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, ACCENT());
-    } else if r.hovered() {
-        p.rect_filled(rect, 0.0, tint(7));
-    }
+    list_selection(p, rect, &r, active, ACCENT());
     let labels = Rect::from_min_max(rect.min, rect.max - vec2(if adds.is_some() { 66.0 } else { 32.0 }, 0.0));
     let tp = p.with_clip_rect(labels);
     file_badge(&tp, pos2(rect.left() + 32.0, rect.center().y), name);
@@ -2283,7 +2399,10 @@ fn file_row(ui: &mut Ui, status: char, path: &str, adds: Option<u32>, dels: Opti
     right -= 18.0;
     if let (Some(a), Some(d)) = (adds, dels) {
         // 迷你增删条
-        let tot = (a as f32 + d as f32).max(1.0);
+        if a == 0 && d == 0 {
+            return r.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        let tot = a as f32 + d as f32;
         let w = 30.0;
         let bar = Rect::from_min_size(pos2(right - w, r.rect.center().y - 2.0), vec2(w, 4.0));
         p.rect_filled(bar, 2.0, BG3());
@@ -2291,7 +2410,7 @@ fn file_row(ui: &mut Ui, status: char, path: &str, adds: Option<u32>, dels: Opti
         p.rect_filled(Rect::from_min_size(bar.min, vec2(aw, 4.0)), 2.0, OK().gamma_multiply(0.8));
         p.rect_filled(Rect::from_min_max(pos2(bar.left() + aw, bar.top()), bar.max), 2.0, ERR().gamma_multiply(0.8));
     }
-    r
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// 本模块里的文字多半要存进 String，统一转成 String 省得到处 to_string
@@ -2347,6 +2466,52 @@ fn absolute(ts: i64) -> String {
 #[cfg(test)]
 mod branch_layout_tests {
     use super::*;
+
+    #[test]
+    fn filtering_history_retains_only_a_visible_selection() {
+        let mut view = GitView::new(GitSettings::default(), egui::Context::default());
+        view.sel = Sel::Commit("old".into());
+        view.file_sel = Some("old.c".into());
+        view.show_narrow_commit = true;
+        view.tx
+            .send((
+                view.repo_gen,
+                Msg::Log(
+                    view.log_gen,
+                    Ok(vec![Commit {
+                        hash: "new".into(),
+                        ..Default::default()
+                    }]),
+                ),
+            ))
+            .unwrap();
+        view.poll();
+        assert!(view.sel == Sel::Commit("new".into()));
+        assert!(view.file_sel.is_none() && !view.show_narrow_commit);
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![])))).unwrap();
+        view.poll();
+        assert!(view.sel == Sel::None);
+        view.sel = Sel::Work;
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![])))).unwrap();
+        view.poll();
+        assert!(view.sel == Sel::Work);
+    }
+
+    #[test]
+    fn long_branch_names_retain_their_identifying_suffix() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = Rect::from_min_size(ui.next_widget_position(), vec2(146.0, 24.0));
+                draw_ref_name(ui.painter(), rect, "origin/long-team-name/feature/驱动/uart-125", FontId::new(12.5, FontFamily::Monospace), TEXT());
+            });
+        });
+        assert!(output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(t) => t.galley.text().starts_with("ori") && t.galley.text().contains('…') && t.galley.text().ends_with("uart-125"),
+            _ => false,
+        }));
+    }
 
     #[test]
     fn scrolling_reaches_last_branch_beyond_five_hundred_refs() {

@@ -2917,12 +2917,24 @@ impl Editor {
             let y = row_y(di);
             let cy = y + row_h / 2.0;
             let cur = sel_lines.iter().any(|&(a, b)| a <= l && l <= b);
+            let primary = focused && prim_line == l;
+            if primary {
+                // Leave the bookmark, fold and Git lanes free.
+                let number = Rect::from_min_max(pos2(gutter.left() + 11.0, y + 1.0), pos2(gutter.right() - 16.0, y + row_h - 1.0));
+                gp.rect_filled(number, 4.0, ACCENT().gamma_multiply(0.125));
+            }
             gp.text(
                 pos2(gutter.right() - 20.0, cy),
                 Align2::RIGHT_CENTER,
                 (l + 1).to_string(),
                 FontId::new(v.font_size * 0.9, FontFamily::Monospace),
-                if cur { TEXT() } else { TEXT3().gamma_multiply(0.85) },
+                if primary {
+                    ACCENT()
+                } else if cur {
+                    TEXT()
+                } else {
+                    TEXT3().gamma_multiply(0.85)
+                },
             );
             if let Some(_f) = self.fold_at(l) {
                 let folded = self.folds.contains(&l);
@@ -3119,7 +3131,10 @@ impl Editor {
             let vh = (text_rect.height() / row_h * scale).max(8.0);
             let vr = Rect::from_min_size(pos2(mm.left() + 1.0, vy0), vec2(mm.width() - 1.0, vh));
             let mr = ui.interact(mm, self.id.with("minimap"), Sense::click_and_drag());
-            mp.rect_filled(vr, 0.0, tint(if mr.hovered() || mr.dragged() { 18 } else { 10 }));
+            mp.rect_filled(vr, 2.0, ACCENT().gamma_multiply(if mr.hovered() || mr.dragged() { 0.16 } else { 0.085 }));
+            mp.vline(vr.left() + 1.0, vr.y_range(), st(2.0, ACCENT().gamma_multiply(0.5)));
+            let caret_y = mm.top() + 4.0 + row_of(ph.h) as f32 * scale;
+            mp.hline(mm.x_range().shrink(6.0), caret_y, st(1.0, ACCENT().gamma_multiply(if focused { 0.85 } else { 0.45 })));
             if mr.drag_started() || mr.clicked() {
                 self.mm_drag = true;
             }

@@ -45,6 +45,7 @@ impl BleConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct Dev {
     pub id: String,
     pub name: String,

@@ -151,7 +151,7 @@ impl Paint {
         self.color = None;
         let list = match token {
             Tok::Comment => &self.lookup.comments,
-            Tok::Text | Tok::Kw | Tok::Ty | Tok::Func | Tok::Const | Tok::Macro => &self.lookup.code,
+            Tok::Text | Tok::Kw | Tok::Ty | Tok::Func | Tok::Definition | Tok::Method | Tok::Variable | Tok::Param | Tok::Field | Tok::Const | Tok::Macro => &self.lookup.code,
             _ => return None,
         };
         if list.is_empty() {

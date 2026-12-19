@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{ops::Range, sync::OnceLock};
 
 mod embedded;
+mod identifiers;
 pub mod keywords;
 
 pub mod samples;
@@ -781,7 +782,12 @@ pub mod pal {
         TEXT: "普通文本", [0xd4, 0xd8, 0xe0], [0x1f, 0x23, 0x28];
         KW: "关键字", [0xc5, 0x86, 0xc0], [0xaf, 0x00, 0xdb];
         TY: "类型", [0x4e, 0xc9, 0xb0], [0x26, 0x7f, 0x99];
-        FUNC: "函数", [0xdc, 0xdc, 0xaa], [0x79, 0x5e, 0x26];
+        FUNC: "函数调用", [0xdc, 0xdc, 0xaa], [0x79, 0x5e, 0x26];
+        DEFINITION: "函数定义", [0x95, 0xe6, 0xb4], [0x08, 0x66, 0x48];
+        METHOD: "方法调用", [0xd4, 0xad, 0xff], [0x73, 0x3f, 0xa2];
+        VARIABLE: "普通变量", [0xc4, 0xd7, 0xef], [0x2b, 0x42, 0x63];
+        PARAM: "函数参数", [0xff, 0xb3, 0x97], [0x9d, 0x40, 0x23];
+        FIELD: "成员字段", [0x7f, 0xd4, 0xfa], [0x00, 0x5c, 0x92];
         STR: "字符串", [0xce, 0x91, 0x78], [0xa3, 0x15, 0x15];
         NUM: "数值", [0xb5, 0xce, 0xa8], [0x09, 0x86, 0x58];
         COMMENT: "注释", [0x6a, 0x99, 0x55], [0x00, 0x80, 0x00];
@@ -790,7 +796,7 @@ pub mod pal {
         CONST: "常量", [0x56, 0x9c, 0xd6], [0x00, 0x00, 0xff];
         PUNCT: "标点符号", [0x9d, 0xa5, 0xb4], [0x5a, 0x63, 0x70];
         HEAD: "标题", [0x2d, 0xe2, 0xe6], [0x08, 0x7f, 0x8c];
-        VAR: "变量与属性", [0x9c, 0xdc, 0xfe], [0x00, 0x10, 0x80];
+        VAR: "属性（JSON / XML）", [0x9c, 0xdc, 0xfe], [0x00, 0x10, 0x80];
         GUIDE: "缩进参考线", [0x40, 0x46, 0x52], [0xd3, 0xd7, 0xde];
         GUIDE_ON: "当前缩进参考线", [0x70, 0x78, 0x86], [0x93, 0x9a, 0xa6];
         BRACKET: "匹配括号", [0x88, 0x90, 0x9c], [0xb4, 0xb9, 0xc2];
@@ -883,7 +889,19 @@ pub mod pal {
                     assert_eq!(role.for_palette(p), role.base_rgb(p.light));
                 }
             } else {
-                for role in [Role::TEXT, Role::KW, Role::TY, Role::NUM, Role::COMMENT, Role::FUNC] {
+                for role in [
+                    Role::TEXT,
+                    Role::KW,
+                    Role::TY,
+                    Role::NUM,
+                    Role::COMMENT,
+                    Role::FUNC,
+                    Role::DEFINITION,
+                    Role::METHOD,
+                    Role::PARAM,
+                    Role::VARIABLE,
+                    Role::FIELD,
+                ] {
                     let [r, g, b] = role.for_palette(p);
                     assert!(
                         crate::theme::contrast(crate::theme::luminance(Color32::from_rgb(r, g, b)), crate::theme::luminance(p.bg0)) >= 4.5,
@@ -954,6 +972,11 @@ pub enum Tok {
     Kw,
     Ty,
     Func,
+    Definition,
+    Method,
+    Variable,
+    Param,
+    Field,
     Str,
     Property,
     Num,
@@ -971,6 +994,11 @@ pub fn role(t: Tok) -> pal::Role {
         Tok::Kw => pal::Role::KW,
         Tok::Ty => pal::Role::TY,
         Tok::Func => pal::Role::FUNC,
+        Tok::Definition => pal::Role::DEFINITION,
+        Tok::Method => pal::Role::METHOD,
+        Tok::Variable => pal::Role::VARIABLE,
+        Tok::Param => pal::Role::PARAM,
+        Tok::Field => pal::Role::FIELD,
         Tok::Str => pal::Role::STR,
         Tok::Property => pal::Role::VAR,
         Tok::Num => pal::Role::NUM,
@@ -1038,7 +1066,9 @@ impl LogPreset {
                 return;
             }
         };
-        for (start, end, token) in tokenize(text, lang) {
+        // A log fragment is not a translation unit. Keep its lightweight
+        // lexical highlighting independent of identifier and scope analysis.
+        for (start, end, token) in lex(text, lang, false) {
             if token == Tok::Text {
                 continue;
             }
@@ -1109,13 +1139,22 @@ pub fn is_ident(c: char) -> bool {
 
 /// 把整份文本切成 (字节范围, 记号类型)
 pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
+    let classify = matches!(lang, Lang::C | Lang::Rust | Lang::Python | Lang::Js | Lang::Go | Lang::Java | Lang::Lua | Lang::Rhai);
+    let mut tokens = lex(text, lang, classify);
+    if classify {
+        identifiers::classify(text, lang, &mut tokens);
+    }
+    tokens
+}
+
+fn lex(text: &str, lang: Lang, classify: bool) -> Vec<(usize, usize, Tok)> {
     let sp = lang.spec();
     let b = text.as_bytes();
     let mut out: Vec<(usize, usize, Tok)> = Vec::with_capacity(text.len() / 4);
     let mut push = |s: usize, e: usize, t: Tok| {
         if e > s {
             if let Some(last) = out.last_mut() {
-                if last.2 == t && last.1 == s {
+                if last.2 == t && last.1 == s && !(classify && t == Tok::Punct && (identifiers::delimiter(b[s]) || identifiers::delimiter(b[s - 1]))) {
                     last.1 = e;
                     return;
                 }
@@ -1315,6 +1354,8 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
                 Tok::Ty
             } else if (lang == Lang::Rust || lang == Lang::Go || lang == Lang::Java || lang == Lang::Js) && ch.is_uppercase() {
                 Tok::Ty
+            } else if classify {
+                Tok::Variable
             } else {
                 Tok::Text
             };
@@ -1352,13 +1393,17 @@ pub fn layout(text: &str, lang: Lang, font: FontId) -> LayoutJob {
 }
 
 pub fn layout_with(text: &str, lang: Lang, font: FontId, syntax: pal::Syntax) -> LayoutJob {
+    layout_tokens(text, lang, font, syntax, &tokenize(text, lang))
+}
+
+pub fn layout_tokens(text: &str, lang: Lang, font: FontId, syntax: pal::Syntax, tokens: &[(usize, usize, Tok)]) -> LayoutJob {
     let mut job = LayoutJob {
         text: text.to_string(),
         ..Default::default()
     };
     job.wrap.max_width = f32::INFINITY;
     let mut keywords = keywords::Paint::current(lang);
-    for (s, e, t) in tokenize(text, lang) {
+    for &(s, e, t) in tokens {
         let mut add = |start, end, color| {
             job.sections.push(eframe::egui::text::LayoutSection {
                 leading_space: 0.0,
@@ -1498,7 +1543,7 @@ mod tests {
         let k = kinds("#define LED_PIN 13\nstatic int foo(void) { return 0x1F; } // hi\n/* a */ char *s = \"x\\\"y\";", Lang::C);
         assert!(k.contains(&("#define".into(), Tok::Pre)));
         assert!(k.contains(&("LED_PIN".into(), Tok::Macro)));
-        assert!(k.contains(&("foo".into(), Tok::Func)));
+        assert!(k.contains(&("foo".into(), Tok::Definition)));
         assert!(k.contains(&("0x1F".into(), Tok::Num)));
         assert!(k.contains(&("// hi".into(), Tok::Comment)));
         assert!(k.contains(&("\"x\\\"y\"".into(), Tok::Str)));

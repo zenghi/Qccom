@@ -127,7 +127,7 @@ fn signal_landscape(p: &egui::Painter, shore: egui::Pos2) {
 }
 
 // Flat actions keep file operations visually separate from port and send controls.
-fn toolbar_action(ui: &mut egui::Ui, icon: Icon, text: &str, active: bool, accent: Color32) -> egui::Response {
+pub(super) fn toolbar_action(ui: &mut egui::Ui, icon: Icon, text: &str, active: bool, accent: Color32) -> egui::Response {
     let font = FontId::proportional(12.5);
     let label = ui.painter().layout_no_wrap(text.into(), font, TEXT());
     let (rect, response) = ui.allocate_exact_size(vec2(label.size().x + 34., 26.), Sense::click());
@@ -665,6 +665,7 @@ impl App {
     }
 
     fn classic_more(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(t("串口自动录制"), |ui| self.record_menu(ui));
         if let Some(key) = self.s.identity_key() {
             ui.menu_button(t("设备身份色"), |ui| self.s.identities.menu(ui, &key));
         }

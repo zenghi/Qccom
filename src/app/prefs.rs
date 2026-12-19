@@ -197,6 +197,8 @@ fn cat_matches(cat: Cat, q: &str) -> bool {
             "保留行数",
             "空闲分帧",
             "时间差",
+            "连接串口时自动录制",
+            "录制目录",
             "录制分卷大小",
             "录制分卷时长",
             "多行发送间隔",
@@ -245,14 +247,64 @@ fn search_keywords(q: &str) -> bool {
             || PRESETS.iter().chain(MARKERS).any(|s| find_ci(s, q).is_some()))
 }
 
+use crate::highlight::{pal::Role, Tok};
+
+fn syntax_hex(value: &str) -> Option<[u8; 3]> {
+    let value = value.strip_prefix('#').unwrap_or(value);
+    if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(value, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+fn syntax_shortcuts(tokens: &[(usize, usize, Tok)]) -> Vec<Role> {
+    let present = |r: &Role| tokens.iter().any(|&(_, _, t)| crate::highlight::role(t) == *r);
+    let mut items: Vec<_> = [Role::VARIABLE, Role::PARAM, Role::DEFINITION, Role::FUNC, Role::METHOD, Role::FIELD]
+        .into_iter()
+        .filter(present)
+        .collect();
+    if items.is_empty() {
+        items.extend([Role::VAR, Role::HEAD, Role::KW, Role::TY, Role::STR, Role::NUM, Role::COMMENT].into_iter().filter(present).take(5));
+    }
+    items
+}
+
+// A token can span several layout sections when SDK keyword colors are enabled.
+fn syntax_role(tokens: &[(usize, usize, Tok)], byte: usize) -> Option<Role> {
+    let i = tokens.partition_point(|&(_, end, _)| end <= byte);
+    tokens.get(i).filter(|&&(start, _, _)| start <= byte).map(|&(_, _, t)| crate::highlight::role(t))
+}
+
+// Use the glyph under the pointer, not the nearest insertion cursor. The
+// latter selects punctuation for the right half of the preceding character.
+fn preview_hit(galley: &egui::Galley, pos: egui::Vec2, tokens: &[(usize, usize, Tok)]) -> Option<Role> {
+    let row = galley.rows.iter().find(|r| r.min_y() <= pos.y && pos.y < r.max_y())?;
+    let glyph = row.glyphs.iter().find(|g| g.pos.x <= pos.x && pos.x < g.max_x() && !g.chr.is_whitespace())?;
+    let section = galley.job.sections.get(glyph.section_index as usize)?;
+    syntax_role(tokens, section.byte_range.start)
+}
+
+fn mark_preview(job: &mut LayoutJob, tokens: &[(usize, usize, Tok)], selected: Role, background: Color32) {
+    let cue = if contrast(luminance(background), luminance(ACCENT())) >= 3. {
+        ACCENT()
+    } else if luminance(background) > 0.18 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    for section in &mut job.sections {
+        if syntax_role(tokens, section.byte_range.start) == Some(selected) && !job.text[section.byte_range.clone()].trim().is_empty() {
+            section.format.background = background.lerp_to_gamma(cue, 0.10);
+            section.format.underline = st(1.25, cue);
+        }
+    }
+}
+
 /// One shared color scheme plus per-language token overrides. The editor
 /// background, indentation guides and bracket guides remain global.
 fn syntax_colors(ui: &mut egui::Ui, colors: &mut crate::highlight::pal::CodeColors, font_size: f32) -> bool {
-    use crate::highlight::{
-        self,
-        pal::{Role, Syntax},
-        samples, Lang,
-    };
+    use crate::highlight::{self, pal::Syntax, samples, Lang};
     let light = is_light();
     let id = ui.make_persistent_id("code-color-language");
     let mut lang = ui.data_mut(|d| d.get_temp::<Option<Lang>>(id)).flatten();
@@ -279,14 +331,32 @@ fn syntax_colors(ui: &mut egui::Ui, colors: &mut crate::highlight::pal::CodeColo
             changed = true;
         }
     });
+    let sample = lang.unwrap_or(Lang::C);
+    let text = samples::example(sample);
+    let tokens = highlight::tokenize(text, sample);
+    let shortcuts = syntax_shortcuts(&tokens);
     let roles = id.with((lang, light));
-    let mut role = ui.data_mut(|d| d.get_temp::<Role>(roles)).unwrap_or_else(|| match lang {
-        Some(Lang::Json | Lang::Xml) => Role::VAR,
-        Some(Lang::Markdown | Lang::Ini) => Role::HEAD,
-        _ => Role::KW,
-    });
+    let mut role = ui.data_mut(|d| d.get_temp::<Role>(roles)).unwrap_or_else(|| shortcuts.first().copied().unwrap_or(Role::KW));
+    if !shortcuts.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5., 4.);
+            for &option in &shortcuts {
+                let [r, g, b] = colors
+                    .overrides(lang, light)
+                    .and_then(|map| map.get(&option))
+                    .copied()
+                    .unwrap_or_else(|| colors.inherited(lang, light, option));
+                let mut label = LayoutJob::default();
+                label.append("● ", 0., TextFormat::simple(FontId::proportional(12.), Color32::from_rgb(r, g, b)));
+                label.append(option.label(), 0., TextFormat::simple(FontId::proportional(12.), if option == role { TEXT() } else { TEXT2() }));
+                if ui.add(egui::Button::new(label).selected(role == option)).clicked() {
+                    role = option;
+                }
+            }
+        });
+    }
     ui.horizontal_wrapped(|ui| {
-        egui::ComboBox::from_id_salt(roles).width(124.).selected_text(role.label()).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(roles).width(145.).height(330.).selected_text(role.label()).show_ui(ui, |ui| {
             for &option in Role::ALL {
                 if lang.is_some() && !option.syntax() {
                     continue;
@@ -307,16 +377,19 @@ fn syntax_colors(ui: &mut egui::Ui, colors: &mut crate::highlight::pal::CodeColo
             None
         }
         .unwrap_or_else(|| format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
-        let edited = ui.add(egui::TextEdit::singleline(&mut hex).id(field).desired_width(80.).char_limit(7)).changed();
-        let stripped = hex.strip_prefix('#').unwrap_or(&hex);
-        let valid = stripped.len() == 6 && stripped.bytes().all(|b| b.is_ascii_hexdigit());
-        if edited && valid {
-            let [_, r, g, b] = u32::from_str_radix(stripped, 16).unwrap().to_be_bytes();
-            rgb = [r, g, b];
+        let response = ui.add(egui::TextEdit::singleline(&mut hex).id(field).desired_width(80.).font(egui::TextStyle::Monospace).char_limit(7));
+        let valid = syntax_hex(&hex);
+        let edited = response.changed() && valid.is_some();
+        if response.has_focus() && valid.is_none() {
+            ui.painter().rect_stroke(response.rect, 4., st(1., WARN()), egui::StrokeKind::Inside);
+            response.on_hover_text(t("请输入六位十六进制颜色，例如 #5BC0EB"));
+        }
+        if let Some(value) = valid.filter(|_| edited) {
+            rgb = value;
         }
         ui.data_mut(|d| d.insert_temp(field, hex));
         let reset = ui.add_enabled(current.is_some(), egui::Button::new(t("重置此项"))).clicked();
-        if picked || (edited && valid) || reset {
+        if picked || edited || reset {
             colors.update(lang, light, |map| {
                 if reset || rgb == inherited {
                     map.remove(&role);
@@ -325,6 +398,10 @@ fn syntax_colors(ui: &mut egui::Ui, colors: &mut crate::highlight::pal::CodeColo
                 }
             });
             changed = true;
+        }
+        let custom = colors.overrides(lang, light).is_some_and(|map| map.contains_key(&role));
+        if lang.is_some() {
+            ui.label(RichText::new(if custom { t("自定义颜色") } else { t("沿用全局配色") }).size(11.5).color(TEXT3()));
         }
     });
     if changed {
@@ -341,27 +418,89 @@ fn syntax_colors(ui: &mut egui::Ui, colors: &mut crate::highlight::pal::CodeColo
     });
     egui::Frame::new().fill(background).corner_radius(6.).inner_margin(9).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        let sample = lang.unwrap_or(Lang::C);
-        let text = samples::example(sample);
-        let preview = highlight::layout_with(text, sample, egui::FontId::monospace(font_size), syntax);
+        let mut preview = highlight::layout_tokens(text, sample, egui::FontId::monospace(font_size), syntax, &tokens);
+        mark_preview(&mut preview, &tokens, role, background);
         let (pos, galley, response) = egui::Label::new(preview).wrap().selectable(false).sense(egui::Sense::click()).layout_in_ui(ui);
-        if let Some(p) = response.hover_pos() {
-            let i = galley.cursor_from_pos(p - pos).ccursor.index;
-            if let Some((byte, _)) = text.char_indices().nth(i).filter(|(_, c)| !c.is_whitespace()) {
-                if let Some((_, _, token)) = highlight::tokenize(text, sample).into_iter().find(|(a, b, _)| (*a..*b).contains(&byte)) {
-                    let option = highlight::role(token);
-                    if response.clicked() {
-                        role = option;
-                        ui.ctx().request_repaint();
-                    }
-                    response.on_hover_text(option.label()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                }
+        if let Some(option) = response.hover_pos().and_then(|p| preview_hit(&galley, p - pos, &tokens)) {
+            if response.clicked() {
+                role = option;
+                ui.ctx().request_repaint();
             }
+            let c = syntax.get(option);
+            let hint = format!("{}  ·  #{:02X}{:02X}{:02X}", option.label(), c.r(), c.g(), c.b());
+            response.on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand);
         }
         ui.painter().galley(pos, galley, syntax.get(Role::TEXT));
     });
     ui.data_mut(|d| d.insert_temp(roles, role));
     changed
+}
+
+#[cfg(test)]
+mod syntax_color_tests {
+    use super::*;
+    use crate::highlight::{self, pal::Syntax, samples, Lang};
+
+    #[test]
+    fn hex_color_input_rejects_partial_and_malformed_values() {
+        for value in ["#5BC0EB", "5bc0eb"] {
+            assert_eq!(syntax_hex(value), Some([0x5b, 0xc0, 0xeb]));
+        }
+        for invalid in ["", "#abc", "#00000g", "1122334", "##12345", "+00000", "一二"] {
+            assert!(syntax_hex(invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn shortcuts_are_always_backed_by_real_sample_tokens() {
+        for &lang in samples::LANGUAGES {
+            let tokens = highlight::tokenize(samples::example(lang), lang);
+            let roles = syntax_shortcuts(&tokens);
+            assert!(roles.len() <= 6);
+            for r in &roles {
+                assert!(tokens.iter().any(|&(_, _, tok)| highlight::role(tok) == *r));
+            }
+            if lang == Lang::C {
+                assert_eq!(roles.len(), 6);
+            }
+            if lang == Lang::Json {
+                assert!(roles.contains(&Role::VAR));
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_preview_selects_the_whole_glyph_and_marks_every_matching_role() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let text = samples::example(Lang::C);
+        let tokens = highlight::tokenize(text, Lang::C);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let mut job = highlight::layout_tokens(text, Lang::C, FontId::monospace(13.), Syntax::current(None), &tokens);
+            job.wrap.max_width = 120.;
+            mark_preview(&mut job, &tokens, Role::VARIABLE, Color32::BLACK);
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            assert!(galley.rows.len() > text.lines().count());
+            let mut uses = 0;
+            for row in &galley.rows {
+                for glyph in &row.glyphs {
+                    let section = &galley.job.sections[glyph.section_index as usize];
+                    let word = &text[section.byte_range.clone()];
+                    let pos = vec2(glyph.pos.x + glyph.advance_width * 0.8, row.rect.center().y);
+                    if glyph.chr.is_whitespace() {
+                        assert!(preview_hit(&galley, pos, &tokens).is_none());
+                    } else if word == "value" && glyph.chr == 'e' {
+                        assert!(preview_hit(&galley, pos, &tokens) == Some(Role::VARIABLE));
+                        assert!(section.format.underline.width > 0.);
+                        uses += 1;
+                    } else if word == "printf" {
+                        assert_eq!(section.format.underline.width, 0.);
+                    }
+                }
+            }
+            assert!(uses >= 2);
+        });
+    }
 }
 
 fn keyword_colors(ui: &mut egui::Ui, keywords: &mut crate::highlight::keywords::Keywords) -> bool {
@@ -1001,7 +1140,70 @@ impl App {
         }
     }
 
+    fn choose_record_dir(&mut self) -> bool {
+        let mut dialog = crate::diagnostics::file_dialog().set_title(t("录制目录"));
+        if !self.s.auto_record_dir.as_os_str().is_empty() {
+            dialog = dialog.set_directory(&self.s.auto_record_dir);
+        }
+        let Some(path) = dialog.pick_folder() else { return false };
+        self.s.auto_record_dir = path;
+        true
+    }
+
+    fn apply_record_switch(&mut self, enabled: bool) {
+        if enabled && self.s.auto_record_dir.as_os_str().is_empty() && !self.choose_record_dir() {
+            return;
+        }
+        self.s.auto_record_serial = enabled;
+    }
+
+    fn record_folder(&mut self, ui: &mut egui::Ui) {
+        let empty = self.s.auto_record_dir.as_os_str().is_empty();
+        if ui.button(if empty { t("选择目录…") } else { t("更换…") }).clicked() {
+            self.choose_record_dir();
+        }
+        if !empty {
+            let path = self.s.auto_record_dir.display().to_string();
+            if icon_button(ui, Icon::Copy, t("复制路径"), false).clicked() {
+                ui.ctx().copy_text(path.clone());
+            }
+            ui.add(egui::Label::new(RichText::new(path.clone()).monospace().size(12.).color(TEXT2())).truncate())
+                .on_hover_text(path);
+        }
+    }
+
+    pub(super) fn record_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_width((ui.ctx().screen_rect().width() - 36.).clamp(176., 340.));
+        let mut enabled = self.s.auto_record_serial;
+        if ui.checkbox(&mut enabled, t("连接串口时自动录制")).changed() {
+            self.apply_record_switch(enabled);
+        }
+        ui.label(RichText::new(t("下次打开或重连串口时生效，每次按端口和时间新建日志。")).size(12.).color(TEXT3()));
+        ui.horizontal(|ui| self.record_folder(ui));
+        ui.separator();
+        let active = self.buf.recording_path().is_some();
+        if let Some(path) = self.buf.recording_path() {
+            ui.add(egui::Label::new(RichText::new(format!("● REC  {}", path.display())).color(ERR()).size(12.)).truncate())
+                .on_hover_text(path.display().to_string());
+        }
+        if ui.button(if active { t("停止录制") } else { t("开始录制") }).clicked() {
+            self.toggle_record();
+            ui.close_menu();
+        }
+    }
+
     fn prefs_log(&mut self, ui: &mut egui::Ui, q: &str) {
+        let title = t("连接串口时自动录制");
+        let folder = t("录制目录");
+        if q.is_empty() || [title, folder].into_iter().any(|s| find_ci(s, q).is_some()) {
+            row(ui, "", title, t("下次打开或重连串口时生效，每次按端口和时间新建日志。"), |ui| {
+                let mut enabled = self.s.auto_record_serial;
+                if switch(ui, &mut enabled).changed() {
+                    self.apply_record_switch(enabled);
+                }
+            });
+            settings_row(ui, "", folder, "", true, |ui| self.record_folder(ui));
+        }
         row(ui, q, t("时间戳"), t("每行前显示接收时间（毫秒）"), |ui| {
             switch(ui, &mut self.s.show_ts);
         });

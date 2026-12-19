@@ -27,59 +27,68 @@ pub const LANGUAGES: &[Lang] = &[
 pub fn example(lang: Lang) -> &'static str {
     match lang {
         Lang::C => {
-            r#"#define ADC_MAX 4095U
-// 12-bit ADC, 3.3 V reference
-static void trace_adc(unsigned raw) {
-  printf("%u mV", raw*3300U/ADC_MAX);
+            r#"#define CH 0  // ADC input
+void report(Device dev, int limit) {
+  int value = dev.read(CH);
+  dev.ready = value > limit;
+  if (dev.ready) printf("%d", value);
 }"#
         }
         Lang::Rust => {
-            r#"// Decode a sensor register
-fn sample(buf: [u8; 2]) {
-    let raw = u16::from_be_bytes(buf);
+            r#"// Track out-of-range samples
+fn report(dev: &Device, limit: u16) {
+    let raw = dev.read(0);
+    if raw > limit { log(dev.id); }
     println!("ADC: {raw}");
 }"#
         }
         Lang::Python => {
             r#"# Read a UART response
-import serial
-with serial.Serial("COM3", 115200,
-                   timeout=1) as dev:
-    print(dev.readline())"#
+def report(port, size=16):
+    data = port.read(size)
+    if data:
+        print(port.name, data.hex())"#
         }
         Lang::Rhai => {
             r#"// Check modem signal
-sendln("AT+CSQ");
-if wait("+CSQ:", 1000) {
-    log("Signal received");
-}"#
+fn probe(timeout) {
+    sendln("AT+CSQ");
+    let ok = wait("+CSQ:", timeout);
+    if ok { log("Signal received"); }
+}
+probe(1000);"#
         }
         Lang::Lua => {
-            r#"-- Convert a 10-bit sample
-local function volts(raw)
+            r#"-- Convert a 10-bit ADC sample
+local function volts(dev, pin)
+    local raw = dev:read(pin)
+    print("ADC", dev.id, raw)
     return raw * 3.3 / 1023
-end
-print("V", volts(512))"#
+end"#
         }
         Lang::Js => {
-            r#"// Format a BLE address byte
-function hex(byte) {
-    return byte.toString(16)
-        .padStart(2, "0");
+            r#"// Decode a BLE notification
+function report(dev, packet) {
+  const raw = packet.getUint16(0);
+  dev.value = raw / 100;
+  log("ADC", dev.value);
 }"#
         }
         Lang::Go => {
-            r#"// Decode a UART status flag
-func ready(status uint8) bool {
-    const txEmpty = 0x80
-    return status & txEmpty != 0
+            r#"// Check sensor state
+func report(d Device, limit int) {
+    value := d.Read(0)
+    if value > limit {
+        println("Alert", d.ID)
+    }
 }"#
         }
         Lang::Java => {
             r#"// Sensor status
-static String state(int flags) {
-    if ((flags & 1) != 0) return "OK";
-    return "BUSY";
+void report(Device dev, int limit) {
+    int value = dev.read(0);
+    log("ADC", dev.id, value);
+    dev.ready = value > limit;
 }"#
         }
         Lang::Shell => {
@@ -172,10 +181,31 @@ mod tests {
             assert_ne!(lang, Lang::Plain);
             assert!(!LANGUAGES[..i].contains(&lang), "{lang:?}");
             let text = example(lang);
-            assert!((3..=5).contains(&text.lines().count()), "{lang:?}");
+            assert!((3..=7).contains(&text.lines().count()), "{lang:?}");
             assert!(text.lines().all(|line| line.replace('\t', "    ").len() <= 38), "{lang:?}");
             let tokens = tokenize(text, lang);
             assert!(tokens.iter().any(|(_, _, kind)| !matches!(kind, Tok::Text | Tok::Punct)), "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn default_preview_distinguishes_variables_parameters_calls_and_members() {
+        use crate::highlight::{pal::Role, role};
+        let source = example(Lang::C);
+        let tokens = tokenize(source, Lang::C);
+        for (word, expected) in [
+            ("value", Role::VARIABLE),
+            ("limit", Role::PARAM),
+            ("report", Role::DEFINITION),
+            ("printf", Role::FUNC),
+            ("read", Role::METHOD),
+            ("ready", Role::FIELD),
+        ] {
+            assert!(
+                tokens.iter().any(|&(start, end, t)| &source[start..end] == word && role(t) == expected),
+                "{word} was not marked as {}",
+                expected.label()
+            );
         }
     }
 }

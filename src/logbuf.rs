@@ -10,7 +10,7 @@ use chrono::{DateTime, Local};
 use eframe::egui::Color32;
 use serde::{Deserialize, Serialize};
 
-use crate::record::{Limits, Recorder};
+use crate::record::{auto, Limits, Recorder};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViewMode {
@@ -167,6 +167,27 @@ pub(crate) fn format_line(l: &Line, view: ViewMode) -> String {
     out
 }
 
+enum Recording {
+    Manual(Recorder),
+    Auto(auto::Writer),
+}
+
+impl Recording {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Manual(r) => r.path(),
+            Self::Auto(r) => r.path(),
+        }
+    }
+
+    fn append(&mut self, text: String, limits: Limits) -> io::Result<bool> {
+        match self {
+            Self::Manual(r) => r.append(&text, limits),
+            Self::Auto(r) => r.append(text, limits),
+        }
+    }
+}
+
 pub struct LogBuf {
     pub lines: VecDeque<Line>,
     /// 已经从队头丢弃的行数，用于把“绝对行号”换算成下标
@@ -186,7 +207,7 @@ pub struct LogBuf {
     /// 新收完的行（给应答规则和波形图使用），由调用方取走
     pub committed: VecDeque<u64>,
     /// 在显示缓冲溢出之前直接录制每条完成的日志。
-    recorder: Option<Recorder>,
+    recorder: Option<Recording>,
     record_limits: Limits,
     record_view: ViewMode,
     record_error: Option<io::Error>,
@@ -266,20 +287,36 @@ impl LogBuf {
         let recorder = Recorder::start(path)?;
         // A pre-existing unfinished row does not belong to the new recording.
         self.finish_partial_recording_line(enc);
-        self.recorder = Some(recorder);
+        self.recorder = Some(Recording::Manual(recorder));
         self.record_rotated = false;
         Ok(())
     }
 
+    pub(crate) fn start_auto_recording(&mut self, writer: auto::Writer, enc: Encoding) {
+        debug_assert!(self.recorder.is_none());
+        self.finish_partial_recording_line(enc);
+        self.recorder = Some(Recording::Auto(writer));
+        self.record_rotated = false;
+    }
+
+    pub(crate) fn auto_recording(&self) -> bool {
+        matches!(self.recorder, Some(Recording::Auto(_)))
+    }
+
     pub(crate) fn recording_path(&self) -> Option<&Path> {
-        self.recorder.as_ref().map(Recorder::path)
+        self.recorder.as_ref().map(Recording::path)
     }
 
     pub(crate) fn flush_recording(&mut self) -> io::Result<bool> {
         if let Some(e) = self.record_error.take() {
             return Err(e);
         }
-        if let Some(r) = &mut self.recorder {
+        if let Some(Recording::Auto(r)) = &mut self.recorder {
+            match r.poll() {
+                Some(rotated) => self.record_rotated |= rotated,
+                None => self.recorder = None,
+            }
+        } else if let Some(Recording::Manual(r)) = &mut self.recorder {
             if let Err(e) = r.flush() {
                 self.recorder = None;
                 self.record_rotated = false;
@@ -293,8 +330,11 @@ impl LogBuf {
         if self.recorder.is_some() {
             self.finish_partial_recording_line(enc);
         }
-        self.flush_recording()?;
-        Ok(self.recorder.take().map(|r| r.path().to_owned()))
+        // Always release the sender, even when a pending write error is
+        // reported on the same frame as a stop or shutdown.
+        let result = self.flush_recording();
+        let recorder = self.recorder.take();
+        result.map(|_| recorder.map(|r| r.path().to_owned()))
     }
 
     fn finish_partial_recording_line(&mut self, enc: Encoding) {
@@ -311,7 +351,7 @@ impl LogBuf {
         self.committed.push_back(self.total() - 1);
         let Some(recorder) = &mut self.recorder else { return };
         let Some(line) = self.lines.back() else { return };
-        match recorder.append(&format_line(line, self.record_view), self.record_limits) {
+        match recorder.append(format_line(line, self.record_view), self.record_limits) {
             Ok(rotated) => self.record_rotated |= rotated,
             Err(e) => {
                 self.record_error = Some(e);

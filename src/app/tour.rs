@@ -1,6 +1,7 @@
 //! A searchable, offline tour. Drawings, topic selection and step changes
 //! never use the live session. Only the explicit Open action navigates.
 mod demo;
+mod movie;
 mod steps;
 
 use super::*;
@@ -9,6 +10,8 @@ use toolbox::Tool;
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Topic {
     Serial,
+    Recording,
+    Syntax,
     Identity,
     Wave,
     Snapshot,
@@ -26,12 +29,16 @@ enum Topic {
 }
 
 use Topic::*;
-const TOPICS: [Topic; 15] = [Serial, Identity, Snapshot, Wave, Mqtt, Ble, Network, Ssh, Code, Git, Compare, Circuit, Layout, Look, Tools];
+const TOPICS: [Topic; 17] = [
+    Serial, Recording, Identity, Snapshot, Wave, Mqtt, Ble, Network, Ssh, Code, Syntax, Git, Compare, Circuit, Layout, Look, Tools,
+];
 
 impl Topic {
     fn title(self) -> &'static str {
         match self {
             Serial => t("串口调试"),
+            Recording => t("串口自动录制"),
+            Syntax => t("代码配色"),
             Identity => t("设备身份色"),
             Wave => t("波形图"),
             Snapshot => t("终端快照对比"),
@@ -51,6 +58,8 @@ impl Topic {
     fn icon(self) -> Icon {
         match self {
             Serial => Icon::Pulse,
+            Recording => Icon::Record,
+            Syntax => Icon::Palette,
             Identity => Icon::Palette,
             Wave => Icon::Chart,
             Snapshot => Icon::Terminal,
@@ -80,6 +89,8 @@ impl Topic {
     fn matches(self, query: &str) -> bool {
         let aliases = match self {
             Serial => "uart serial com at 115200",
+            Recording => "auto capture log record 保存路径 自动保存",
+            Syntax => "变量 函数 函数定义 函数调用 方法 参数 成员字段 语法高亮 color syntax variable function method field parameter",
             Identity => "color colour device",
             Snapshot => "terminal diff a/b snapshot ctrl+`",
             Wave => "plot csv waveform",
@@ -90,7 +101,15 @@ impl Topic {
             Look => "theme ui",
             _ => "",
         };
-        let text = format!("{} {} {} {}", self.title(), aliases, crate::i18n::py_initials(self.title()), steps::steps(self).join(" ")).to_lowercase();
+        let text = format!(
+            "{} {} {} {} {}",
+            self.title(),
+            aliases,
+            crate::i18n::py_initials(self.title()),
+            steps::steps(self).join(" "),
+            steps::tips(self).join(" ")
+        )
+        .to_lowercase();
         query.split_whitespace().all(|q| text.contains(q))
     }
 }
@@ -159,6 +178,7 @@ fn pages(query: &str) -> Vec<PageRef> {
 
 pub(super) struct Guide {
     first: bool,
+    player: movie::Player,
     query: String,
     results: Vec<PageRef>,
     current: usize,
@@ -178,6 +198,7 @@ impl Guide {
     pub(super) fn new(first: bool) -> Self {
         Self {
             first,
+            player: movie::Player::default(),
             query: String::new(),
             results: pages(""),
             current: 0,
@@ -188,6 +209,7 @@ impl Guide {
     }
 
     fn select(&mut self, index: usize) {
+        self.player = Default::default();
         self.current = index.min(self.results.len().saturating_sub(1));
         self.step = 0;
         self.reveal = true;
@@ -201,6 +223,7 @@ impl Guide {
 
     fn advance(&mut self, forward: bool) -> Action {
         let Some(&page) = self.results.get(self.current) else { return Action::Stay };
+        self.player = Default::default();
         self.reveal_step = true;
         if forward {
             if self.step + 1 < page.count() {
@@ -272,12 +295,20 @@ impl Guide {
                     if let PageRef::Demo(topic) = page {
                         let index = TOPICS.iter().position(|&t| t == topic).unwrap_or(0);
                         ui.label(RichText::new(format!("{:02} / {}", index + 1, TOPICS.len())).font(FontId::monospace(11.5)).color(TEXT3()));
+                        self.player.controls(ui, topic);
                     }
                 });
                 ui.add_space(4.);
                 match page {
                     PageRef::Demo(topic) => {
-                        demo::draw(ui, topic, self.step);
+                        self.player.draw(ui, topic, &mut self.step);
+                        let tip = steps::tips(topic)[self.step];
+                        let width = ui.available_width();
+                        let galley = ui.painter().layout(tip.into(), FontId::proportional(12.5), TEXT2(), (width - 39.).max(30.));
+                        let (tip_rect, _) = ui.allocate_exact_size(vec2(width, (galley.size().y + 10.).max(44.)), Sense::hover());
+                        let p = ui.painter_at(tip_rect);
+                        draw_icon(&p, Rect::from_center_size(pos2(tip_rect.left() + 14., tip_rect.center().y), vec2(15., 15.)), Icon::Info, ACCENT());
+                        p.galley(pos2(tip_rect.left() + 30., tip_rect.center().y - galley.size().y * 0.5), galley, TEXT2());
                         ui.add_space(5.);
                         for (i, text) in steps::steps(topic).into_iter().enumerate() {
                             let active = i == self.step;
@@ -304,6 +335,7 @@ impl Guide {
                             );
                             p.galley(pos2(rect.left() + 38., center.y - galley.size().y / 2.), galley, TEXT());
                             if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                self.player = Default::default();
                                 self.step = i;
                                 self.reveal_step = true;
                             }
@@ -454,7 +486,7 @@ impl Guide {
 
     fn show(&mut self, ctx: &egui::Context) -> Action {
         let size = ctx.screen_rect().size();
-        let inner = vec2((size.x - 74.).clamp(240., 792.), (size.y - 74.).clamp(235., 510.));
+        let inner = vec2((size.x - 74.).clamp(240., 826.), (size.y - 74.).clamp(235., 602.));
         let frame = egui::Frame::new()
             .fill(BG1())
             .inner_margin(17)
@@ -505,6 +537,15 @@ impl App {
         match action {
             Action::Open(PageRef::Tool(tool)) => self.goto_pane(Pane::Tool(tool)),
             Action::Open(PageRef::Demo(topic)) => match topic {
+                Recording | Syntax => {
+                    let (cat, key) = if topic == Recording {
+                        (prefs::Cat::Log, t("连接串口时自动录制"))
+                    } else {
+                        (prefs::Cat::Editor, t("代码配色"))
+                    };
+                    self.open_settings(cat);
+                    self.prefs.search = key.to_owned();
+                }
                 Look => self.open_settings(prefs::Cat::Appearance),
                 Layout => ctx.memory_mut(|m| m.open_popup(egui::Id::new("work-layout-pop"))),
                 Tools => {

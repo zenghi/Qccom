@@ -19,6 +19,8 @@ pub(super) fn draw(ui: &mut egui::Ui, topic: Topic, step: usize) {
     scene.p.rect(r, R_CARD, BG0(), st(1., LINE()), StrokeKind::Inside);
     match topic {
         Topic::Serial => scene.serial(),
+        Topic::Syntax => scene.syntax(),
+        Topic::Recording => scene.recording(),
         Topic::Identity => scene.identity(),
         Topic::Wave => scene.wave(),
         Topic::Snapshot => scene.snapshot(),
@@ -84,6 +86,55 @@ impl Scene {
             self.p.hline(r.x_range(), r.top() + i as f32 * r.height() / 4., st(1., LINE()));
         }
     }
+    fn recording(&self) {
+        let enabled = self.step > 0;
+        let active = self.step == 2;
+        self.icon(21., 22., Icon::Record, if active { ERR() } else { TEXT3() });
+        self.text(40., 22., self.w - 110., "AUTO REC", TEXT());
+        let x = self.w - 48.;
+        self.p.rect_filled(self.rect(x, 13., 32., 18.), 9., if enabled { ACCENT() } else { LINE_HI() });
+        self.p.circle_filled(self.pt(x + if enabled { 23. } else { 9. }, 22.), 6., BG0());
+        self.line(12., 42., self.w - 12., 42., LINE());
+        if self.step == 1 {
+            self.highlight(11., 65., self.w - 22., ACCENT());
+        }
+        self.icon(24., 65., Icon::Folder, WARN());
+        self.text(42., 65., self.w, if enabled { r"D:\UART\captures" } else { "..." }, TEXT());
+        self.text(
+            18.,
+            102.,
+            self.w,
+            if active { "uart_COM3_20261219_102503_027.log" } else { "COM3   /   115200  8N1" },
+            if active { OK() } else { TEXT2() },
+        );
+    }
+
+    fn syntax(&self) {
+        let c = if self.step == 2 { OK() } else { WARN() };
+        self.icon(21., 20., Icon::Code, ACCENT());
+        self.text(40., 20., self.w, "C / C++", TEXT());
+        if self.step > 0 {
+            self.text(self.w - 99., 20., 93., if self.step == 2 { "#57DFB6" } else { "PARAM" }, c);
+        }
+        self.line(12., 36., self.w - 12., 36., LINE());
+        self.text(18., 55., self.w, "int sample(int", TEXT2());
+        self.text(136., 55., self.w, "raw", c);
+        self.text(163., 55., self.w, ") {", TEXT2());
+        self.text(35., 81., self.w, "int value =", ACCENT());
+        if self.step > 0 {
+            self.highlight(126., 81., 41., c);
+        }
+        self.text(133., 81., self.w, "raw", c);
+        self.text(165., 81., self.w, ";", TEXT());
+        for (i, color) in [ACCENT(), VIOLET(), WARN(), OK(), ERR()].into_iter().enumerate() {
+            let center = self.pt(32. + (self.w - 64.) * i as f32 / 4., 113.);
+            self.p.circle_filled(center, 7., color);
+            if self.step > 0 && color == c {
+                self.p.circle_stroke(center, 10., st(1.3, color));
+            }
+        }
+    }
+
     fn serial(&self) {
         let x = (self.w * 0.31).clamp(76., 116.);
         let on = self.step > 0;

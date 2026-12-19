@@ -17,14 +17,15 @@ use crate::i18n::{t as tr, tf};
 use crate::keymap::Act;
 use crate::theme::*;
 
+mod diff_ui;
 mod history_checkout;
 mod history_compare;
+mod history_ui;
 mod ops;
 mod svn;
 mod watch;
 
-const ROW_H: f32 = 28.0;
-const BRANCH_ROW_H: f32 = 26.0;
+const BRANCH_ROW_H: f32 = 28.0;
 const LANE_W: f32 = 14.0;
 const MAX_LANES: usize = 14;
 const PAGE: usize = 1500;
@@ -40,10 +41,6 @@ fn lane_colors() -> [Color32; 8] {
         ink(Color32::from_rgb(0xfb, 0x92, 0x3c)),
         ink(Color32::from_rgb(0x2d, 0xd4, 0xbf)),
     ]
-}
-
-fn lane_col(l: usize) -> Color32 {
-    lane_colors()[l % 8]
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -79,7 +76,7 @@ pub enum GitEvt {
 enum Msg {
     Branches(u64, Result<Vec<Branch>, String>),
     Log(u64, Result<Vec<Commit>, String>),
-    Info(String, Result<CommitInfo, String>),
+    Info(String, Result<history_ui::Details, String>),
     Comparison(u64, Result<(String, git::ComparedFiles), String>),
     Diff(u64, Result<DiffContent, String>),
     Status(u64, Result<Status, String>),
@@ -108,7 +105,7 @@ struct DiffContent {
     lines: Vec<DiffLine>,
     adds: usize,
     dels: usize,
-    max_chars: usize,
+    index: diff_ui::PatchIndex,
 }
 
 impl DiffContent {
@@ -116,14 +113,14 @@ impl DiffContent {
         let lines = git::parse_diff(&raw);
         let adds = lines.iter().filter(|l| l.kind == DiffKind::Add).count();
         let dels = lines.iter().filter(|l| l.kind == DiffKind::Del).count();
-        let max_chars = lines.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+        let index = diff_ui::PatchIndex::new(&lines);
         Self {
             raw,
             staged_hunks,
             lines,
             adds,
             dels,
-            max_chars,
+            index,
         }
     }
 }
@@ -138,7 +135,8 @@ struct DiffView {
     dels: usize,
     loading: bool,
     err: Option<String>,
-    max_chars: usize,
+    index: diff_ui::PatchIndex,
+    reader: diff_ui::Reader,
     /// 原始 diff 文本（逐块暂存时取补丁用）
     raw: String,
     /// 工作区文件的 diff：可以逐块暂存 / 取消暂存；前 staged_hunks 块是已暂存的
@@ -183,6 +181,7 @@ pub struct GitView {
     work_filter: String,
     work_groups_open: [bool; 4],
     commits: Vec<Commit>,
+    history_refs: history_ui::RefIndex,
     rows: Vec<GraphRow>,
     graph_w: usize,
     log_gen: u64,
@@ -195,7 +194,7 @@ pub struct GitView {
     query_at: Option<Instant>,
     sel: Sel,
     blame_target: Option<git::BlameTarget>,
-    info: Option<CommitInfo>,
+    info: Option<history_ui::Details>,
     diff: Option<DiffView>,
     diff_gen: u64,
     diff_scroll_id: u64,
@@ -248,6 +247,7 @@ impl GitView {
             work_filter: String::new(),
             work_groups_open: [true; 4],
             commits: vec![],
+            history_refs: Default::default(),
             rows: vec![],
             graph_w: 1,
             log_gen: 0,
@@ -350,6 +350,7 @@ impl GitView {
         self.diff = None;
         self.file_sel = None;
         self.commits.clear();
+        self.history_refs = Default::default();
         self.rows.clear();
         self.limit = PAGE;
         self.confirm = None;
@@ -500,7 +501,7 @@ impl GitView {
 
     fn load_info(&self, hash: &str) {
         let h = hash.to_string();
-        self.spawn(move |r| Msg::Info(h.clone(), git::commit_info(&r, &h)));
+        self.spawn(move |r| Msg::Info(h.clone(), git::commit_info(&r, &h).map(history_ui::Details::new)));
     }
 
     /// Navigation only. Never route a blame click through history double-click / checkout.
@@ -567,7 +568,8 @@ impl GitView {
             dels: 0,
             loading: true,
             err: None,
-            max_chars: 0,
+            index: diff_ui::PatchIndex::default(),
+            reader: diff_ui::Reader::default(),
             raw: String::new(),
             work,
             staged_hunks: 0,
@@ -620,6 +622,7 @@ impl GitView {
                     }
                     self.branches_loading = false;
                     self.branches_error = None;
+                    self.history_refs.refresh_branches(&branches, &self.commits);
                     self.branches = branches;
                 }
                 Msg::Branches(g, Err(e)) if g == self.branches_gen => {
@@ -646,6 +649,7 @@ impl GitView {
                         Ok(c) => {
                             self.rows = git::graph(&c);
                             self.graph_w = self.rows.iter().map(|r| r.width).max().unwrap_or(1).clamp(1, MAX_LANES);
+                            self.history_refs.locate_head(&self.branches, &c);
                             self.commits = c;
                             // A filtered-out commit must not leave a permanent loading panel.
                             if matches!(&self.sel, Sel::Commit(hash) if self.visible_commit(hash).is_none()) {
@@ -696,7 +700,7 @@ impl GitView {
                                 d.lines = content.lines;
                                 d.adds = content.adds;
                                 d.dels = content.dels;
-                                d.max_chars = content.max_chars;
+                                d.index = content.index;
                             }
                             Err(e) => d.err = Some(e),
                         }
@@ -711,6 +715,7 @@ impl GitView {
                         Ok(branches) => {
                             self.branches_loading = false;
                             self.branches_error = None;
+                            self.history_refs.refresh_branches(&branches, &self.commits);
                             self.branches = branches;
                             self.resolve_history_checkout(&hash);
                         }
@@ -890,18 +895,21 @@ impl GitView {
                 ui.horizontal(|ui| {
                     self.compact_branch_picker(ui);
                     let head = self.head_name();
-                    if !head.is_empty() && ui.available_width() > 212.0 {
-                        ui.add_sized(vec2(ui.available_width() - 156.0, 22.0), egui::Label::new(RichText::new(&head).monospace().color(ACCENT())).truncate())
-                            .on_hover_text(tf("当前分支：{}", &[&head]));
-                    }
+                    let compact_menu = ui.available_width() < 242.;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button(t("更多 Git 操作"), |ui| {
+                        let menu = if compact_menu { "⋯".to_owned() } else { t("更多 Git 操作") };
+                        ui.menu_button(menu, |ui| {
                             ui.set_width(270.0);
                             ui.set_max_height(440.0);
                             self.side_panel(ui);
                         })
                         .response
-                        .on_hover_text(t("全部分支"));
+                        .on_hover_text(if compact_menu { t("更多 Git 操作") } else { t("全部分支") });
+                        if !head.is_empty() && ui.available_width() > 36. {
+                            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
+                            draw_ref_name(ui.painter(), rect, &head, FontId::monospace(12.), ACCENT());
+                            response.on_hover_text(tf("当前分支：{}", &[&head]));
+                        }
                     });
                 });
             }
@@ -1044,7 +1052,10 @@ impl GitView {
             let (rect, response) = ui.allocate_exact_size(vec2(w, 54.0), if current.is_some() { Sense::click() } else { Sense::hover() });
             let p = &ui.painter().with_clip_rect(rect);
             let hot = current.is_some() && (response.hovered() || response.has_focus());
-            p.rect(rect, R_CARD, BG2(), st(1.0, if hot { ACCENT() } else { LINE_HI() }), egui::StrokeKind::Inside);
+            glass_surface(p, rect, R_CARD.nw as f32, BG2(), hot);
+            if hot {
+                p.rect_stroke(rect, R_CARD, st(1.0, ACCENT()), egui::StrokeKind::Inside);
+            }
             let icon = Rect::from_center_size(pos2(rect.left() + 23.0, rect.center().y), vec2(28.0, 28.0));
             p.rect_filled(icon, R_WIDGET, ACCENT().gamma_multiply(0.12));
             draw_icon(p, icon.shrink(6.0), Icon::Branch, ACCENT());
@@ -1053,6 +1064,12 @@ impl GitView {
             name.max.y = name.min.y + 22.0;
             if current.is_some() {
                 name.max.x -= 20.0;
+                if name.width() >= 126.0 {
+                    let badge = Rect::from_center_size(pos2(name.right() - 20., name.center().y), vec2(40., 16.));
+                    p.rect_filled(badge, 4., ACCENT().gamma_multiply(0.14));
+                    p.text(badge.center(), Align2::CENTER_CENTER, "HEAD", FontId::new(10.5, mono_bold()), ACCENT());
+                    name.max.x -= 46.;
+                }
                 draw_icon(
                     p,
                     Rect::from_center_size(pos2(label.right() - 6.0, name.center().y), vec2(13.0, 13.0)),
@@ -1268,14 +1285,24 @@ impl GitView {
         // 顶栏
         egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let stacked = ui.available_width() < 540.0;
+            let stacked = ui.available_width() < 560.0;
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.;
                 ui.label(RichText::new(t("提交历史")).font(FontId::new(14.0, bold())).color(TEXT()));
-                if self.scope.is_none() && ui.available_width() >= 430.0 {
-                    ui.label(RichText::new(t("全部分支")).size(12.0).color(TEXT3()));
-                }
                 let n = self.commits.len();
-                ui.label(RichText::new(if self.loading_log && n == 0 { t("加载中…") } else { tf("{} 个提交", &[&n]) }).size(11.5).color(TEXT3()));
+                if self.history_refs.head.is_some() && hash_chip(ui, "HEAD", ACCENT()).on_hover_text(t("在历史中定位 HEAD")).clicked() {
+                    self.locate_head();
+                }
+                let available = ui.available_width() - if stacked { 0. } else { 248. };
+                if available > 32. {
+                    let count = if self.loading_log && n == 0 { t("加载中…") } else { tf("{} 个提交", &[&n]) };
+                    let label = if self.scope.is_none() && available >= 200. {
+                        format!("{}  ·  {count}", t("全部分支"))
+                    } else {
+                        count
+                    };
+                    ui.add_sized(vec2(available.min(215.), 22.), egui::Label::new(RichText::new(label).size(11.5).color(TEXT3())).truncate());
+                }
                 if !stacked {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if search_box(ui, &mut self.query, &t("提交说明、author: 或 path:"), 230.0) {
@@ -1319,12 +1346,12 @@ impl GitView {
         }
 
         // 键盘上下切换提交
-        let sel_idx = match &self.sel {
-            Sel::Commit(h) => self.commits.iter().position(|c| &c.hash == h),
-            _ => None,
-        };
-        if ui.ctx().memory(|m| m.focused().is_none()) && self.confirm.is_none() {
-            let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+        let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+        if (up || down) && ui.ctx().memory(|m| m.focused().is_none()) && self.confirm.is_none() {
+            let sel_idx = match &self.sel {
+                Sel::Commit(h) => self.commits.iter().position(|c| &c.hash == h),
+                _ => None,
+            };
             let next = match (sel_idx, up, down) {
                 (Some(i), true, _) if i > 0 => Some(i - 1),
                 (Some(i), _, true) if i + 1 < self.commits.len() => Some(i + 1),
@@ -1339,107 +1366,34 @@ impl GitView {
         }
 
         let now = now_secs();
-        let gw = 14.0 + self.graph_w as f32 * LANE_W;
+        let layout = history_ui::HistoryLayout::new(ui.available_width(), self.graph_w);
         let mut clicked: Option<usize> = None;
         let mut menu: Option<(usize, u8)> = None;
         let mut compare = None;
-        let head_hash = self.branches.iter().find(|b| b.head).map(|b| b.hash.clone()).unwrap_or_default();
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("git-log", self.log_scroll_id));
-        if self.scroll_to_sel {
-            self.scroll_to_sel = false;
-            if let Some(i) = match &self.sel {
-                Sel::Commit(h) => self.commits.iter().position(|c| &c.hash == h),
-                _ => None,
-            } {
-                let vh = ui.available_height();
-                let off = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("git-log-off"))).unwrap_or(0.0);
-                let y = i as f32 * ROW_H;
-                if y < off {
-                    sa = sa.vertical_scroll_offset(y);
-                } else if y + ROW_H > off + vh {
-                    sa = sa.vertical_scroll_offset(y + ROW_H - vh);
+        let offset_id = ui.make_persistent_id(("git-log-offset", self.log_scroll_id));
+        let (top_row, previous_height) = ui.data(|d| d.get_temp::<(f32, f32)>(offset_id)).unwrap_or((0., layout.height));
+        let offset = top_row * layout.height;
+        if previous_height != layout.height {
+            sa = sa.vertical_scroll_offset(offset);
+        }
+        if std::mem::take(&mut self.scroll_to_sel) {
+            if let Sel::Commit(hash) = &self.sel {
+                if let Some(i) = self.commits.iter().position(|c| &c.hash == hash) {
+                    let vh = ui.available_height();
+                    let y = i as f32 * layout.height;
+                    if y < offset || y + layout.height > offset + vh {
+                        sa = sa.vertical_scroll_offset((y + (layout.height - vh) * 0.5).max(0.));
+                    }
                 }
             }
         }
         let total = self.commits.len();
         ui.spacing_mut().item_spacing.y = 0.0; // 行之间不留缝，图谱的线才是连续的
-        let out = sa.show_rows(ui, ROW_H, total, |ui, range| {
-            let w = ui.available_width();
+        let out = sa.show_rows(ui, layout.height, total, |ui, range| {
             for i in range.clone() {
                 let c = &self.commits[i];
-                let g = &self.rows[i];
-                let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
-                let p = ui.painter();
-                let selected = matches!(&self.sel, Sel::Commit(h) if h == &c.hash) || matches!(&self.sel,Sel::Compare(pair) if pair.target==c.hash);
-                let base = self.compare_anchor.as_ref() == Some(&c.hash) || matches!(&self.sel,Sel::Compare(pair) if pair.base==c.hash);
-                list_selection(p, rect, &resp, selected || base, if base { VIOLET() } else { ACCENT() });
-                let graph_width = gw.min(w * 0.28);
-                let graph_rect = Rect::from_min_size(rect.min, vec2(graph_width, ROW_H));
-                draw_graph_row(&p.with_clip_rect(graph_rect), rect, g, c.parents.len() > 1, c.hash == head_hash);
-                let mut right = rect.right() - 12.0;
-                let y = rect.center().y;
-                if w >= 320.0 {
-                    p.text(
-                        pos2(right, y),
-                        Align2::RIGHT_CENTER,
-                        &c.hash[..7.min(c.hash.len())],
-                        FontId::new(11.5, FontFamily::Monospace),
-                        if selected { ACCENT() } else { TEXT3() },
-                    );
-                    right -= 72.0;
-                }
-                if w >= 440.0 {
-                    p.text(pos2(right, y), Align2::RIGHT_CENTER, relative(now, c.time), FontId::proportional(11.5), TEXT3());
-                    right -= 92.0;
-                }
-                if w >= 580.0 {
-                    let author = Rect::from_min_max(pos2(right - 110.0, rect.top()), pos2(right, rect.bottom()));
-                    let ap = p.with_clip_rect(author);
-                    avatar(&ap, pos2(author.left() + 9.0, y), &c.author, 8.0);
-                    ap.text(pos2(author.left() + 22.0, y), Align2::LEFT_CENTER, &c.author, FontId::proportional(12.0), TEXT2());
-                    right = author.left() - 12.0;
-                }
-                let mut x = graph_rect.right();
-                let sp = p.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom())));
-                // A long ref must not hide every indication of a branch tip.
-                for (index, reference) in c.refs.iter().enumerate() {
-                    if x + ref_width(ui, reference) > right - 84.0 {
-                        if right - x >= 86.0 {
-                            let hidden = c.refs.len() - index;
-                            let label = if index == 0 && c.hash == head_hash { "HEAD".into() } else { format!("+{hidden}") };
-                            let color = if index == 0 && c.hash == head_hash { ACCENT() } else { VIOLET() };
-                            let g = sp.layout_no_wrap(label, FontId::new(10.5, mono_bold()), color);
-                            let badge = Rect::from_min_size(pos2(x, y - 9.0), vec2(g.size().x + 12.0, 18.0));
-                            sp.rect_filled(badge, R_WIDGET, color.gamma_multiply(0.14));
-                            sp.galley(badge.center() - g.size() * 0.5, g, color);
-                            x = badge.right() + 4.0;
-                        }
-                        break;
-                    }
-                    x += ref_pill(&sp, pos2(x, y), reference) + 5.0;
-                }
-                let col = if selected {
-                    TEXT()
-                } else if c.parents.len() > 1 {
-                    TEXT2()
-                } else {
-                    LOG_TEXT()
-                };
-                if right > x + 6.0 {
-                    let mut job = egui::text::LayoutJob::simple_singleline(c.subject.clone(), FontId::proportional(13.0), col);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(right - x - 4.0);
-                    let subject = sp.layout_job(job);
-                    sp.galley(pos2(x + 2.0, y - subject.size().y * 0.5), subject, col);
-                }
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
-                    ui.set_max_width(380.0);
-                    ui.strong(&c.subject);
-                    ui.weak(format!("{} · {}", c.author, absolute(c.time)));
-                    if !c.refs.is_empty() {
-                        ui.label(RichText::new(c.refs.join(", ")).monospace().color(VIOLET()));
-                    }
-                });
-
+                let resp = self.history_row(ui, i, layout, now);
                 if resp.double_clicked() && self.history_click.as_ref().is_some_and(|(hash, at)| hash == &c.hash && Instant::now() <= *at) {
                     menu = Some((i, 2));
                 } else if resp.clicked() {
@@ -1471,7 +1425,7 @@ impl GitView {
                 self.load_log();
             }
         });
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("git-log-off"), out.state.offset.y));
+        ui.data_mut(|d| d.insert_temp(offset_id, (out.state.offset.y / layout.height, layout.height)));
         if let Some(i) = clicked {
             let hash = self.commits[i].hash.clone();
             let delay = Duration::from_secs_f64(ui.ctx().options(|o| o.input_options.max_double_click_delay));
@@ -1525,7 +1479,14 @@ impl GitView {
         let mut jump: Option<String> = None;
         let mut cmp: Option<git::FileChange> = None;
         let mut compare = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("git-commit-detail");
+        let detail_id = ui.make_persistent_id("git-detail-hash");
+        let key = egui::Id::new(hash);
+        if ui.data(|d| d.get_temp::<egui::Id>(detail_id)) != Some(key) {
+            ui.data_mut(|d| d.insert_temp(detail_id, key));
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
             egui::Frame::new()
                 .inner_margin(egui::Margin {
                     left: 16,
@@ -1541,9 +1502,9 @@ impl GitView {
                         avatar(ui.painter(), r.center(), &c.author, 16.0);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(RichText::new(&c.author).strong().color(TEXT()));
-                            ui.label(RichText::new(format!("{}  ·  {}", absolute(c.time), relative(now, c.time))).size(11.5).color(TEXT3()))
-                                .on_hover_text(&c.email);
+                            ui.add(egui::Label::new(RichText::new(&c.author).strong().color(TEXT())).truncate()).on_hover_text(&c.email);
+                            let time = format!("{}  ·  {}", absolute(c.time), relative(now, c.time));
+                            ui.add(egui::Label::new(RichText::new(&time).size(11.5).color(TEXT3())).truncate()).on_hover_text(time);
                         });
                     });
                     ui.add_space(10.0);
@@ -1569,15 +1530,10 @@ impl GitView {
                     });
                     if !c.refs.is_empty() {
                         ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for r in &c.refs {
-                                let (rect, _) = ui.allocate_exact_size(vec2(ref_width(ui, r).min(ui.max_rect().width()), 20.0), Sense::hover());
-                                ref_pill(&ui.painter().with_clip_rect(rect), pos2(rect.left(), rect.center().y), r);
-                            }
-                        });
+                        self.history_refs.detail_labels(ui, &c.refs);
                     }
-                    if let Some(info) = &self.info {
-                        let body = info.body.trim();
+                    if let Some(detail) = &self.info {
+                        let body = detail.info.body.trim();
                         let rest = body.strip_prefix(c.subject.trim()).unwrap_or(body).trim();
                         if !rest.is_empty() {
                             ui.add_space(10.0);
@@ -1591,7 +1547,7 @@ impl GitView {
             let r = ui.available_rect_before_wrap();
             ui.painter().hline(r.x_range(), r.top(), st(1.0, LINE()));
             ui.add_space(8.0);
-            let Some(info) = &self.info else {
+            let Some(detail) = &self.info else {
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
                     ui.spinner();
@@ -1599,19 +1555,14 @@ impl GitView {
                 });
                 return;
             };
-            let (adds, dels): (u32, u32) = info.files.iter().fold((0, 0), |a, f| (a.0 + f.adds.unwrap_or(0), a.1 + f.dels.unwrap_or(0)));
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.label(RichText::new(tf("改动的文件  {}", &[&info.files.len()])).font(FontId::new(11.5, bold())).color(TEXT2()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new(format!("−{dels}")).font(FontId::new(11.5, FontFamily::Monospace)).color(ERR()));
-                    ui.label(RichText::new(format!("+{adds}")).font(FontId::new(11.5, FontFamily::Monospace)).color(OK()));
-                });
-            });
+            detail.file_summary(ui);
+            let info = &detail.info;
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            for f in info.files.iter() {
+            let visible = history_ui::visible_files(ui, info.files.len());
+            ui.add_space(visible.start as f32 * history_ui::FILE_HEIGHT);
+            ui.skip_ahead_auto_ids(visible.start);
+            for f in &info.files[visible.clone()] {
                 let active = self.file_sel.as_deref() == Some(f.path.as_str());
                 let r = file_row(ui, f.status, &f.path, f.adds, f.dels, active);
                 if r.clicked() {
@@ -1628,6 +1579,7 @@ impl GitView {
                     }
                 });
             }
+            ui.add_space((info.files.len() - visible.end) as f32 * history_ui::FILE_HEIGHT);
         });
         if let (Some(f), Some(root)) = (cmp, self.root.clone()) {
             // 父提交的版本 ↔ 这个提交的版本；新增 / 删除的一边是空文件
@@ -1914,55 +1866,9 @@ impl GitView {
             .blame_target
             .as_ref()
             .filter(|target| matches!(&self.sel, Sel::Commit(hash) if hash == &target.commit.hash) && d.path == target.path && d.work.is_none());
-        let mut back = false;
-        let mut to_code: Option<usize> = None;
+        let mut to_code = None;
         let comparison = matches!(self.sel, Sel::Compare(_));
-        let bar = egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let wide = ui.available_width() >= 620.0;
-            ui.horizontal(|ui| {
-                let back_tip = if comparison { t("提交比较") } else { t("返回提交列表  Esc") };
-                if icon_button(ui, Icon::Back, &back_tip, false).clicked() {
-                    back = true;
-                }
-                let name = d.path.rsplit('/').next().unwrap_or(&d.path);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !comparison && icon_button(ui, Icon::Code, &t("在代码查看中打开"), false).clicked() {
-                        to_code = Some(
-                            trace
-                                .map(|t| t.line)
-                                .or_else(|| d.lines.iter().find_map(|l| (l.kind != DiffKind::Ctx).then_some(l.new).flatten()))
-                                .unwrap_or(1) as usize,
-                        );
-                    }
-                    if let Some(target) = trace {
-                        if hash_chip(ui, &format!("L{}", target.line), ACCENT()).on_hover_text(tf("跳到第 {} 行", &[&target.line])).clicked() {
-                            d.scroll_to_blame = true;
-                        }
-                    }
-                    if wide {
-                        ui.add_sized(
-                            vec2((ui.available_width() * 0.25).min(240.0), 24.0),
-                            egui::Label::new(RichText::new(&d.title).size(11.5).color(TEXT3())).truncate(),
-                        )
-                        .on_hover_text(&d.title);
-                    }
-                    ui.label(RichText::new(format!("−{}", d.dels)).monospace().color(ERR()));
-                    ui.label(RichText::new(format!("+{}", d.adds)).monospace().color(OK()));
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                        file_badge(ui.painter(), r.center(), &d.path);
-                        ui.add(egui::Label::new(RichText::new(name).font(FontId::new(13.0, bold())).color(TEXT())).truncate())
-                            .on_hover_text(&d.path);
-                    });
-                });
-            });
-            if !wide {
-                ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", d.path, d.title)).size(11.5).color(TEXT2())).truncate())
-                    .on_hover_text(&d.title);
-            }
-        });
-        ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.bottom() - 0.5, st(1.0, LINE()));
+        let back = d.title_bar(ui, comparison, trace.map(|t| t.line), &mut to_code);
         if d.loading && d.lines.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| ui.spinner());
@@ -1973,97 +1879,7 @@ impl GitView {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| ui.label(RichText::new(t("没有文本差异（可能是二进制文件或只改了权限）")).color(TEXT3())));
         } else {
-            let font = FontId::new(12.5, FontFamily::Monospace);
-            let cw = ui.fonts(|f| f.layout_no_wrap("0".repeat(100), font.clone(), TEXT()).size().x / 100.0);
-            let lh = 21.0;
-            let gutter = if ui.available_width() < 430.0 { 66.0 } else { 88.0 };
-            let width = (gutter + 24.0 + d.max_chars as f32 * cw + 40.0).max(ui.available_width());
-            let lang = d.lang;
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut area = egui::ScrollArea::both();
-            if std::mem::take(&mut d.scroll_to_blame) {
-                if let Some(row) = trace.and_then(|t| d.lines.iter().position(|l| l.new == Some(t.line))) {
-                    area = area.vertical_scroll_offset((row as f32 * lh - ui.available_height() * 0.35).max(0.0));
-                }
-            }
-            area.auto_shrink([false, false])
-                .id_salt(("git-diff", self.diff_scroll_id))
-                .show_rows(ui, lh, d.lines.len(), |ui, range| {
-                    for i in range {
-                        let l = &d.lines[i];
-                        let (rect, resp) = ui.allocate_exact_size(vec2(width, lh), Sense::click());
-                        let p = ui.painter();
-                        let (bg, mark, mcol) = match l.kind {
-                            DiffKind::Add => (OK().gamma_multiply(0.10), "+", OK()),
-                            DiffKind::Del => (ERR().gamma_multiply(0.10), "−", ERR()),
-                            DiffKind::Hunk => (VIOLET().gamma_multiply(0.08), "", VIOLET()),
-                            _ => (Color32::TRANSPARENT, "", TEXT3()),
-                        };
-                        p.rect_filled(rect, 0.0, bg);
-                        let gr = Rect::from_min_size(rect.min, vec2(gutter, lh));
-                        p.rect_filled(gr, 0.0, if matches!(l.kind, DiffKind::Add | DiffKind::Del) { bg } else { BG1() });
-                        p.vline(gr.right(), gr.y_range(), st(1.0, LINE()));
-                        if matches!(l.kind, DiffKind::Add | DiffKind::Del) {
-                            p.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, lh)), 0.0, mcol);
-                        }
-                        let nf = FontId::new(11.0, FontFamily::Monospace);
-                        if let Some(o) = l.old {
-                            p.text(pos2(rect.left() + gutter * 0.5 - 5.0, rect.center().y), Align2::RIGHT_CENTER, o.to_string(), nf.clone(), TEXT3());
-                        }
-                        if let Some(n) = l.new {
-                            p.text(pos2(rect.left() + gutter - 5.0, rect.center().y), Align2::RIGHT_CENTER, n.to_string(), nf, TEXT3());
-                        }
-                        p.text(pos2(rect.left() + gutter + 8.0, rect.center().y), Align2::LEFT_CENTER, mark, font.clone(), mcol);
-                        let tx = pos2(rect.left() + gutter + 24.0, rect.top() + 2.0);
-                        match l.kind {
-                            DiffKind::Hunk | DiffKind::Meta => {
-                                let mut text_right = rect.right();
-                                // 工作区 diff：每块右边一个「暂存此块 / 取消暂存此块」
-                                if l.kind == DiffKind::Hunk && d.work.is_some() {
-                                    let k = d.lines[..i].iter().filter(|x| x.kind == DiffKind::Hunk).count();
-                                    let staged = k < d.staged_hunks;
-                                    let label = if staged { t("取消暂存此块") } else { t("暂存此块") };
-                                    let vis = ui.clip_rect().right().min(rect.right());
-                                    let g = p.layout_no_wrap(label.to_string(), FontId::proportional(11.5), ACCENT());
-                                    let br = Rect::from_min_max(pos2(vis - g.size().x - 26.0, rect.top() + 1.0), pos2(vis - 8.0, rect.bottom() - 1.0));
-                                    text_right = br.left() - 6.0;
-                                    let r = ui.interact(br, ui.id().with(("hunk", i)), Sense::click());
-                                    let p = ui.painter();
-                                    p.rect_filled(br, 9.0, if r.hovered() { ACCENT().gamma_multiply(0.22) } else { ACCENT().gamma_multiply(0.10) });
-                                    p.galley(br.center() - g.size() / 2.0, g, ACCENT());
-                                    if staged {
-                                        p.text(pos2(tx.x - 14.0, rect.center().y), Align2::CENTER_CENTER, "●", FontId::proportional(8.0), OK());
-                                    }
-                                    if r.clicked() {
-                                        *hunk_act = Some((k, staged));
-                                    }
-                                }
-                                p.with_clip_rect(Rect::from_min_max(rect.min, pos2(text_right, rect.bottom()))).text(
-                                    pos2(tx.x, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    &l.text,
-                                    font.clone(),
-                                    if l.kind == DiffKind::Hunk { VIOLET().gamma_multiply(0.9) } else { TEXT3() },
-                                );
-                            }
-                            _ => {
-                                let text = l.text.replace('\t', "    ");
-                                let g = ui.fonts(|f| f.layout_job(highlight::layout(&text, lang, font.clone())));
-                                p.galley(tx, g, TEXT());
-                            }
-                        }
-                        if !comparison && resp.double_clicked() {
-                            if let Some(n) = l.new {
-                                to_code = Some(n as usize);
-                            }
-                        }
-                        if trace.is_some_and(|t| l.new == Some(t.line)) {
-                            p.rect_stroke(rect, 0.0, st(1.5, ACCENT()), egui::StrokeKind::Inside);
-                        } else if resp.hovered() {
-                            p.rect_stroke(rect, 0.0, st(1.0, tint(10)), egui::StrokeKind::Inside);
-                        }
-                    }
-                });
+            d.body(ui, self.diff_scroll_id, trace.map(|t| t.line), comparison, &mut to_code, hunk_act);
         }
         let path = d.path.clone();
         if back {
@@ -2169,13 +1985,15 @@ impl GitView {
 
 // ---------------------------------------------------------------- 绘制
 
-fn draw_graph_row(p: &egui::Painter, rect: Rect, g: &GraphRow, merge: bool, head: bool) {
-    let x = |l: usize| rect.left() + 14.0 + l.min(MAX_LANES - 1) as f32 * LANE_W;
+fn draw_graph_row(p: &egui::Painter, rect: Rect, g: &GraphRow, merge: bool, head: bool, active: bool, step: f32) {
+    let x = |l: usize| rect.left() + 15.0 + l.min(MAX_LANES - 1) as f32 * step;
+    let palette = lane_colors();
+    let lane_col = |lane: usize| palette[lane % palette.len()];
     let (y0, yc, y1) = (rect.top(), rect.center().y, rect.bottom());
-    let w = 1.6;
+    let w = if active { 2.25 } else { 1.7 };
     for &l in &g.pass {
         if l < MAX_LANES {
-            p.vline(x(l), egui::Rangef::new(y0, y1), st(w, lane_col(l).gamma_multiply(0.85)));
+            p.vline(x(l), egui::Rangef::new(y0, y1), st(1.7, lane_col(l).gamma_multiply(0.68)));
         }
     }
     let curve = |a: egui::Pos2, b: egui::Pos2, col: Color32| {
@@ -2199,7 +2017,11 @@ fn draw_graph_row(p: &egui::Painter, rect: Rect, g: &GraphRow, merge: bool, head
         curve(pos2(x(g.lane), yc), pos2(x(l), y1), col.gamma_multiply(0.85));
     }
     let c = pos2(x(g.lane), yc);
-    let col = lane_col(g.lane);
+    let col = if head { ACCENT() } else { lane_col(g.lane) };
+    if active {
+        p.circle_filled(c, 9.0, col.gamma_multiply(0.19));
+        p.circle_stroke(c, 8.5, st(1.0, col.gamma_multiply(0.42)));
+    }
     if head {
         p.circle(c, 6.5, BG0(), st(2.0, col));
         p.circle_filled(c, 3.0, col);
@@ -2208,53 +2030,6 @@ fn draw_graph_row(p: &egui::Painter, rect: Rect, g: &GraphRow, merge: bool, head
     } else {
         p.circle(c, 4.5, col, st(2.0, BG0()));
     }
-}
-
-/// 解析 git log 的 %D：HEAD -> main / origin/main / tag: v1.0
-fn ref_style(r: &str) -> (String, Color32, bool) {
-    if let Some(b) = r.strip_prefix("HEAD -> ") {
-        (b.to_string(), ACCENT(), true)
-    } else if r == "HEAD" {
-        ("HEAD".into(), ACCENT(), true)
-    } else if let Some(t) = r.strip_prefix("tag: ") {
-        (t.to_string(), WARN(), false)
-    } else if r.contains('/') {
-        (r.to_string(), VIOLET(), false)
-    } else {
-        (r.to_string(), OK(), false)
-    }
-}
-
-fn ref_width(ui: &Ui, r: &str) -> f32 {
-    let (s, ..) = ref_style(r);
-    ui.fonts(|f| f.layout_no_wrap(s, FontId::new(11.0, FontFamily::Monospace), TEXT()).size().x) + 18.0
-}
-
-/// 画一个引用标签，返回宽度
-fn ref_pill(p: &egui::Painter, left_center: egui::Pos2, r: &str) -> f32 {
-    let (s, col, head) = ref_style(r);
-    let tag = r.starts_with("tag: ");
-    let g = p.layout_no_wrap(s, FontId::new(11.0, FontFamily::Monospace), if head { ON_ACCENT() } else { col });
-    let w = g.size().x + if tag { 18.0 } else { 14.0 };
-    let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(w, 18.0));
-    if head {
-        p.rect_filled(rect, CornerRadius::same(9), col);
-    } else {
-        p.rect(rect, CornerRadius::same(9), col.gamma_multiply(0.13), st(1.0, col.gamma_multiply(0.45)), egui::StrokeKind::Inside);
-    }
-    let mut tx = rect.left() + 7.0;
-    if tag {
-        // 小标签图标：一个菱形点
-        let c = pos2(rect.left() + 8.0, rect.center().y);
-        p.add(egui::Shape::convex_polygon(
-            vec![c + vec2(0.0, -3.0), c + vec2(3.0, 0.0), c + vec2(0.0, 3.0), c + vec2(-3.0, 0.0)],
-            col,
-            egui::Stroke::NONE,
-        ));
-        tx += 5.0;
-    }
-    p.galley(pos2(tx, rect.center().y - g.size().y / 2.0), g, col);
-    w
 }
 
 fn avatar(p: &egui::Painter, c: egui::Pos2, name: &str, r: f32) {
@@ -2446,12 +2221,20 @@ fn branch_row(ui: &mut Ui, b: &Branch, active: bool, picker: bool) -> egui::Resp
             if n > 0 {
                 let g = p.layout_no_wrap(format!("{arrow}{n}"), small.clone(), c);
                 let br = Rect::from_min_max(pos2(right - g.size().x - 10.0, r.center().y - 8.0), pos2(right, r.center().y + 8.0));
+                if br.left() < x + 78. {
+                    continue;
+                }
                 p.rect_filled(br, CornerRadius::same(8), c.gamma_multiply(0.14));
                 p.galley(br.center() - g.size() / 2.0, g, c);
                 right = br.left() - 4.0;
             }
         }
-        if b.ahead == 0 && b.behind == 0 && b.time > 0 {
+        if b.head && right - x >= 140. {
+            let badge = Rect::from_center_size(pos2(right - 20., r.center().y), vec2(40., 16.));
+            p.rect_filled(badge, 4., ACCENT().gamma_multiply(0.14));
+            p.text(badge.center(), Align2::CENTER_CENTER, "HEAD", FontId::new(10.5, mono_bold()), ACCENT());
+            right -= 46.;
+        } else if b.ahead == 0 && b.behind == 0 && b.time > 0 {
             let g = p.layout_no_wrap(relative(now_secs(), b.time), FontId::proportional(10.5), TEXT3());
             if right - g.size().x - x >= 134.0 {
                 right -= g.size().x;
@@ -2478,20 +2261,46 @@ fn branch_row(ui: &mut Ui, b: &Branch, active: bool, picker: bool) -> egui::Resp
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let mut tip = format!("{}\n{} · {}\n{}", b.name, b.hash, absolute(b.time), b.subject);
-    if !b.head && !b.worktree.is_empty() {
-        tip.push_str(&format!("\n{}", tf("该分支已在工作树 {} 中使用。可打开该目录继续工作，或先在其中切换到其他分支。", &[&b.worktree])));
-    }
-    let hint = if picker {
-        if b.head {
-            t("只看此分支的提交")
-        } else {
-            t("切换到此分支…")
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(380.);
+        let category = match b.kind {
+            RefKind::Local => t("本地分支"),
+            RefKind::Remote => t("远程分支"),
+            RefKind::Tag => t("标签"),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(col, category);
+            if b.head {
+                ui.colored_label(ACCENT(), "HEAD");
+            }
+            if b.time > 0 {
+                ui.weak(absolute(b.time));
+            }
+        });
+        ui.strong(&b.name);
+        if !b.upstream.is_empty() {
+            if b.gone {
+                ui.colored_label(ERR(), tf("上游 {} 已删除", &[&b.upstream]));
+            } else {
+                ui.weak(format!("↑{}  ↓{}  ·  {}", b.ahead, b.behind, b.upstream));
+            }
         }
-    } else {
-        t("单击：只看这个分支的提交  ·  双击：切换到此分支")
-    };
-    resp.on_hover_text(format!("{tip}\n\n{hint}"))
+        if !b.subject.is_empty() {
+            ui.label(&b.subject);
+        }
+        ui.monospace(&b.hash);
+        if !b.head && !b.worktree.is_empty() {
+            ui.colored_label(WARN(), tf("该分支已在工作树 {} 中使用。可打开该目录继续工作，或先在其中切换到其他分支。", &[&b.worktree]));
+        }
+        ui.separator();
+        ui.weak(if b.head {
+            t("只看此分支的提交")
+        } else if picker {
+            t("切换到此分支…")
+        } else {
+            t("单击：只看这个分支的提交  ·  双击：切换到此分支")
+        });
+    })
 }
 
 /// 合并冲突中的文件（porcelain 的 UU / AA / DD / AU / UA / DU / UD）
@@ -2520,47 +2329,51 @@ fn file_row(ui: &mut Ui, status: char, path: &str, adds: Option<u32>, dels: Opti
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let p = ui.painter();
     list_selection(p, rect, &r, active, ACCENT());
-    let labels = Rect::from_min_max(rect.min, rect.max - vec2(if adds.is_some() { 66.0 } else { 32.0 }, 0.0));
-    let tp = p.with_clip_rect(labels);
-    file_badge(&tp, pos2(rect.left() + 32.0, rect.center().y), name);
-    let name_rect = tp.text(
-        pos2(rect.left() + 45.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        name,
-        FontId::proportional(12.5),
-        if active { TEXT() } else { TEXT2() },
-    );
-    if !dir.is_empty() {
-        tp.text(pos2(name_rect.right() + 7.0, rect.center().y), Align2::LEFT_CENTER, dir, FontId::proportional(11.0), TEXT3());
-    }
     let col = match mark {
         'A' => OK(),
         'D' | '!' => ERR(),
         'R' => VIOLET(),
         _ => WARN(),
     };
-    let mut right = r.rect.right() - 12.0;
-    p.text(
-        pos2(right, r.rect.center().y),
-        Align2::RIGHT_CENTER,
-        if status == 'U' || status == '?' { 'U' } else { mark }.to_string(),
-        FontId::new(11.0, mono_bold()),
-        col,
-    );
-    right -= 18.0;
+    let badge = Rect::from_center_size(pos2(rect.right() - 16., rect.center().y), vec2(18., 16.));
+    p.rect_filled(badge, 4., col.gamma_multiply(0.11));
+    let letter = if matches!(status, 'U' | '?') { 'U' } else { mark };
+    p.text(badge.center(), Align2::CENTER_CENTER, letter.to_string(), FontId::new(11., mono_bold()), col);
+
+    let mut right = badge.left() - 8.;
     if let (Some(a), Some(d)) = (adds, dels) {
-        // 迷你增删条
-        if a == 0 && d == 0 {
-            return r.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if a != 0 || d != 0 {
+            if rect.width() >= 250. {
+                for (sign, n, color) in [("−", d, ERR()), ("+", a, OK())] {
+                    let value = format!("{sign}{n}");
+                    let bounds = p.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, value, FontId::monospace(11.), color);
+                    right -= bounds.width().max(22.) + 6.;
+                }
+            }
+            if rect.width() >= 382. || rect.width() < 250. {
+                let bar = Rect::from_min_size(pos2(right - 30., rect.center().y - 2.), vec2(30., 4.));
+                let split = bar.left() + bar.width() * a as f32 / (a as f32 + d as f32);
+                if a > 0 {
+                    p.rect_filled(bar.with_max_x(split), 1., OK());
+                }
+                if d > 0 {
+                    p.rect_filled(bar.with_min_x(split), 1., ERR());
+                }
+                right = bar.left() - 8.;
+            }
         }
-        let tot = a as f32 + d as f32;
-        let w = 30.0;
-        let bar = Rect::from_min_size(pos2(right - w, r.rect.center().y - 2.0), vec2(w, 4.0));
-        p.rect_filled(bar, 2.0, BG3());
-        let aw = w * a as f32 / tot;
-        p.rect_filled(Rect::from_min_size(bar.min, vec2(aw, 4.0)), 2.0, OK().gamma_multiply(0.8));
-        p.rect_filled(Rect::from_min_max(pos2(bar.left() + aw, bar.top()), bar.max), 2.0, ERR().gamma_multiply(0.8));
     }
+    file_badge(p, pos2(rect.left() + 20., rect.center().y), name);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), FontId::proportional(12.5), if active { TEXT() } else { TEXT2() });
+    if !dir.is_empty() {
+        job.append(dir, 7., egui::TextFormat::simple(FontId::proportional(11.), TEXT3()));
+    }
+    let left = rect.left() + 34.;
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(1.));
+    let g = p.layout_job(job);
+    let truncated = g.elided;
+    p.galley(pos2(left, rect.center().y - g.size().y * 0.5), g, TEXT());
+    let r = if truncated && adds.is_some() && status != 'R' { r.on_hover_text(path) } else { r };
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

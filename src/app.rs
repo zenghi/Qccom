@@ -186,6 +186,8 @@ pub struct Settings {
     /// 录制分段：单卷大小（MiB）及分钟数（0 = 不限）
     pub rec_split_mb: u32,
     pub rec_split_min: u32,
+    pub auto_record_serial: bool,
+    pub auto_record_dir: PathBuf,
     /// 端口别名：端口名 → 显示的名字
     pub aliases: std::collections::BTreeMap<String, String>,
     /// 双口监听的第二个串口（空 = 不监听）
@@ -338,6 +340,8 @@ impl Default for Settings {
             frame: Default::default(),
             rec_split_mb: crate::record::DEFAULT_SPLIT_MIB,
             rec_split_min: 0,
+            auto_record_serial: false,
+            auto_record_dir: PathBuf::new(),
             aliases: Default::default(),
             identities: Default::default(),
             sniff_port: String::new(),
@@ -402,6 +406,7 @@ enum Upd {
 const SETTINGS_REV: u32 = 2;
 
 mod apiview;
+mod auto_record;
 mod blex;
 mod dbgtools;
 mod diagnostics;
@@ -452,6 +457,7 @@ impl TSel {
 pub struct App {
     s: Settings,
     buf: LogBuf,
+    recording_jobs: Vec<auto_record::RecordingJob>,
     ports: Vec<PortEntry>,
     ports_seen: bool,
     port_updates: Receiver<Vec<PortEntry>>,
@@ -721,6 +727,7 @@ impl App {
             tour: show_tour.then(|| Box::new(tour::Guide::new(true))),
             s,
             buf,
+            recording_jobs: Vec::new(),
             ports: vec![],
             ports_seen: false,
             port_updates,
@@ -1000,6 +1007,7 @@ impl App {
         self.signals = None;
         if self.s.transport == Transport::Serial {
             self.close_sniff();
+            self.stop_serial_recording();
         }
     }
 
@@ -1255,6 +1263,7 @@ impl App {
                 }
                 Evt::Opened(gen, name) if gen == self.conn_gen && self.conn.is_some() => {
                     if self.s.transport == Transport::Serial {
+                        self.start_serial_recording(&name);
                         self.connected = Some(name.clone());
                         self.connected_at = Some(Instant::now());
                         self.serial_opened = true;
@@ -1348,6 +1357,7 @@ impl App {
                     let net = self.s.transport != Transport::Serial;
                     if !net {
                         self.close_sniff();
+                        self.stop_serial_recording();
                     }
                     let name = self.connected.take().unwrap_or_else(|| if net { self.s.net.label(self.s.transport) } else { self.s.port.clone() });
                     self.tv.cancel_preedit();
@@ -1477,6 +1487,7 @@ impl App {
         self.tick_background();
         self.handle_events();
         self.tick();
+        self.poll_recordings();
         self.scan_log_tick();
         self.link_tick();
     }
@@ -3349,8 +3360,12 @@ impl App {
             }
         }
         let rec = self.buf.recording_path().is_some();
-        if icon_button(ui, Icon::Record, if rec { t("停止录制") } else { t("录制：把之后收到的每一行实时写入文件") }, rec).clicked() {
+        let record = icon_button(ui, Icon::Record, if rec { t("停止录制") } else { t("录制：把之后收到的每一行实时写入文件") }, rec);
+        if record.clicked() {
             self.toggle_record();
+        }
+        if self.s.transport == Transport::Serial {
+            record.context_menu(|ui| self.record_menu(ui));
         }
         if icon_button(ui, Icon::Save, t("保存日志  Ctrl+S"), false).clicked() {
             self.save();
@@ -3378,9 +3393,8 @@ impl App {
 
     fn toggle_pause(&mut self) {
         self.paused = !self.paused;
-        if !self.paused && !self.pause_buf.is_empty() {
-            let d = std::mem::take(&mut self.pause_buf);
-            self.buf.push_rx(&d, self.s.encoding);
+        if !self.paused {
+            self.flush_paused_rx();
         }
     }
 
@@ -3433,6 +3447,9 @@ impl App {
         if self.buf.recording_path().is_some() {
             if self.s.transport == Transport::Serial {
                 self.flush_sniff();
+            }
+            if self.buf.auto_recording() {
+                self.flush_paused_rx();
             }
             match self.buf.stop_recording(self.s.encoding) {
                 Ok(Some(path)) => self.buf.sys(tf("录制结束：{}", &[&path.display()])),
@@ -3942,8 +3959,13 @@ impl App {
                 ui.label(RichText::new(tf("已暂停，缓冲 {}", &[&human_bytes(self.pause_buf.len() as u64)])).small().color(WARN()));
             }
             if let Some(p) = self.buf.recording_path() {
-                ui.label(RichText::new("● REC").font(FontId::new(11.0, mono_bold())).color(ERR()))
+                let badge = if self.buf.auto_recording() { "● AUTO REC" } else { "● REC" };
+                let response = ui
+                    .add(egui::Label::new(RichText::new(badge).font(FontId::new(11.0, mono_bold())).color(ERR())).sense(Sense::click()))
                     .on_hover_text(p.display().to_string());
+                if self.s.transport == Transport::Serial {
+                    response.context_menu(|ui| self.record_menu(ui));
+                }
             }
             let more = icon_button(ui, Icon::More, t("状态"), false);
             let popup = ui.id().with("status-more");
@@ -5280,6 +5302,7 @@ impl App {
     }
 
     fn open_settings(&mut self, cat: prefs::Cat) {
+        self.prefs.search.clear();
         self.prefs.cat = cat;
         self.set_page(Page::Settings);
     }
@@ -6414,6 +6437,7 @@ impl eframe::App for App {
             eprintln!("Recording write failed on exit: {e}");
         }
         self.close_all_sessions();
+        self.finish_recordings();
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {

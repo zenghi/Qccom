@@ -2744,7 +2744,7 @@ impl Editor {
                 };
                 if let Some(tint) = custom {
                     color = tint;
-                } else if tok == Tok::Text && is_ident(ch) {
+                } else if matches!(tok, Tok::Text | Tok::Variable) && is_ident(ch) {
                     if let (Some(sem), Some(t)) = (v.sem, token) {
                         let w = &buf.text[t.0..t.1];
                         if let Some(k) = sem.get(w) {
@@ -3250,7 +3250,7 @@ fn kind_color(syntax: &pal::Syntax, k: Kind) -> Color32 {
         Kind::Macro => syntax.get(pal::Role::MACRO),
         Kind::Struct | Kind::Enum | Kind::Typedef | Kind::Class => syntax.get(pal::Role::TY),
         Kind::EnumConst => syntax.get(pal::Role::CONST),
-        Kind::Var => syntax.get(pal::Role::VAR),
+        Kind::Var => syntax.get(pal::Role::VARIABLE),
     }
 }
 

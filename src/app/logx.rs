@@ -1123,6 +1123,9 @@ impl App {
 
     /// 日志工具栏「更多」菜单
     pub(super) fn more_menu(&mut self, ui: &mut egui::Ui) {
+        if self.s.transport == Transport::Serial {
+            ui.menu_button(t("串口自动录制"), |ui| self.record_menu(ui));
+        }
         if menu_item(ui, t("采集分析 · VOFA+ / CAN"), "") {
             self.open_lab();
             ui.close_menu();

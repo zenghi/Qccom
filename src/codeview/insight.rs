@@ -174,7 +174,7 @@ impl CodeView {
                     let sem = self.sem.clone();
                     let mut seen = HashSet::new();
                     for (i, &(s, e, k)) in toks.iter().enumerate() {
-                        if s < a || e > b || !matches!(k, Tok::Func | Tok::Text | Tok::Macro) {
+                        if s < a || e > b || !matches!(k, Tok::Func | Tok::Method | Tok::Variable | Tok::Text | Tok::Macro) {
                             continue;
                         }
                         let w = &text[s..e];

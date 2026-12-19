@@ -257,6 +257,9 @@ impl Sess {
         if !pending.is_empty() {
             self.buf.push_line(Dir::Rx2, pending, encoding);
         }
+        if self.buf.auto_recording() && !self.pause_buf.is_empty() {
+            self.buf.push_rx(&self.pause_buf, encoding);
+        }
         self.buf.stop_recording(encoding).map(|_| ())
     }
 }

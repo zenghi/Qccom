@@ -387,6 +387,7 @@ pub(super) struct Work {
     pub link: String,
     /// 日志扫描到哪一行（HardFault、文件:行号的提示）
     pub scan_upto: u64,
+    source_picker: Option<SourcePicker>,
 }
 
 impl Default for Work {
@@ -429,6 +430,7 @@ impl Default for Work {
             gen_at: None,
             link: String::new(),
             scan_upto: 0,
+            source_picker: None,
         }
     }
 }
@@ -1436,6 +1438,10 @@ impl App {
             match e {
                 CodeEvt::Toast(m, c) => self.toast(m, c),
                 CodeEvt::Project(p) => self.project_changed(&p),
+                CodeEvt::GitBlame(target) => {
+                    self.gitv.open_blame(target);
+                    self.reveal(Pane::Git, "git.blame", Strength::Strong);
+                }
                 CodeEvt::OpenSettings => {
                     self.prefs.cat = super::prefs::Cat::Editor;
                     self.set_page(Page::Settings);
@@ -2254,36 +2260,67 @@ impl App {
     }
 }
 
-/// 日志里的源码位置：`main.c:42`、`src/drv/uart.c:120:7`、`app.rs:10` → (起, 止, 文件, 行号)
+struct SourcePicker {
+    root: PathBuf,
+    files: Vec<PathBuf>,
+    line: usize,
+    filter: String,
+}
+
+/// GCC/Rust, MSVC and Python locations. Byte ranges refer to the original log.
 pub(super) fn src_ref(text: &str) -> Option<(usize, usize, String, usize)> {
-    let b = text.as_bytes();
-    let path_ch = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'\\' | b'-' | b'+');
-    let mut i = 0;
-    while let Some(k) = text[i..].find(':') {
-        let colon = i + k;
-        i = colon + 1;
-        let digits = b[colon + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
-        if digits == 0 || digits > 7 {
-            continue;
+    fn number(s: &str) -> Option<(usize, usize)> {
+        let len = s.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=7).contains(&len) {
+            return None;
         }
-        let mut s = colon;
-        while s > 0 && path_ch(b[s - 1]) {
-            s -= 1;
+        let line = s[..len].parse::<usize>().ok()?;
+        (line > 0).then_some((line, len))
+    }
+    fn supported(path: &str) -> bool {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        crate::highlight::Lang::from_path(std::path::Path::new(name)) != crate::highlight::Lang::Plain
+    }
+    if let Some((prefix, rest)) = text.split_once("File \"") {
+        if let Some((path, tail)) = rest.split_once("\", line ") {
+            if let Some((line, len)) = number(tail) {
+                if supported(path) {
+                    return Some((prefix.len() + 6, text.len() - tail.len() + len, path.into(), line));
+                }
+            }
         }
-        // Windows 盘符 C:\…
-        if s >= 2 && b[s - 1] == b':' && b[s - 2].is_ascii_alphabetic() && (s < 3 || !path_ch(b[s - 3])) {
-            s -= 2;
+    }
+    let path_ch = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '/' | '\\' | '-' | '+');
+    for (colon, sep) in text.match_indices([':', '(']) {
+        let rest = &text[colon + 1..];
+        let Some((line, len)) = number(rest) else { continue };
+        let mut end = colon + 1 + len;
+        if sep == "(" {
+            if let Some(tail) = text[end..].strip_prefix(',') {
+                let tail = tail.trim_start();
+                let Some((_, digits)) = number(tail) else { continue };
+                end = text.len() - tail.len() + digits;
+            }
+            if !text[end..].starts_with(')') {
+                continue;
+            }
+            end += 1;
         }
-        let path = &text[s..colon];
-        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        if crate::highlight::Lang::from_path(std::path::Path::new(name)) == crate::highlight::Lang::Plain {
-            continue;
+        let prefix = &text[..colon];
+        let (mut start, stop) = if let Some(before) = prefix.strip_suffix('"') {
+            let Some(quote) = before.rfind('"') else { continue };
+            (quote + 1, before.len())
+        } else {
+            let start = prefix.char_indices().rev().take_while(|(_, c)| path_ch(*c)).last().map_or(colon, |(i, _)| i);
+            (start, colon)
+        };
+        if start >= 2 && text.as_bytes()[start - 1] == b':' && text.as_bytes()[start - 2].is_ascii_alphabetic() && !text[..start - 2].ends_with(path_ch) && text[start..].starts_with(['/', '\\']) {
+            start -= 2;
         }
-        let line: usize = text[colon + 1..colon + 1 + digits].parse().ok()?;
-        if line == 0 {
-            continue;
+        let path = &text[start..stop];
+        if supported(path) {
+            return Some((start, end, path.into(), line));
         }
-        return Some((s, colon + 1 + digits, path.to_string(), line));
     }
     None
 }
@@ -2312,12 +2349,70 @@ pub(super) fn is_fault(text: &str) -> bool {
 impl App {
     /// 打开日志里的 `文件:行号`：在副页面（或整页）打开代码并跳到那一行
     pub(super) fn open_src_ref(&mut self, f: &str, line: usize) {
-        match self.code.find_src(f) {
-            Some(p) => {
-                self.code.goto_loc(&p, line.saturating_sub(1));
+        let Some(root) = self.code.root() else { return };
+        let files = self.code.source_candidates(f);
+        match files.as_slice() {
+            [p] => {
+                self.code.goto_loc(p, line.saturating_sub(1));
                 self.reveal(Pane::Code, "log.src", Strength::Strong);
             }
-            None => self.toast(tf("工程里找不到 {}", &[&f]), WARN()),
+            [] => self.toast(tf("工程里找不到 {}", &[&f]), WARN()),
+            _ => {
+                self.work.source_picker = Some(SourcePicker {
+                    root: root.to_owned(),
+                    files,
+                    line,
+                    filter: String::new(),
+                })
+            }
+        }
+    }
+
+    pub(super) fn choose_source(&mut self, ctx: &egui::Context) {
+        let Some(mut picker) = self.work.source_picker.take() else {
+            return;
+        };
+        if self.code.root() != Some(picker.root.as_path()) {
+            return;
+        }
+        let mut selected = None;
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("log-source-picker")).show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 72.).clamp(120., 520.));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("选择日志对应的源文件")).strong().color(TEXT()));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, Icon::Close, t("关闭"), false).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if picker.files.len() > 5 {
+                ui.add(egui::TextEdit::singleline(&mut picker.filter).hint_text(t("筛选文件名…")).desired_width(f32::INFINITY));
+            }
+            egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() * 0.52).min(400.)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for file in &picker.files {
+                    let label = file.strip_prefix(&picker.root).unwrap_or(file).display().to_string();
+                    if !picker.filter.is_empty() && find_ci(&label, &picker.filter).is_none() {
+                        continue;
+                    }
+                    let text = format!("{label}:{}", picker.line);
+                    if ui
+                        .add_sized([ui.available_width(), 30.], egui::Button::new(RichText::new(&text).monospace()).truncate())
+                        .on_hover_text(text)
+                        .clicked()
+                    {
+                        selected = Some(file.clone());
+                    }
+                }
+            });
+        });
+        if let Some(p) = selected {
+            self.code.goto_loc(&p, picker.line.saturating_sub(1));
+            self.reveal(Pane::Code, "log.src", Strength::Strong);
+        } else if !close && !modal.should_close() {
+            self.work.source_picker = Some(picker);
         }
     }
 
@@ -2371,9 +2466,9 @@ impl App {
         // 在调试页、代码没在显示：日志里有 文件:行号 → 提示在旁边看代码
         if let Some((f, n)) = src {
             if main == Some(Pane::Debug) && !shown(Pane::Code) {
-                if let Some(p) = self.code.find_src(&f) {
+                if let [p] = self.code.source_candidates(&f).as_slice() {
                     let name = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or(f);
-                    self.side_hint(Pane::Code, "log.src", &tf("日志里有 {}:{} · 在旁边看代码", &[&name, &n]), Some((p, n.saturating_sub(1))));
+                    self.side_hint(Pane::Code, "log.src", &tf("日志里有 {}:{} · 在旁边看代码", &[&name, &n]), Some((p.clone(), n.saturating_sub(1))));
                 }
             }
         }
@@ -2405,6 +2500,18 @@ mod src_tests {
         assert_eq!(src_ref("time 12:30:45"), None);
         assert_eq!(src_ref("ip 192.168.1.1:8080"), None);
         assert_eq!(src_ref(r"C:\fw\main.c:7 oops").map(|r| r.2), Some(r"C:\fw\main.c".to_string()));
+        for (log, file, n) in [
+            ("诊断 src/中文/灯.c:42:1", "src/中文/灯.c", 42),
+            (r#"File "C:\lab files\main.py", line 12, in demo"#, r"C:\lab files\main.py", 12),
+            ("src/led.sv(71, 4): error", "src/led.sv", 71),
+            (r#""src/unit tests/app.cpp":87"#, "src/unit tests/app.cpp", 87),
+        ] {
+            let (a, b, f, line) = src_ref(log).unwrap();
+            assert_eq!((f.as_str(), line), (file, n));
+            assert!(log[a..b].starts_with(file));
+        }
+        assert!(src_ref("main.c(1 incomplete").is_none());
+        assert!(src_ref("main.c:0").is_none());
         assert!(is_fault("[E] HardFault_Handler"));
     }
 }

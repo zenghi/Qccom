@@ -1167,7 +1167,12 @@ impl CodeView {
         item(ui, Act::GotoDef, t("跳转到定义"));
         item(ui, Act::GotoDecl, t("跳转到声明"));
         item(ui, Act::DefToSide, t("在侧边打开定义"));
+        if self.tabs.get(self.active).is_some_and(|d| d.textual()) && menu_item(ui, t("查看此行的提交差异"), "Git") {
+            self.request_blame(ui.ctx());
+            ui.close_menu();
+        }
         item(ui, Act::FindRefs, t("查找引用"));
+        self.format_menu(ui, km);
         ui.separator();
         item(ui, Act::HlToggle, t("高亮当前词"));
         if !self.gen.marks.is_empty() {

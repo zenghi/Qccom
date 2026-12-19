@@ -16,15 +16,18 @@ use crate::binview::{BinEvt, Special};
 use crate::cindex::{self, Hit, Index, Kind, Progress, Sym};
 use crate::editor::{Buf, Editor, View};
 
+mod c_indent;
 mod changes;
 mod editx;
 mod fileops;
 mod finder;
+mod format;
 mod gen;
 mod insight;
 mod locals;
 mod preprocess;
 mod regs;
+mod source;
 mod watch;
 use crate::git;
 use crate::highlight::{self, is_ident, Lang};
@@ -195,6 +198,7 @@ struct Doc {
     saved: String,
     /// 最后一次编辑的时间（自动保存、崩溃恢复用）
     edited_at: Option<f64>,
+    format_job: Option<format::Pending>,
     /// 和 Git HEAD 比的行改动：(起始行, 结束行, 'A' / 'M' / 'D')
     git_lines: Vec<(usize, usize, char)>,
     git_ver: Option<u64>,
@@ -258,6 +262,7 @@ impl Doc {
             ext_changed: false,
             saved: String::new(),
             edited_at: None,
+            format_job: None,
             git_lines: vec![],
             git_ver: None,
             blame: None,
@@ -397,11 +402,7 @@ impl Doc {
         if !self.textual() {
             return Ok(());
         }
-        let text = if self.crlf { self.buf.text.replace('\n', "\r\n") } else { self.buf.text.clone() };
-        let mut bytes = if self.gbk { encoding_rs::GBK.encode(&text).0.into_owned() } else { text.into_bytes() };
-        if self.bom {
-            bytes.splice(0..0, *b"\xef\xbb\xbf");
-        }
+        let bytes = encoded_bytes(self.buf.text.clone(), self.crlf, self.gbk, self.bom);
         crate::history::save_tracked(&self.path, &bytes)?;
         self.ed.mark_clean();
         self.saved = self.buf.text.clone();
@@ -413,6 +414,15 @@ impl Doc {
         self.blame_req = false;
         Ok(())
     }
+}
+
+fn encoded_bytes(text: String, crlf: bool, gbk: bool, bom: bool) -> Vec<u8> {
+    let text = if crlf { text.replace('\n', "\r\n") } else { text };
+    let mut bytes = if gbk { encoding_rs::GBK.encode(&text).0.into_owned() } else { text.into_bytes() };
+    if bom {
+        bytes.splice(0..0, *b"\xef\xbb\xbf");
+    }
+    bytes
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -428,6 +438,13 @@ struct TreeEdit {
     at: PathBuf,
     text: String,
     focus: bool,
+}
+
+struct PendingBlame {
+    path: PathBuf,
+    line: usize,
+    version: u64,
+    rx: Receiver<Result<git::BlameTarget, String>>,
 }
 
 enum GitJob {
@@ -531,6 +548,7 @@ struct Hover {
 }
 
 pub enum CodeEvt {
+    GitBlame(git::BlameTarget),
     Toast(String, Color32),
     /// 打开了另一个工程（Git 页、终端跟着换）
     Project(PathBuf),
@@ -645,6 +663,7 @@ pub struct CodeView {
     /// 资源管理器多选、剪贴板、拖动
     ts: fileops::TreeSel,
     /// 后台算 Git 行标记和 blame
+    pending_blame: Option<PendingBlame>,
     git_jobs: Option<(mpsc::Sender<GitJob>, Receiver<GitRes>)>,
     /// clangd（可选）；lsp_for 记录它是为哪个工程、哪个设置启动的，变了就重启
     lsp: Option<lsp::Lsp>,
@@ -740,6 +759,7 @@ impl CodeView {
             picked: vec![],
             tab_drag: None,
             tab_out: None,
+            pending_blame: None,
             git_jobs: None,
             tree_edit: None,
             delete_armed: None,
@@ -872,6 +892,7 @@ impl CodeView {
         self.split = None;
         self.tree.clear();
         self.expanded.clear();
+        self.pending_blame = None;
         self.tabs.clear();
         self.closed_tabs.clear();
         self.results.clear();
@@ -1155,6 +1176,9 @@ impl CodeView {
     fn close_tab(&mut self, i: usize) {
         if i < self.tabs.len() {
             let doc = &self.tabs[i];
+            if self.pending_blame.as_ref().is_some_and(|b| b.path == doc.path) {
+                self.pending_blame = None;
+            }
             if !doc.virt {
                 self.closed_tabs.retain(|tab| tab.path != doc.path);
                 self.closed_tabs.push(ClosedTab {
@@ -1604,6 +1628,7 @@ impl CodeView {
 
     /// 编辑停下来 0.6 秒后重新算 Git 行标记；打开 / 保存后取 blame；顺便做自动保存
     fn poll_git_lines(&mut self, ctx: &egui::Context) {
+        self.poll_blame();
         if self.root.is_none() || self.tabs.is_empty() {
             return;
         }
@@ -1967,20 +1992,62 @@ impl CodeView {
         cindex::eval(s).or_else(|| self.index.as_ref().and_then(|i| cindex::eval(&i.expand(s))))
     }
 
+    fn request_blame(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.tabs.get(self.active).filter(|d| d.textual()) else { return };
+        let line = d.cursor.0;
+        if d.buf.start(line) == d.buf.text.len() {
+            self.toast(t("此行尚未提交，暂无可追溯的提交"), WARN());
+            return;
+        }
+        let path = d.path.clone();
+        let version = d.buf.ver;
+        if self.pending_blame.as_ref().is_some_and(|b| b.path == path && b.line == line && b.version == version) {
+            return;
+        }
+        // Explicit requests should not queue behind background whole-file blame.
+        let (tx, rx) = mpsc::channel();
+        let file = path.clone();
+        let (text, crlf, gbk, bom) = (d.buf.text.clone(), d.crlf, d.gbk, d.bom);
+        let ctx = ctx.clone();
+        match std::thread::Builder::new().name("git-blame-line".into()).spawn(move || {
+            let bytes = encoded_bytes(text, crlf, gbk, bom);
+            let _ = tx.send(git::trace_blame(&file, line, &bytes));
+            ctx.request_repaint();
+        }) {
+            Ok(_) => self.pending_blame = Some(PendingBlame { path, line, version, rx }),
+            Err(e) => self.toast(e.to_string(), WARN()),
+        }
+    }
+
+    fn poll_blame(&mut self) {
+        let Some(b) = &self.pending_blame else { return };
+        if self.tabs.get(self.active).is_none_or(|d| d.path != b.path || d.cursor.0 != b.line || d.buf.ver != b.version) {
+            self.pending_blame = None;
+            return;
+        }
+        match b.rx.try_recv() {
+            Ok(Ok(target)) => self.events.push(CodeEvt::GitBlame(target)),
+            Ok(Err(e)) => self.toast(e, WARN()),
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => self.toast(t("无法定位此行的 Git 提交"), WARN()),
+        }
+        self.pending_blame = None;
+    }
+
     /// 当前行的行内 blame 文字
-    fn blame_text(d: &Doc) -> Option<String> {
+    fn blame_text(d: &Doc) -> Option<(String, bool)> {
         let l = d.cursor.0;
         if d.dirty() {
-            return d.git_lines.iter().any(|&(a, b, k)| k != 'D' && a <= l && l <= b).then(|| t("未提交的修改").to_string());
+            return d.git_lines.iter().any(|&(a, b, k)| k != 'D' && a <= l && l <= b).then(|| (t("未提交的修改").to_string(), false));
         }
         let b = d.blame.as_ref()?.get(l)?;
-        let Some(b) = b else { return Some(t("未提交的修改").to_string()) };
+        let Some(b) = b else { return Some((t("未提交的修改").to_string(), false)) };
         let when = crate::gitview::relative(crate::gitview::now_secs(), b.time);
         let mut summary = b.summary.clone();
         if summary.chars().count() > 60 {
             summary = summary.chars().take(60).collect::<String>() + "…";
         }
-        Some(format!("{}, {} · {}", b.author, when, summary))
+        Some((format!("{} · {}, {} · {}", b.hash, b.author, when, summary), true))
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -2004,6 +2071,7 @@ impl CodeView {
             self.index_dirty_at = Some(Instant::now());
         }
         self.poll_disk(ctx);
+        self.poll_formats(ctx);
         if let Some(dirty) = self.index_dirty_at {
             if self.index_rx.is_none() && dirty.elapsed() >= std::time::Duration::from_millis(220) {
                 self.reindex_symbols();
@@ -2190,7 +2258,7 @@ impl CodeView {
             self.side = Side::Files;
         }
         self.hist_acts(&has);
-        self.editx_acts(&has, ctx.input(|i| i.time));
+        self.editx_acts(&has, ctx);
         if has(Act::QuickOpen) {
             self.quick = Some(Quick {
                 q: String::new(),
@@ -2238,10 +2306,6 @@ impl CodeView {
                 self.active = (self.active + 1) % self.tabs.len();
             }
             if has(Act::SaveFile) {
-                if self.s.fmt_on_save && self.tabs.get(self.active).is_some_and(|d| d.dirty()) {
-                    let now = ctx.input(|i| i.time);
-                    self.format_doc(now, true);
-                }
                 if let Some(d) = self.tabs.get_mut(self.active) {
                     if d.dirty() {
                         match d.save() {
@@ -2249,6 +2313,9 @@ impl CodeView {
                                 let p = d.path.clone();
                                 self.toast(t("已保存"), OK());
                                 self.after_save(&p);
+                                if self.s.fmt_on_save {
+                                    self.start_format(ctx, format::Mode::OnSave);
+                                }
                             }
                             Err(e) => self.toast(e, ERR()),
                         }
@@ -2364,28 +2431,6 @@ impl CodeView {
         let t = t.trim().trim_matches('"');
         let t = t.split(['%', '\\']).next().unwrap_or("").trim();
         (t.chars().count() >= 3).then(|| t.to_string())
-    }
-
-    /// 日志里的 `main.c:42`：在工程里找到这个文件（绝对路径、相对工程、或只按文件名）
-    pub fn find_src(&self, name: &str) -> Option<PathBuf> {
-        let p = Path::new(name);
-        if p.is_absolute() && p.is_file() {
-            return Some(p.to_path_buf());
-        }
-        let root = self.root.as_ref()?;
-        let j = root.join(p);
-        if j.is_file() {
-            return Some(j);
-        }
-        let idx = self.index.as_ref()?;
-        let want: Vec<_> = p.components().filter(|c| matches!(c, std::path::Component::Normal(_))).collect();
-        idx.files
-            .iter()
-            .find(|f| {
-                let fc: Vec<_> = f.components().collect();
-                fc.len() >= want.len() && fc[fc.len() - want.len()..] == want[..]
-            })
-            .map(|f| root.join(f))
     }
 
     fn cursor_word(&self) -> Option<String> {
@@ -3986,7 +4031,11 @@ impl CodeView {
                             resp.scroll_to_me(None);
                         }
                         let p = ui.painter();
-                        if on {
+                        if on && glass_enabled() {
+                            let chip = r.shrink2(vec2(2., 3.));
+                            glass_surface(p, chip, 7., BG2(), true);
+                            p.hline(chip.x_range().shrink(9.), chip.bottom() - 0.5, st(1.5, ACCENT()));
+                        } else if on {
                             p.rect_filled(r, 0.0, BG0());
                             p.rect_filled(r, 0.0, ACCENT().gamma_multiply(0.055));
                             p.rect_filled(Rect::from_min_size(r.min + vec2(5.0, 0.0), vec2(w - 10.0, 2.5)), 1.0, ACCENT());
@@ -4386,7 +4435,9 @@ impl CodeView {
                 insert_snippet(d, h - n..h, &sn, now);
             }
         }
-        let ghost = if self.s.inline_blame && d.ed.sels.len() == 1 && ui.memory(|m| m.has_focus(d.ed.id)) {
+        let ghost = if self.pending_blame.as_ref().is_some_and(|b| b.path == d.path && b.line == d.cursor.0 && b.version == d.buf.ver) {
+            Some((t("正在读取提交…").to_string(), false))
+        } else if self.s.inline_blame && d.ed.sels.len() == 1 && ui.memory(|m| m.has_focus(d.ed.id)) {
             Self::blame_text(d)
         } else {
             None
@@ -4410,7 +4461,7 @@ impl CodeView {
             },
             git: &d.git_lines,
             big: d.buf.text.len() > 1_500_000,
-            ghost: ghost.as_deref().map(|g| (d.cursor.0, g)),
+            ghost: ghost.as_ref().map(|(g, clickable)| (d.cursor.0, g.as_str(), *clickable)),
             vim: self.s.vim,
             marks: &marks,
             inactive: &inactive,
@@ -4432,6 +4483,9 @@ impl CodeView {
         let l = d.buf.line_of(h);
         d.cursor = (l, d.buf.line(l)[..h - d.buf.start(l)].chars().count());
         let lang = d.lang;
+        if out.blame_clicked && !out.changed {
+            self.request_blame(ui.ctx());
+        }
         if out.changed && self.find.is_some() {
             self.update_find();
         }
@@ -4557,6 +4611,9 @@ impl CodeView {
         }
         if d.dirty() {
             items.insert(0, (t("未保存").to_string(), WARN()));
+        }
+        if d.format_job.is_some() {
+            items.insert(0, (t("正在整理…").to_string(), ACCENT()));
         }
         if let Some(vm) = &d.ed.vim {
             let insert = vm.mode == crate::vim::Mode::Insert;
@@ -5604,6 +5661,47 @@ fn branch_label(b: &str) -> String {
         out += &format!(" ↓{n}");
     }
     out
+}
+
+#[cfg(test)]
+mod blame_tests {
+    use super::*;
+
+    #[test]
+    fn only_navigate_if_the_requested_document_version_and_line_are_still_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("main.c");
+        std::fs::write(&path, "first\nsecond\n").unwrap();
+        let mut view = CodeView::new(CodeSettings::default());
+        view.tabs.push(Doc::load(&path, tmp.path()).unwrap());
+        let version = view.tabs[0].buf.ver;
+        let pending = |line, version| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(git::BlameTarget {
+                root: tmp.path().to_owned(),
+                commit: Default::default(),
+                path: "main.c".into(),
+                line: 1,
+                current_path: path.clone(),
+                current_line: line,
+            }))
+            .unwrap();
+            PendingBlame {
+                path: path.clone(),
+                line,
+                version,
+                rx,
+            }
+        };
+        for stale in [pending(1, version), pending(0, version + 1)] {
+            view.pending_blame = Some(stale);
+            view.poll_blame();
+            assert!(view.events.is_empty() && view.pending_blame.is_none());
+        }
+        view.pending_blame = Some(pending(0, version));
+        view.poll_blame();
+        assert!(matches!(view.events.as_slice(), [CodeEvt::GitBlame(_)]));
+    }
 }
 
 #[cfg(test)]

@@ -1196,24 +1196,45 @@ impl Shells {
         let mut task_run = None;
         let mut action_run = None;
         ui.horizontal(|ui| {
-            ui.set_height(30.0);
-            ui.add_space(10.0);
-            draw_icon(
-                ui.painter(),
-                Rect::from_center_size(pos2(ui.cursor().left() + 7.0, ui.max_rect().center().y), vec2(14.0, 14.0)),
-                Icon::Terminal,
-                TEXT3(),
-            );
-            ui.add_space(20.0);
-            ui.label(RichText::new(t("终端")).size(12.0).color(TEXT2()).strong());
-            ui.add_space(8.0);
+            let narrow = ui.available_width() < 560.;
+            ui.set_height(32.);
+            let strip = ui.max_rect().shrink2(vec2(5., 0.));
+            if glass_enabled() {
+                glass_surface(ui.painter(), strip, 7., BG1(), false);
+            } else {
+                ui.painter().rect_filled(strip, R_CARD, BG1());
+            }
             ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_space(9.);
+            if !narrow {
+                let (symbol, _) = ui.allocate_exact_size(vec2(17., 17.), Sense::hover());
+                draw_icon(ui.painter(), symbol, Icon::Terminal, ACCENT());
+                ui.add_space(3.);
+            }
+            if self.tabs.len() > 1 {
+                let label = if narrow { self.tabs.len().to_string() } else { format!("{}  {}", t("终端"), self.tabs.len()) };
+                ui.menu_button(RichText::new(label).strong().size(12.).color(TEXT2()), |ui| {
+                    egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                        for (i, tab) in self.tabs.iter().enumerate() {
+                            let label = format!("{}   {}", i + 1, crate::app::truncate(&tab.title, 34));
+                            if ui.selectable_label(self.active == i, label).on_hover_text(tab.cwd.display().to_string()).clicked() {
+                                pick = Some(i);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                });
+            } else if !narrow {
+                ui.label(RichText::new(t("终端")).size(12.0).color(TEXT2()).strong());
+            }
+            ui.add_space(if narrow { 2. } else { 8. });
             let mut rename_start = None;
             let mut set_color = None;
             let mut set_split: Option<Option<usize>> = None;
             let mut rename_done = None;
             // Keep the shell picker and window controls reachable with many tabs.
-            let tab_width = (ui.available_width() * 0.38).clamp(80., 560.);
+            let available = ui.available_width();
+            let tab_width = (available * 0.42).min(available - 316.).clamp(72., 610.);
             egui::ScrollArea::horizontal()
                 .id_salt("shell-tabs")
                 .max_width(tab_width)
@@ -1233,9 +1254,9 @@ impl Shells {
                             }
                             continue;
                         }
-                        let name = if sh.exited.is_some() { format!("{} ✕", sh.title) } else { sh.title.clone() };
+                        let name = sh.title.clone();
                         let bar = tab_color(sh.color);
-                        let pad = if bar.is_some() { 16.0 } else { 10.0 };
+                        let pad = 20.0;
                         let title = session_label(
                             ui,
                             name,
@@ -1250,7 +1271,7 @@ impl Shells {
                             (tab_width - 30.0 - pad).min(166.0),
                         );
                         let w = title.size().x + 30.0 + pad;
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
                         let key = ui.id().with("current-shell");
                         if on && ui.data(|d| d.get_temp::<usize>(key)) != Some(sh.id) {
                             ui.scroll_to_rect(r, None);
@@ -1259,13 +1280,20 @@ impl Shells {
                         let p = ui.painter();
                         let in_split = self.split == Some(i);
                         if on || in_split {
-                            p.rect_filled(r, R_WIDGET, if on { ACCENT().gamma_multiply(0.10) } else { BG2() });
-                            p.hline(r.x_range().shrink(6.0), r.bottom() - 0.5, st(1.5, if on { ACCENT() } else { ACCENT().gamma_multiply(0.4) }));
+                            glass_surface(p, r, 6., if on { BG2().lerp_to_gamma(ACCENT(), 0.08) } else { BG2() }, on);
+                            p.hline(r.x_range().shrink(7.0), r.bottom() - 0.75, st(1.5, if on { ACCENT() } else { ACCENT().gamma_multiply(0.4) }));
                         } else if resp.hovered() {
-                            p.rect_filled(r, R_WIDGET, tint(6));
+                            p.rect_filled(r, R_WIDGET, BG3());
                         }
-                        if let Some(c) = bar {
-                            p.rect_filled(Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 6.0), vec2(3.0, 12.0)), 1.5, c);
+                        let status = pos2(r.left() + 10.0, r.center().y);
+                        if let Some(code) = sh.exited {
+                            p.circle_stroke(status, 3.0, st(1.4, if code == 0 { TEXT3() } else { ERR() }));
+                        } else if sh.tv.snapshot_open() {
+                            draw_icon(p, Rect::from_center_size(status, vec2(12., 12.)), Icon::Bookmark, ACCENT());
+                        } else if let Some(c) = bar {
+                            p.rect_filled(Rect::from_center_size(status, vec2(3.0, 12.0)), 1.5, c);
+                        } else {
+                            p.circle_filled(status, 2.8, if sh.pending_write.is_some() { WARN() } else { OK() });
                         }
                         p.galley(pos2(r.left() + pad, r.center().y - title.size().y * 0.5), title, TEXT());
                         let xr = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(14.0, 14.0));
@@ -1390,19 +1418,42 @@ impl Shells {
                 if icon_button(ui, ic, tip, false).clicked() {
                     self.maximized = !self.maximized;
                 }
-                if !self.tabs.is_empty() {
-                    if icon_button(ui, Icon::Trash, t("清屏"), false).clicked() {
-                        let sh = &mut self.tabs[self.active];
-                        sh.tv.reset();
-                        sh.write(b"\x0c");
-                        sh.tv.focus_req = true;
+                if let Some(sh) = self.tabs.get_mut(self.active) {
+                    if ui.available_width() >= 102. {
+                        sh.tv.snapshot_button(ui);
                     }
+                    if !sh.tv.snapshot_open() && ui.available_width() >= 111. {
+                        if icon_button(ui, Icon::Search, t("查找…"), sh.tv.finding()).clicked() {
+                            sh.tv.open_find();
+                        }
+                        if ui.available_width() >= 106. && icon_button(ui, Icon::Trash, t("清屏"), false).clicked() {
+                            sh.tv.reset();
+                            sh.write(b"\x0c");
+                            sh.tv.focus_req = true;
+                        }
+                    }
+                    if sh.tv.snapshot_open() {
+                        // Review mode has no live commands or toolchain actions.
+                        return;
+                    }
+                    if ui.available_width() >= 460. {
+                        let s = &sh.tv.term.s;
+                        ui.add_space(4.);
+                        ui.label(RichText::new(format!("{}×{}", s.cols, s.rows)).font(FontId::monospace(11.)).color(TEXT3()))
+                            .on_hover_text(t("终端当前的列数 × 行数（随窗口大小变化）"));
+                    }
+                }
+                if ui.available_width() >= 185. {
+                    ui.add_space(6.);
+                    let (rule, _) = ui.allocate_exact_size(vec2(1., 14.), Sense::hover());
+                    ui.painter().vline(rule.center().x, rule.y_range(), st(1., LINE_HI()));
+                    ui.add_space(6.);
                 }
                 // 问题列表：最近一次任务（或整个终端）输出里的错误和警告
                 self.refresh_problems();
                 let (ne, nw) = (self.problems.iter().filter(|p| p.error).count(), self.problems.iter().filter(|p| !p.error).count());
                 if ne + nw > 0 {
-                    let label = format!("● {ne}  ▲ {nw}");
+                    let label = if ui.available_width() < 174. { format!("! {}", ne + nw) } else { format!("● {ne}  ▲ {nw}") };
                     let col = if ne > 0 { ERR() } else { WARN() };
                     let btn = ui
                         .add(egui::Button::new(RichText::new(label).size(11.5).color(col)).fill(col.gamma_multiply(0.10)).min_size(vec2(0.0, 22.0)))
@@ -1413,7 +1464,7 @@ impl Shells {
                     }
                     let mut open_p = None;
                     egui::popup::popup_above_or_below_widget(ui, pop, &btn, egui::AboveOrBelow::Below, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                        ui.set_min_width(520.0);
+                        ui.set_min_width((ui.ctx().screen_rect().width() - 48.0).clamp(140., 520.));
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                             for p in &self.problems {
                                 let name = Path::new(&p.file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.file.clone());
@@ -1443,6 +1494,7 @@ impl Shells {
                         ui.memory_mut(|m| m.close_popup());
                     }
                 }
+                ui.spacing_mut().item_spacing.x = 5.;
                 let mut tasks = |ui: &mut egui::Ui, compact: bool| {
                     let sh = self.tabs.get(self.active);
                     let detected = sh.and_then(|sh| sh.mcu.as_ref());
@@ -1457,7 +1509,11 @@ impl Shells {
                     } else {
                         mcu.map_or_else(|| t("MCU 工具链").into(), |m| m.profile.status_label())
                     };
-                    if ui.small_button(name).on_hover_text(t("MCU 工具链")).clicked() {
+                    if ui
+                        .add(egui::Button::new(RichText::new(name).size(12.).color(TEXT2())).frame(compact).min_size(vec2(0., 22.)))
+                        .on_hover_text(t("MCU 工具链"))
+                        .clicked()
+                    {
                         self.env_dialog.open = true;
                         if compact {
                             ui.close_menu();
@@ -1547,7 +1603,9 @@ impl Shells {
                         }
                     }
                 };
-                if ui.available_width() < 540. {
+                if ui.available_width() < 88. {
+                    ui.menu_button("…", |ui| tasks(ui, true)).response.on_hover_text(t("更多"));
+                } else if ui.available_width() < 540. {
                     ui.menu_button(t("更多"), |ui| tasks(ui, true));
                 } else {
                     tasks(ui, false);

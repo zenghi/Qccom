@@ -263,10 +263,55 @@ const CELADON: Palette = Palette {
     ..LIGHT
 };
 
+mod surface;
+pub use surface::{glass_enabled, glass_surface, rail_wash, set_material, Material, SurfaceFrame};
+
+const HARBOR: Palette = Palette {
+    bg0: Color32::from_rgb(10, 17, 31),
+    bg1: Color32::from_rgb(16, 26, 45),
+    bg2: Color32::from_rgb(23, 36, 58),
+    bg3: Color32::from_rgb(35, 51, 78),
+    line: Color32::from_rgb(37, 55, 80),
+    line_hi: Color32::from_rgb(65, 88, 120),
+    text: Color32::from_rgb(235, 242, 255),
+    text2: Color32::from_rgb(186, 203, 230),
+    text3: Color32::from_rgb(143, 164, 197),
+    log_text: Color32::from_rgb(213, 227, 245),
+    accent: Color32::from_rgb(111, 203, 255),
+    on_accent: Color32::from_rgb(9, 29, 53),
+    violet: Color32::from_rgb(190, 164, 255),
+    ok: Color32::from_rgb(94, 224, 184),
+    warn: Color32::from_rgb(255, 197, 120),
+    err: Color32::from_rgb(255, 135, 155),
+    debug: Color32::from_rgb(134, 179, 255),
+    ..DARK
+};
+
+const WISTERIA: Palette = Palette {
+    bg0: Color32::from_rgb(253, 252, 255),
+    bg1: Color32::from_rgb(242, 240, 248),
+    bg2: Color32::from_rgb(255, 255, 255),
+    bg3: Color32::from_rgb(231, 226, 245),
+    line: Color32::from_rgb(221, 216, 234),
+    line_hi: Color32::from_rgb(186, 174, 211),
+    text: Color32::from_rgb(41, 35, 60),
+    text2: Color32::from_rgb(75, 65, 102),
+    text3: Color32::from_rgb(100, 91, 127),
+    log_text: Color32::from_rgb(50, 44, 71),
+    accent: Color32::from_rgb(97, 64, 165),
+    on_accent: Color32::WHITE,
+    violet: Color32::from_rgb(150, 53, 118),
+    ok: Color32::from_rgb(17, 104, 85),
+    warn: Color32::from_rgb(144, 70, 12),
+    err: Color32::from_rgb(177, 48, 70),
+    debug: Color32::from_rgb(37, 90, 154),
+    ..LIGHT
+};
+
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 // Keep the persisted mode, preview and localized name in the same registry.
 // The first two entries are also used for the operating system defaults.
-pub(crate) const THEMES: [(&str, &Palette, &str); 10] = [
+pub(crate) const THEMES: [(&str, &Palette, &str); 12] = [
     ("dark", &DARK, "深色"),
     ("light", &LIGHT, "浅色"),
     ("indigo", &INDIGO, "靛蓝"),
@@ -277,6 +322,8 @@ pub(crate) const THEMES: [(&str, &Palette, &str); 10] = [
     ("orchid", &ORCHID, "暮樱"),
     ("glacier", &GLACIER, "冰川"),
     ("celadon", &CELADON, "青瓷"),
+    ("harbor", &HARBOR, "夜航"),
+    ("wisteria", &WISTERIA, "雾紫"),
 ];
 
 pub fn choices() -> [(&'static str, &'static str); THEMES.len() + 1] {

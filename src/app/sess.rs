@@ -1038,7 +1038,9 @@ fn serial_log_tab(ui: &mut egui::Ui, port: &str, active: bool, connected: bool) 
     let close = ui.interact(close_rect, ui.id().with("close"), Sense::click()).on_hover_text(t("关闭串口标签"));
     let hovered = tab.hovered() || close.hovered();
     let painter = ui.painter_at(rect);
-    if active || hovered {
+    if glass_enabled() && active {
+        glass_surface(&painter, rect, 7., BG2(), true);
+    } else if active || hovered {
         painter.rect_filled(rect, R_WIDGET, if active { BG3() } else { BG2() });
     }
     if active {

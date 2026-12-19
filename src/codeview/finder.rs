@@ -3,6 +3,8 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::Duration;
 
+mod preview;
+
 const PATH_LIMIT: usize = 20;
 const TEXT_LIMIT: usize = 80;
 
@@ -175,6 +177,8 @@ pub(super) struct Finder {
     files: Vec<PathBuf>,
     text: Vec<Hit>,
     error: Option<String>,
+    preview: preview::Preview,
+    hide_preview: bool,
 }
 
 impl Finder {
@@ -183,6 +187,7 @@ impl Finder {
         self.selected = 0;
         self.files.clear();
         self.text.clear();
+        self.preview = Default::default();
         self.error = None;
         self.due = (!self.query.trim().is_empty()).then_some(now + 0.18);
     }
@@ -410,6 +415,10 @@ impl CodeView {
                         finder.patterns = !finder.patterns;
                         finder.focus = true;
                     }
+                    if screen.x >= 480.0 && ui.selectable_label(!finder.hide_preview, t("预览")).clicked() {
+                        finder.hide_preview = !finder.hide_preview;
+                        finder.focus = true;
+                    }
                 });
             });
             ui.add_space(4.0);
@@ -572,7 +581,9 @@ impl CodeView {
                 chosen = Some(finder.selected);
             }
             let groups = if !finder.files.is_empty() && !finder.text.is_empty() { 2.0 } else { 1.0 };
-            let height = ((screen.y - ui.cursor().top() - 122.0) / groups).clamp(22.0, 340.0 / groups);
+            let budget = screen.y - ui.cursor().top() - 122.0;
+            let preview_rows = if count > 0 && !finder.hide_preview { preview::rows_for(budget, groups) } else { 0 };
+            let height = ((budget - preview::height(preview_rows)) / groups).clamp(22.0, 340.0 / groups);
             let mut draw = |title: &str, rows: usize, first: usize, file: bool| {
                 if rows == 0 {
                     return;
@@ -637,11 +648,20 @@ impl CodeView {
                                 mark.background = FIND_BG();
                                 label.append(&hit.text[hit.m.0..hit.m.1], 0.0, mark);
                                 label.append(&hit.text[hit.m.1..], 0.0, egui::TextFormat::simple(FontId::proportional(13.0), TEXT2()));
-                                format!("{loc}\n{}", hit.text)
+                                if preview_rows == 0 {
+                                    format!("{loc}\n{}", hit.text)
+                                } else {
+                                    loc
+                                }
                             };
                             label.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width() - 12.0);
                             let selected = finder.selected == idx;
                             let resp = ui.add(egui::SelectableLabel::new(selected, label)).on_hover_text(tooltip);
+                            if preview_rows > 0 && !selected && !up && !down && !group && !enter && resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                                // A stationary pointer must not undo keyboard navigation or a new query.
+                                finder.selected = idx;
+                                ctx.request_repaint();
+                            }
                             resp.context_menu(|ui| {
                                 let path = if file { &finder.files[row] } else { &finder.text[row].path };
                                 result_menu(ui, path, self.root.is_some(), &mut action);
@@ -683,6 +703,9 @@ impl CodeView {
                 ctx.request_repaint();
             }
             if count > 0 {
+                if preview_rows > 0 && finder.show_preview(ui, self, preview_rows, now) {
+                    chosen = Some(finder.selected);
+                }
                 ui.label(RichText::new(t("↑↓ 选择 · Tab 切换分组 · Enter 打开 · Esc 关闭")).small().color(TEXT2()));
             }
             if empty {

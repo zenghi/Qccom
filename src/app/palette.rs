@@ -150,7 +150,7 @@ impl App {
                         color: shade(200),
                     })
                     .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
+                    .surface(ui, false, |ui| {
                         ui.set_width(w);
                         let te = ui.add_sized(
                             vec2(w, 34.0),

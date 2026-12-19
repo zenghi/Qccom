@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    git_with_input(root, args, None)
+}
+
+fn git_with_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
     let mut c = Command::new("git");
     c.env("GIT_TERMINAL_PROMPT", "0"); // 需要密码时直接失败，不要卡住等输入
     if args.first() == Some(&"status") {
@@ -17,7 +21,26 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不弹黑框
     }
-    let out = c.output().map_err(|e| {
+    let out = if let Some(input) = input {
+        use std::io::Write;
+        use std::process::Stdio;
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().and_then(|mut child| {
+            // Read Git's output while writing the editor snapshot: neither pipe can block the other.
+            let mut pipe = child.stdin.take().unwrap();
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(move || pipe.write_all(input));
+                let out = child.wait_with_output()?;
+                let written = writer.join().unwrap();
+                if out.status.success() {
+                    written?;
+                }
+                Ok(out)
+            })
+        })
+    } else {
+        c.output()
+    }
+    .map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             t("没有找到 git 命令。请先安装 Git（https://git-scm.com），安装后重启本程序").to_string()
         } else {
@@ -498,7 +521,7 @@ pub fn comparison_diff(root: &Path, from: &str, to: &str, file: &FileChange) -> 
 }
 
 pub fn commit_diff(root: &Path, hash: &str, path: &str) -> Result<String, String> {
-    git(root, &["show", "--format=", "-M", "--first-parent", "-m", "-U3", hash, "--", path])
+    git(root, &["--literal-pathspecs", "show", "--root", "--format=", "-M", "--first-parent", "-m", "-U3", hash, "--", path])
 }
 
 #[derive(Clone, Debug, Default)]
@@ -689,6 +712,44 @@ mod tests {
         assert_eq!(parse_track("[ahead 2, behind 13]"), (2, 13, false));
         assert_eq!(parse_track("[behind 1]"), (0, 1, false));
         assert_eq!(parse_track("[gone]"), (0, 0, true));
+    }
+
+    #[test]
+    fn blame_traces_renamed_files_and_unsaved_lines_without_writing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Tester"]);
+        run(&["config", "user.email", "tester@example.invalid"]);
+        run(&["config", "core.autocrlf", "false"]);
+        let old = "src/uart [0].c";
+        let current = "src/uart driver.c";
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join(old), "first\nsecond\n").unwrap();
+        std::fs::write(root.join("src/uart 0.c"), "not this file\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "initial"]);
+        let first = run(&["rev-parse", "HEAD"]);
+        run(&["mv", old, current]);
+        run(&["commit", "-qm", "rename"]);
+        let file = root.join(current);
+        std::fs::write(&file, "first\nsecond\nstaged\n").unwrap();
+        run(&["add", "."]);
+        std::fs::write(&file, "first\nsecond\nworking\n").unwrap();
+        let snapshot = || (run(&["rev-parse", "HEAD"]), run(&["diff", "--cached"]), run(&["diff"]));
+        let before = snapshot();
+        let contents = b"unsaved\nfirst\nsecond\nworking\n";
+        let target = trace_blame(&file, 2, contents).unwrap();
+        assert_eq!(target.root.canonicalize().unwrap(), root.canonicalize().unwrap());
+        assert_eq!(target.commit.hash, first.trim());
+        assert_eq!(target.path, old);
+        assert_eq!(target.current_path, file);
+        assert_eq!((target.line, target.current_line), (2, 2));
+        let patch = commit_diff(&target.root, &target.commit.hash, &target.path).unwrap();
+        assert!(patch.contains("+second") && !patch.contains("not this file"));
+        assert_eq!(trace_blame(&file, 0, contents).unwrap_err(), t("此行尚未提交，暂无可追溯的提交"));
+        assert_eq!(snapshot(), before);
     }
 
     #[test]
@@ -1058,12 +1119,59 @@ pub fn diff_hunks(a: &[u64], b: &[u64]) -> Vec<(usize, usize, usize, usize)> {
     hunks
 }
 
+fn is_commit_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[derive(Debug)]
+pub struct BlameTarget {
+    pub root: PathBuf,
+    pub commit: Commit,
+    /// Repository-relative path and 1-based line as of the originating commit.
+    pub path: String,
+    pub line: u32,
+    /// The editor may have moved the line or renamed the file since then.
+    pub current_path: PathBuf,
+    pub current_line: usize,
+}
+
+/// Resolve against the exact editor snapshot without saving, staging or switching branches.
+pub fn trace_blame(file: &Path, line: usize, contents: &[u8]) -> Result<BlameTarget, String> {
+    let missing = t("无法定位此行的 Git 提交");
+    let dir = file.parent().ok_or(missing)?;
+    let name = file.file_name().and_then(|n| n.to_str()).ok_or(missing)?;
+    let root = find_root(dir)?;
+    let range = format!("{0},{0}", line + 1);
+    let out = git_with_input(dir, &["blame", "--line-porcelain", "-L", &range, "--contents", "-", "--", name], Some(contents))?;
+    let mut lines = out.lines();
+    let mut header = lines.next().ok_or(missing)?.split_whitespace();
+    let hash = header.next().filter(|h| is_commit_id(h)).ok_or(missing)?;
+    if hash.bytes().all(|b| b == b'0') {
+        return Err(t("此行尚未提交，暂无可追溯的提交").into());
+    }
+    let original = header.next().and_then(|n| n.parse::<u32>().ok()).filter(|&n| n > 0).ok_or(missing)?;
+    let path = lines.find_map(|s| s.strip_prefix("filename ")).ok_or(missing)?;
+    let path = if path.starts_with('"') {
+        serde_json::from_str(path).map_err(|_| missing)?
+    } else {
+        path.to_string()
+    };
+    let commit = log(&root, Some(hash), 1, "")?.into_iter().next().filter(|c| c.hash == hash).ok_or(missing)?;
+    Ok(BlameTarget {
+        root,
+        commit,
+        path,
+        line: original,
+        current_path: file.to_owned(),
+        current_line: line,
+    })
+}
+
 #[derive(Clone)]
 pub struct BlameLine {
     pub author: String,
     pub time: i64,
     pub summary: String,
-    #[allow(dead_code)] // 以后点 blame 跳到对应提交用
     pub hash: String,
 }
 
@@ -1080,13 +1188,13 @@ pub fn blame(file: &Path) -> Result<Vec<Option<std::sync::Arc<BlameLine>>>, Stri
             let _ = rest;
             if let Some((h, b)) = cur.take() {
                 let e = info.entry(h.clone()).or_insert_with(|| std::sync::Arc::new(b)).clone();
-                lines.push((!h.starts_with("0000000")).then_some(e));
+                lines.push((!h.bytes().all(|b| b == b'0')).then_some(e));
             }
             continue;
         }
         let mut it = l.splitn(2, ' ');
         let (k, v) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
-        if k.len() == 40 && k.bytes().all(|c| c.is_ascii_hexdigit()) {
+        if is_commit_id(k) {
             let known = info.get(k).map(|b| (**b).clone());
             cur = Some((
                 k.to_string(),

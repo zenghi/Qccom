@@ -157,6 +157,7 @@ pub struct Settings {
     pub skip_version: String,
     /// 主题："system" 跟随系统 / "dark" / "light"
     pub theme: String,
+    pub material: Material,
     /// 用户改过的快捷键
     pub keys: Overrides,
     #[serde(skip_serializing)]
@@ -317,6 +318,7 @@ impl Default for Settings {
             auto_update: true,
             skip_version: String::new(),
             theme: "system".into(),
+            material: Material::default(),
             keys: Overrides::new(),
             desktop_keys: Default::default(),
             command_shortcuts: Vec::new(),
@@ -695,6 +697,7 @@ impl App {
             cc.egui_ctx.set_zoom_factor(s.ui_scale);
         }
         set_font_preferences(&cc.egui_ctx, &s.fonts);
+        set_material(s.material);
         apply(&cc.egui_ctx, s.font_size, &s.theme);
         code.s.colors.apply();
         let (evt_tx, evt_rx) = mpsc::channel();
@@ -3566,7 +3569,7 @@ impl App {
                 top: 5,
                 bottom: 5,
             })
-            .show(ui, |ui| {
+            .surface(ui, focused, |ui| {
                 let stacked = ui.available_width() < 260.0;
                 ui.horizontal_wrapped(|ui| {
                     self.send_preview_menu(ui);
@@ -4921,6 +4924,12 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
             ui.painter().vline(r.center().x, r.y_range(), st(1.0, LINE()));
             ui.add_space(2.0);
+            if ui.available_width() >= 150.0 {
+                self.tv.snapshot_button(ui);
+            }
+            if self.tv.snapshot_open() {
+                return;
+            }
             if icon_button(ui, Icon::Copy, t("复制整屏文本"), false).clicked() {
                 let tv = self.tv.screen_text();
                 ui.ctx().copy_text(tv);
@@ -5608,6 +5617,7 @@ impl App {
             .show_separator_line(true)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
+                rail_wash(ui);
                 let footer_rows = if matches!(self.upd, Upd::Idle) { 3.0 } else { 4.0 };
                 let nav_height = (ui.available_height() - footer_rows * (ACTIVITY_ROW_HEIGHT + ui.spacing().item_spacing.y)).max(1.0);
                 egui::ScrollArea::vertical()
@@ -6168,13 +6178,17 @@ fn activity_item(ui: &mut egui::Ui, tip: &str, active: bool, dot: Option<Color32
     let down = resp.is_pointer_button_down_on();
     if active {
         p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, rect.height() - 12.0)), 1.5, ACCENT());
-        p.rect(
-            rect.shrink2(vec2(6., 0.)),
-            CornerRadius::same(7),
-            ACCENT().gamma_multiply(0.12 + 0.06 * hot),
-            st(1., ACCENT().gamma_multiply(0.24 + 0.12 * hot)),
-            egui::StrokeKind::Inside,
-        );
+        if glass_enabled() {
+            glass_surface(p, rect.shrink2(vec2(6., 0.)), 9., BG1().lerp_to_gamma(ACCENT(), 0.04 + 0.04 * hot), true);
+        } else {
+            p.rect(
+                rect.shrink2(vec2(6., 0.)),
+                CornerRadius::same(7),
+                ACCENT().gamma_multiply(0.12 + 0.06 * hot),
+                st(1., ACCENT().gamma_multiply(0.24 + 0.12 * hot)),
+                egui::StrokeKind::Inside,
+            );
+        }
     } else if hot > 0.0 {
         p.rect_filled(rect.shrink2(vec2(6.0, 0.5)), CornerRadius::same(7), BG3().gamma_multiply(hot));
     }
@@ -6468,6 +6482,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.choose_source(ctx);
         self.code_events();
         self.git_events();
         self.compare_events();
@@ -6690,7 +6705,7 @@ pub(crate) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
             color: shade(28),
         })
         .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
+        .surface(ui, false, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
         })
@@ -7332,7 +7347,11 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, keys: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect(rect, 5., BG3().lerp_to_gamma(ACCENT(), 0.06), st(1., ACCENT().gamma_multiply(0.15)), egui::StrokeKind::Inside);
+        if glass_enabled() {
+            glass_surface(p, rect, 6., BG2(), true);
+        } else {
+            p.rect(rect, 5., BG3().lerp_to_gamma(ACCENT(), 0.06), st(1., ACCENT().gamma_multiply(0.15)), egui::StrokeKind::Inside);
+        }
     }
     if resp.has_focus() {
         p.rect_stroke(rect, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
@@ -7366,7 +7385,11 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool
             BG3().gamma_multiply(hot)
         };
         let border = if active { on.gamma_multiply(0.28) } else { LINE_HI().gamma_multiply(hot * 0.65) };
-        p.rect(rect, 6., fill, st(1., border), egui::StrokeKind::Inside);
+        if active && glass_enabled() && icon != Icon::Record {
+            glass_surface(p, rect, 6., BG2().lerp_to_gamma(on, if down { 0.12 } else { 0.04 * hot }), true);
+        } else {
+            p.rect(rect, 6., fill, st(1., border), egui::StrokeKind::Inside);
+        }
     }
     if resp.has_focus() {
         p.rect_stroke(rect, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
@@ -7669,7 +7692,7 @@ pub fn find_ci(hay: &str, needle: &str) -> Option<usize> {
     (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
 }
 
-fn find_all_ci(hay: &str, needle: &str) -> Vec<(usize, usize)> {
+pub(crate) fn find_all_ci(hay: &str, needle: &str) -> Vec<(usize, usize)> {
     let mut out = vec![];
     let mut from = 0;
     while let Some(i) = find_ci(&hay[from..], needle) {

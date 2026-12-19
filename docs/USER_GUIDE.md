@@ -158,6 +158,8 @@ Everything is saved automatically.
 
 ## Terminal mode
 
+**Terminal text snapshots**. Click the bookmark or use the context menu in a local, SSH or serial terminal. The snapshot takes the selection or the scrollback and screen, keeping up to 4 MiB of recent whole display lines. Filter the view, click a row to copy it, or copy or save the filtered results. Returning to live view releases the snapshot. Incoming data continues while you review it. Filter input stays local. Use serial logging for raw bytes.
+
 ![Terminal mode](gif/demo-terminal.gif)
 
 Switch to **Terminal** in the top bar or press `Ctrl+\``. Click inside the terminal and your keyboard goes straight to the device, just like PuTTY or minicom.
@@ -338,7 +340,11 @@ Files are editable; `Ctrl+S` saves, and a dot on the tab marks unsaved changes. 
 - **Word wrap**: `Alt+Z` (or *Toggle word wrap* in the palette). Long lines break at spaces and punctuation; typing, cursor movement and selection work on the wrapped rows.
 - **Whitespace**: *Show / hide whitespace* draws tabs as arrows and spaces as dots, marks trailing spaces in red, mixed tab / space indentation in amber and full-width or non-breaking spaces in a box. *Trim trailing whitespace* cleans the file.
 - **Encoding and line endings**: the status bar shows `UTF-8`, `UTF-8 BOM` or `GBK` and `LF` / `CRLF`; click either to convert and save. QCCOM never converts files on its own: GBK files open and save as GBK. When a project mixes GBK and UTF-8, a bar appears once with *Convert all to UTF-8…*; the window lists the GBK files (all ticked), adds a BOM by default (Keil needs it) and creates a checkpoint first, so one click on the checkpoint undoes it. The same is in the palette as *Convert whole project from GBK to UTF-8*.
-- **Formatting**: `Shift+Alt+F` formats the file, or only the selected lines, with `clang-format` using the project's `.clang-format`. Without a `.clang-format` nothing is changed. *Format on save* is in Settings → Code Editor.
+- **Format code** from the editor context menu or use `Shift+Alt+F`. For C/C++, use the project style and local clang-format when available. Otherwise only indentation is adjusted. Choose two spaces, four spaces or tabs, format one selection or trim trailing whitespace. Undo a manual edit once with `Ctrl+Z`. Format on save still requires a clang-format configuration and tool.
+- **Other languages**. In the JSON source view, format the document or a complete selected value without changing key order, duplicate keys or number spelling. Rust and Go require rustfmt and gofmt on PATH and format whole files. Formatting is limited to 8 MiB with a six-second external tool timeout. Stale results are discarded.
+- **SDK keywords**. In Settings → Code Editor, choose presets such as `HAL_*`, `GPIO_*`, `lv_*`, `ESP_*` or enter an identifier. Exact names take precedence over the longest prefix. Matching is case sensitive. Enable TODO and FIXME in comments separately. Up to 64 rules are supported, with separate light and dark colors.
+- **Search preview**. Press F1 and hover or use the arrow keys to preview surrounding lines, including unsaved text. Click the preview to open the result or hide it to see more hits.
+- **From logs to a Git change**. With a project open, Ctrl-click a reference such as `uart.c:42` or `uart.c(42,7)` in a serial log. Choose a path if several files match. Click the inline blame annotation or choose Show commit diff for this line from the editor context menu. The active branch stays unchanged.
 - **Edited here and outside**: when a file you have unsaved edits in is changed by another program, the bar offers *Merge…*: a three-way merge of the last saved version, your edits and the external version, so neither side is lost.
 
 ### Register preview
@@ -658,7 +664,7 @@ If QCCOM is already running, the file goes to the open window instead of startin
 
 ## Theme
 
-Preview Dark, Light, Indigo, Black Gold, Pine, Porcelain, Graphite, Dusk Rose, Glacier and Celadon or follow the system in Settings → Appearance. Editor backgrounds and syntax colors follow the theme. Your custom colors take precedence. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
+Preview Dark, Light, Indigo, Black Gold, Pine, Porcelain, Graphite, Dusk Rose, Glacier, Celadon, Night Flight and Wisteria or follow the system in Settings → Appearance. Choose Flat, Soft (default) or Glass for the surface style. Editor backgrounds and syntax colors follow the theme. Your custom colors take precedence. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
 
 On Windows 10 / 11 the window title bar follows the theme (dark or light; on Windows 11 its color, text and border match the app).
 

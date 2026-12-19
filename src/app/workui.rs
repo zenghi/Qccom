@@ -196,7 +196,9 @@ impl App {
                                     ui.data_mut(|d| d.insert_temp(key, *tab));
                                 }
                                 let pt = ui.painter();
-                                if on && multi {
+                                if on && glass_enabled() {
+                                    glass_surface(pt, r, 6., BG2(), focus || multi);
+                                } else if on && multi {
                                     pt.rect_filled(r, CornerRadius::same(5), BG3());
                                 } else if resp.hovered() {
                                     pt.rect_filled(r, CornerRadius::same(5), tint(6));

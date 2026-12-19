@@ -436,6 +436,10 @@ impl App {
             self.save();
         }
         if self.s.terminal {
+            self.tv.snapshot_button(ui);
+            if self.tv.snapshot_open() {
+                return;
+            }
             if toolbar_action(ui, Icon::Copy, t("复制整屏"), false, ACCENT()).clicked() {
                 ui.ctx().copy_text(self.tv.screen_text());
                 self.toast(t("已复制整屏"), OK());

@@ -147,7 +147,7 @@ fn settings_row(ui: &mut egui::Ui, q: &str, title: &str, desc: &str, stacked: bo
 
 /// 这一类里有没有设置项匹配搜索（决定搜索时显示不显示分类标题）
 fn cat_matches(cat: Cat, q: &str) -> bool {
-    if cat == Cat::Editor && search_colors(q) {
+    if cat == Cat::Editor && (search_colors(q) || search_keywords(q)) {
         return true;
     }
 
@@ -171,6 +171,10 @@ fn cat_matches(cat: Cat, q: &str) -> bool {
         ],
         Cat::Appearance => &[
             "界面主题",
+            "界面质感",
+            "平面",
+            "柔光",
+            "玻璃",
             "深色",
             "浅色",
             "跟随系统",
@@ -231,6 +235,15 @@ fn search_colors(q: &str) -> bool {
             || find_ci(t("单独设置某种语言的颜色，未改动的项目沿用全局配色。"), q).is_some()
             || samples::LANGUAGES.iter().any(|l| find_ci(l.name(), q).is_some())
             || Role::ALL.iter().any(|r| find_ci(r.label(), q).is_some()))
+}
+
+fn search_keywords(q: &str) -> bool {
+    use crate::highlight::keywords::{MARKERS, PRESETS};
+    !q.is_empty()
+        && (find_ci(t("SDK 关键字"), q).is_some()
+            || find_ci(t("仅匹配代码中的标识符，区分大小写。末尾 * 表示前缀，完整名称优先。"), q).is_some()
+            || find_ci(t("注释标记"), q).is_some()
+            || PRESETS.iter().chain(MARKERS).any(|s| find_ci(s, q).is_some()))
 }
 
 /// One shared color scheme plus per-language token overrides. The editor
@@ -352,6 +365,109 @@ fn syntax_colors(ui: &mut egui::Ui, colors: &mut crate::highlight::pal::CodeColo
     changed
 }
 
+fn keyword_colors(ui: &mut egui::Ui, keywords: &mut crate::highlight::keywords::Keywords) -> bool {
+    use crate::highlight::keywords::{defaults, Error, MARKERS, PRESETS};
+    let mode = is_light() as usize;
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for (title, options, comment) in [(t("预设"), PRESETS, false), (t("注释标记"), MARKERS, true)] {
+            ui.label(RichText::new(title).size(12.).color(TEXT2()));
+            for &pattern in options {
+                let allowed = keywords.check(pattern, comment);
+                let button = egui::Button::new(pattern).selected(allowed == Err(Error::Duplicate));
+                if ui.add_enabled(allowed.is_ok(), button).clicked() {
+                    changed |= keywords.add(pattern, comment).is_ok();
+                }
+            }
+        }
+    });
+    let id = ui.make_persistent_id("sdk-keyword");
+    let mut draft = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .id(id)
+                .desired_width((ui.available_width() - 90.).clamp(60., 192.))
+                .char_limit(64)
+                .hint_text("UART_Init / BSP_*"),
+        );
+        let valid = keywords.check(draft.trim(), false);
+        let add = ui.add_enabled(valid.is_ok(), egui::Button::new(t("添加规则"))).clicked();
+        if (add || edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) && keywords.add(draft.trim(), false).is_ok() {
+            changed = true;
+            draft.clear();
+            edit.request_focus();
+        }
+        if let Err(error) = valid {
+            let message = match error {
+                Error::Full => Some(t("最多 64 条规则")),
+                Error::Duplicate => Some(t("规则已存在")),
+                Error::Invalid if !draft.is_empty() => Some(t("请输入完整标识符或带 * 的前缀")),
+                _ => None,
+            };
+            if let Some(message) = message {
+                ui.label(RichText::new(message).size(11.5).color(WARN()));
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, draft));
+    if keywords.is_empty() {
+        return changed;
+    }
+    ui.horizontal_wrapped(|ui| {
+        changed |= ui.checkbox(&mut keywords.enabled, t("启用")).changed();
+        ui.label(RichText::new(if mode == 1 { t("浅色") } else { t("深色") }).size(12.).color(TEXT2()));
+        ui.menu_button(t("重置"), |ui| {
+            ui.label(t("清空全部规则？"));
+            ui.horizontal(|ui| {
+                if ui.button(t("清空")).clicked() {
+                    *keywords = Default::default();
+                    changed = true;
+                    ui.close_menu();
+                }
+                if ui.button(t("取消")).clicked() {
+                    ui.close_menu();
+                }
+            });
+        });
+    });
+    let mut remove = None;
+    egui::ScrollArea::vertical().id_salt(id.with("rules")).max_height(176.).auto_shrink([false, true]).show(ui, |ui| {
+        for (i, rule) in keywords.rules.iter_mut().enumerate() {
+            ui.push_id((&rule.pattern, rule.comment), |ui| {
+                ui.horizontal(|ui| {
+                    let default = defaults(&rule.pattern, rule.comment)[mode];
+                    let rgb = &mut rule.colors[mode];
+                    changed |= ui.color_edit_button_srgb(rgb).changed();
+                    let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    let label = if rule.comment { format!("// {}", rule.pattern) } else { rule.pattern.clone() };
+                    let width = (ui.available_width() - 122.).clamp(42., 220.);
+                    ui.add_sized(
+                        vec2(width, 22.),
+                        egui::Label::new(RichText::new(&label).monospace().color(color).background_color(crate::highlight::pal::CANVAS())).truncate(),
+                    )
+                    .on_hover_text(format!("{label}  ·  #{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
+                    if ui.add_enabled(*rgb != default, egui::Button::new(t("重置此项")).small()).clicked() {
+                        *rgb = default;
+                        changed = true;
+                    }
+                    if icon_button(ui, Icon::Close, t("删除这条规则"), false).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+    });
+    if let Some(index) = remove {
+        keywords.rules.remove(index);
+        if keywords.rules.is_empty() {
+            keywords.enabled = false;
+        }
+        changed = true;
+    }
+    changed
+}
+
 fn font_picker(ui: &mut egui::Ui, id: &str, value: &mut String, kind: FontKind) -> bool {
     let names = font_names(kind);
     let selected = names.clone().find(|name| *name == value.as_str()).unwrap_or(kind.bundled());
@@ -467,7 +583,11 @@ impl App {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                     let p = ui.painter();
                     if on {
-                        p.rect_filled(rect, CornerRadius::same(6), BG3());
+                        if glass_enabled() {
+                            glass_surface(p, rect, 7., BG2(), true);
+                        } else {
+                            p.rect_filled(rect, CornerRadius::same(6), BG3());
+                        }
                         p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 8.0), vec2(2.5, 16.0)), 1.0, ACCENT());
                     } else if resp.hovered() {
                         p.rect_filled(rect, CornerRadius::same(6), tint(5));
@@ -732,11 +852,26 @@ impl App {
 
     fn prefs_appearance(&mut self, ui: &mut egui::Ui, q: &str) {
         if q.is_empty() || find_ci(t("界面主题"), q).is_some() || crate::theme::choices().iter().any(|(_, name)| find_ci(name, q).is_some()) {
-            ui.label(RichText::new(t("界面主题")).size(13.5).color(TEXT()));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(t("界面主题")).size(13.5).color(TEXT()));
+                ui.add_space(12.);
+                let mut follow = self.s.theme == "system";
+                if switch(ui, &mut follow).changed() {
+                    let mode = if follow {
+                        "system"
+                    } else if is_light() {
+                        "light"
+                    } else {
+                        "dark"
+                    };
+                    self.set_theme(ui.ctx(), mode);
+                }
+                ui.label(RichText::new(t("跟随系统")).size(12.5).color(TEXT2()));
+            });
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12., 14.);
-                for (mode, name) in crate::theme::choices() {
+                for (mode, name) in crate::theme::choices().into_iter().skip(1) {
                     if theme_card(ui, mode, name, self.s.theme == mode).clicked() {
                         let ctx = ui.ctx().clone();
                         self.set_theme(&ctx, mode);
@@ -747,6 +882,34 @@ impl App {
             let y = ui.cursor().top();
             ui.painter().hline(ui.max_rect().x_range(), y, st(1.0, LINE()));
         }
+        let effects = [(Material::Flat, t("平面")), (Material::Satin, t("柔光")), (Material::Glass, t("玻璃"))];
+        let query = if effects.iter().any(|(_, name)| find_ci(name, q).is_some()) { "" } else { q };
+        settings_row(
+            ui,
+            query,
+            t("界面质感"),
+            t("调整导航、标签和浮层的光影，代码与终端底色保持清晰。"),
+            ui.available_width() < 630.,
+            |ui| {
+                let old = self.s.material;
+                ui.horizontal_wrapped(|ui| {
+                    let mut choices = effects;
+                    if ui.layout().prefer_right_to_left() {
+                        choices.reverse();
+                    }
+                    for (mode, name) in choices {
+                        if ui.selectable_label(self.s.material == mode, name).clicked() {
+                            self.s.material = mode;
+                        }
+                    }
+                });
+                if self.s.material != old {
+                    set_material(self.s.material);
+                    self.repaint_log_windows(ui.ctx());
+                    ui.ctx().request_repaint();
+                }
+            },
+        );
         row(ui, q, t("界面缩放"), t("高分屏上觉得字小可以放大"), |ui| {
             let mut pct = (self.s.ui_scale * 100.0).round() as i32;
             let r = ui.add(egui::Slider::new(&mut pct, 80..=200).step_by(10.0).suffix("%"));
@@ -1046,6 +1209,22 @@ impl App {
                     ui.set_width(ui.available_width());
                     if syntax_colors(ui, &mut self.code.s.colors, self.code.s.font_size) {
                         self.repaint_log_windows(ui.ctx());
+                        ui.ctx().request_repaint();
+                    }
+                });
+            },
+        );
+        settings_row(
+            ui,
+            if search_keywords(q) { "" } else { q },
+            t("SDK 关键字"),
+            t("仅匹配代码中的标识符，区分大小写。末尾 * 表示前缀，完整名称优先。"),
+            true,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    if keyword_colors(ui, &mut self.code.s.colors.keywords) {
+                        self.code.s.colors.apply();
                         ui.ctx().request_repaint();
                     }
                 });

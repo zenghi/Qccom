@@ -585,7 +585,7 @@ acts! {
     Act::ToggleWrap, "view.wrap", "切换自动换行", Code, ["Alt+Z"];
     Act::ToggleWhitespace, "view.whitespace", "显示 / 隐藏空白字符", Code, [];
     Act::TrimWhitespace, "edit.trim_ws", "删除行尾空格", Code, [];
-    Act::FormatDoc, "edit.format", "格式化文件或选中部分（clang-format）", Code, ["Shift+Alt+F"];
+    Act::FormatDoc, "edit.format", "整理代码或选中部分", Code, ["Shift+Alt+F"];
     Act::ProjectUtf8, "encoding.project_utf8", "整个工程 GBK 转 UTF-8", Code, [];
     Act::RegPanel, "svd.panel", "寄存器面板（SVD）", Code, [];
     Act::Macro(0), "macro.1", "代码生成动作", Code, ["Ctrl+Alt+I"];

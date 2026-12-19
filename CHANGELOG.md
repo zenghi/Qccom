@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.8
+
+- Right-click to format a document or selection. Add built-in C/C++ indentation and JSON layout, local rustfmt and gofmt support, and bounded background formatter jobs.
+- Preview F1 matches and unsaved text. Highlight SDK identifiers and comment markers. Resolve ambiguous log locations and jump from a source line to its Git diff.
+- Review a read-only terminal snapshot while the session keeps receiving data. Filter, copy and export displayed text in local, SSH and serial terminals.
+- Add Night Flight and Wisteria themes, selectable surface styles, clearer session indicators and responsive terminal toolbars.
+
 ## 2.1.7
 
 - Customize syntax colors per language and per light or dark theme. Click a token in any of 20 previews to edit its color. Add highlighting and keyword completion for Lua, Rhai, Verilog / SystemVerilog and VHDL.

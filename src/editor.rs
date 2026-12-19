@@ -355,6 +355,7 @@ struct Cache {
 /// 编辑器一帧的结果，交给外层做悬浮提示、跳转定义等
 #[derive(Default)]
 pub struct Out {
+    pub blame_clicked: bool,
     pub changed: bool,
     /// 指针下的标识符（字节范围）和它在屏幕上的矩形
     pub hover: Option<(usize, usize, Rect)>,
@@ -386,8 +387,8 @@ pub struct View<'a> {
     /// 行的 Git 改动标记：(起始行, 结束行, 'A' 新增 / 'M' 修改 / 'D' 删除)
     pub git: &'a [(usize, usize, char)],
     pub big: bool,
-    /// 某一行末尾的淡色附注（行内 blame）
-    pub ghost: Option<(usize, &'a str)>,
+    /// 行内 blame（行号、附注、是否可点击）
+    pub ghost: Option<(usize, &'a str, bool)>,
     /// 用 Vim 键位
     pub vim: bool,
     /// F8 高亮的词和颜色
@@ -776,18 +777,43 @@ impl Editor {
         self.normalize();
     }
 
-    /// 删掉所有行尾空格，返回清理的行数
-    pub fn trim_trailing(&mut self, buf: &mut Buf, now: f64) -> usize {
-        let items: Vec<(Range<usize>, String)> = (0..buf.lines())
-            .filter_map(|l| {
-                let line = buf.line(l);
-                let t = line.trim_end_matches([' ', '\t']).len();
-                (t < line.len()).then(|| (buf.start(l) + t..buf.start(l) + line.len(), String::new()))
-            })
-            .collect();
-        let n = items.len();
-        self.replace_keep(buf, items, now);
-        n
+    /// 整理是一次替换。仅调整行内空白时保留原行书签、折叠和光标相对代码的位置。
+    pub fn replace_format(&mut self, buf: &mut Buf, edit: (Range<usize>, String), now: f64) {
+        let (range, text) = &edit;
+        let same_lines = buf.text[range.clone()].matches('\n').count() == text.matches('\n').count();
+        let marks = same_lines.then(|| (std::mem::take(&mut self.bookmarks), std::mem::take(&mut self.folds)));
+        // A user may have moved the caret while the worker was running. Preserve the
+        // live position, not the one from the snapshot sent to the formatter.
+        let anchor = |pos: usize| {
+            let row = buf.line_of(pos);
+            let line = buf.line(row);
+            let spaces = line.len() - line.trim_start_matches([' ', '\t']).len();
+            (row, pos - buf.start(row), spaces)
+        };
+        let anchors = (same_lines && self.sels.len() == 1).then(|| (anchor(self.sels[0].a), anchor(self.sels[0].h)));
+        self.replace_keep(buf, vec![edit], now);
+        if let Some((bookmarks, folds)) = marks {
+            self.bookmarks = bookmarks;
+            self.folds = folds;
+        }
+        if let Some((a, h)) = anchors {
+            let restore = |(row, col, spaces): (usize, usize, usize)| {
+                let line = buf.line(row);
+                let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+                let next = if col == 0 {
+                    0
+                } else if col < spaces {
+                    col.min(indent)
+                } else {
+                    col - spaces + indent
+                };
+                buf.floor(buf.start(row) + next.min(line.len()))
+            };
+            self.sels[0] = Sel::new(restore(a), restore(h));
+        }
+        if let Some(step) = self.undo.last_mut() {
+            step.after.clone_from(&self.sels);
+        }
     }
 
     /// 把一段换成新文字，光标放在新文字里的 `cursor` 处（None = 末尾）；可以撤销
@@ -2447,17 +2473,31 @@ impl Editor {
         }
 
         // ---- 行尾附注
-        if let Some((l, g)) = v.ghost {
+        if let Some((l, g, clickable)) = v.ghost {
             let di = row_of(buf.end(l));
             if di >= first && di < last && shows(di, l) {
                 let x = x_of(buf.end(l)) + m.cw * 4.0;
-                tp.text(
+                let label = tp.text(
                     pos2(x, row_y(di) + row_h / 2.0),
                     Align2::LEFT_CENTER,
                     g,
                     FontId::new(font.size * 0.88, FontFamily::Proportional),
                     TEXT3().gamma_multiply(0.85),
                 );
+                let hit = label.intersect(text_rect.shrink2(vec2(10.0, 0.0)));
+                if clickable && hit.is_positive() {
+                    let link = ui
+                        .interact(hit, self.id.with(("blame", l)), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(t("查看此行的提交差异"));
+                    if link.hovered() {
+                        tp.hline(hit.x_range(), hit.bottom(), st(1.0, ACCENT()));
+                    }
+                    if link.is_pointer_button_down_on() || link.clicked() {
+                        resp.request_focus();
+                    }
+                    out.blame_clicked = link.clicked();
+                }
             }
         }
 
@@ -2631,6 +2671,7 @@ impl Editor {
 
         // ---- 文字
         let syntax = pal::Syntax::current(Some(v.lang));
+        let mut keywords = highlight::keywords::Paint::current(v.lang);
         let toks = &self.cache.tokens;
         for di in first..last {
             let Row { l, a: ra, b: rb } = disp[di];
@@ -2685,10 +2726,18 @@ impl Editor {
                 while ti < toks.len() && toks[ti].1 <= b {
                     ti += 1;
                 }
-                let tok = toks.get(ti).filter(|t| t.0 <= b).map_or(Tok::Text, |t| t.2);
+                let token = toks.get(ti).filter(|t| t.0 <= b);
+                let tok = token.map_or(Tok::Text, |t| t.2);
                 let mut color = syntax.color(tok);
-                if tok == Tok::Text && is_ident(ch) {
-                    if let (Some(sem), Some(t)) = (v.sem, toks.get(ti).filter(|t| t.0 <= b)) {
+                let w = m.adv(ch, col);
+                let custom = match (&mut keywords, token) {
+                    (Some(paint), Some(&span)) if col + w >= min_x => paint.at(&buf.text, b, span),
+                    _ => None,
+                };
+                if let Some(tint) = custom {
+                    color = tint;
+                } else if tok == Tok::Text && is_ident(ch) {
+                    if let (Some(sem), Some(t)) = (v.sem, token) {
                         let w = &buf.text[t.0..t.1];
                         if let Some(k) = sem.get(w) {
                             color = kind_color(&syntax, *k);
@@ -2699,7 +2748,6 @@ impl Editor {
                     color = color.gamma_multiply(0.42);
                 }
                 let italic = tok == Tok::Comment;
-                let w = m.adv(ch, col);
                 let wide = is_wide(ch);
                 if ch == '\t' || wide || color != run_color || italic != run_italic || col < min_x {
                     flush(&mut run, run_col, run_color, run_italic);

@@ -129,6 +129,7 @@ impl DiffContent {
 }
 
 struct DiffView {
+    scroll_to_blame: bool,
     title: String,
     path: String,
     lang: Lang,
@@ -193,6 +194,7 @@ pub struct GitView {
     query_sent: String,
     query_at: Option<Instant>,
     sel: Sel,
+    blame_target: Option<git::BlameTarget>,
     info: Option<CommitInfo>,
     diff: Option<DiffView>,
     diff_gen: u64,
@@ -257,6 +259,7 @@ impl GitView {
             query_sent: String::new(),
             query_at: None,
             sel: Sel::None,
+            blame_target: None,
             info: None,
             diff: None,
             diff_gen: 0,
@@ -322,6 +325,7 @@ impl GitView {
     }
 
     fn set_repo(&mut self, root: Option<PathBuf>, svn: bool) {
+        self.blame_target = None;
         self.repo_gen += 1;
         self.s.root = root.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         self.show_narrow_commit = false;
@@ -499,10 +503,48 @@ impl GitView {
         self.spawn(move |r| Msg::Info(h.clone(), git::commit_info(&r, &h)));
     }
 
+    /// Navigation only. Never route a blame click through history double-click / checkout.
+    pub fn open_blame(&mut self, target: git::BlameTarget) {
+        let changing = self.root.as_ref() != Some(&target.root) || self.svn.is_some();
+        if self.busy.is_some() || self.ops.checking || self.confirm.is_some() || self.ops.tag_win.is_some() || !self.history_choices.is_empty() || self.occupied_worktree.is_some() {
+            self.toast(t("正在处理"), WARN());
+            return;
+        }
+        if changing && (!self.ops.msg.is_empty() || self.ops.issues.is_some()) {
+            self.toast(t("另一个仓库有未完成的 Git 操作或提交说明，请先处理"), WARN());
+            return;
+        }
+        self.activated = true;
+        if changing {
+            self.set_repo(Some(target.root.clone()), false);
+        }
+        self.show_narrow_commit = true;
+        self.history_click = None;
+        self.scroll_to_sel = true;
+        let hash = target.commit.hash.clone();
+        let path = target.path.clone();
+        let title = format!("{} · {}", &hash[..8], target.commit.subject);
+        self.select_commit(&hash);
+        self.open_diff(title, path.clone(), None, move |root| git::commit_diff(&root, &hash, &path).map(|patch| (patch, 0)));
+        self.blame_target = Some(target);
+        if let Some(d) = self.diff.as_mut() {
+            d.scroll_to_blame = true;
+        }
+    }
+
+    // A line can originate outside the history filter, or before the first loaded page.
+    fn visible_commit(&self, hash: &str) -> Option<&Commit> {
+        self.commits
+            .iter()
+            .find(|c| c.hash == hash)
+            .or_else(|| self.blame_target.as_ref().map(|b| &b.commit).filter(|c| c.hash == hash))
+    }
+
     fn select_commit(&mut self, hash: &str) {
         if self.sel == Sel::Commit(hash.into()) {
             return;
         }
+        self.blame_target = None;
         self.sel = Sel::Commit(hash.into());
         self.info = None;
         self.diff = None;
@@ -516,6 +558,7 @@ impl GitView {
         let g = self.diff_gen;
         self.file_sel = Some(path.clone());
         self.diff = Some(DiffView {
+            scroll_to_blame: false,
             title,
             lang: Lang::from_path(Path::new(&path)),
             path,
@@ -605,7 +648,7 @@ impl GitView {
                             self.graph_w = self.rows.iter().map(|r| r.width).max().unwrap_or(1).clamp(1, MAX_LANES);
                             self.commits = c;
                             // A filtered-out commit must not leave a permanent loading panel.
-                            if matches!(&self.sel, Sel::Commit(hash) if !self.commits.iter().any(|c| &c.hash == hash)) {
+                            if matches!(&self.sel, Sel::Commit(hash) if self.visible_commit(hash).is_none()) {
                                 self.sel = Sel::None;
                                 self.info = None;
                                 self.diff = None;
@@ -1172,6 +1215,7 @@ impl GitView {
     }
 
     fn show_work(&mut self) {
+        self.blame_target = None;
         self.history_click = None;
         if self.sel != Sel::Work {
             self.sel = Sel::Work;
@@ -1471,7 +1515,7 @@ impl GitView {
     // ------------------------------------------------------------ 右侧：提交详情
 
     fn commit_panel(&mut self, ui: &mut Ui, hash: &str) {
-        let Some(c) = self.commits.iter().find(|c| c.hash == hash).cloned() else {
+        let Some(c) = self.visible_commit(hash).cloned() else {
             ui.add_space(20.0);
             ui.label(RichText::new(t("加载中…")).color(TEXT3()));
             return;
@@ -1865,7 +1909,11 @@ impl GitView {
     }
 
     fn diff_view_inner(&mut self, ui: &mut Ui, hunk_act: &mut Option<(usize, bool)>) {
-        let Some(d) = self.diff.as_ref() else { return };
+        let Some(d) = self.diff.as_mut() else { return };
+        let trace = self
+            .blame_target
+            .as_ref()
+            .filter(|target| matches!(&self.sel, Sel::Commit(hash) if hash == &target.commit.hash) && d.path == target.path && d.work.is_none());
         let mut back = false;
         let mut to_code: Option<usize> = None;
         let comparison = matches!(self.sel, Sel::Compare(_));
@@ -1880,7 +1928,17 @@ impl GitView {
                 let name = d.path.rsplit('/').next().unwrap_or(&d.path);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !comparison && icon_button(ui, Icon::Code, &t("在代码查看中打开"), false).clicked() {
-                        to_code = Some(d.lines.iter().find_map(|l| (l.kind != DiffKind::Ctx).then_some(l.new).flatten()).unwrap_or(1) as usize);
+                        to_code = Some(
+                            trace
+                                .map(|t| t.line)
+                                .or_else(|| d.lines.iter().find_map(|l| (l.kind != DiffKind::Ctx).then_some(l.new).flatten()))
+                                .unwrap_or(1) as usize,
+                        );
+                    }
+                    if let Some(target) = trace {
+                        if hash_chip(ui, &format!("L{}", target.line), ACCENT()).on_hover_text(tf("跳到第 {} 行", &[&target.line])).clicked() {
+                            d.scroll_to_blame = true;
+                        }
                     }
                     if wide {
                         ui.add_sized(
@@ -1922,8 +1980,13 @@ impl GitView {
             let width = (gutter + 24.0 + d.max_chars as f32 * cw + 40.0).max(ui.available_width());
             let lang = d.lang;
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::both()
-                .auto_shrink([false, false])
+            let mut area = egui::ScrollArea::both();
+            if std::mem::take(&mut d.scroll_to_blame) {
+                if let Some(row) = trace.and_then(|t| d.lines.iter().position(|l| l.new == Some(t.line))) {
+                    area = area.vertical_scroll_offset((row as f32 * lh - ui.available_height() * 0.35).max(0.0));
+                }
+            }
+            area.auto_shrink([false, false])
                 .id_salt(("git-diff", self.diff_scroll_id))
                 .show_rows(ui, lh, d.lines.len(), |ui, range| {
                     for i in range {
@@ -1994,7 +2057,9 @@ impl GitView {
                                 to_code = Some(n as usize);
                             }
                         }
-                        if resp.hovered() {
+                        if trace.is_some_and(|t| l.new == Some(t.line)) {
+                            p.rect_stroke(rect, 0.0, st(1.5, ACCENT()), egui::StrokeKind::Inside);
+                        } else if resp.hovered() {
                             p.rect_stroke(rect, 0.0, st(1.0, tint(10)), egui::StrokeKind::Inside);
                         }
                     }
@@ -2006,9 +2071,13 @@ impl GitView {
             self.file_sel = None;
         }
         if let (Some(line), Some(root)) = (to_code, &self.root) {
-            let p = root.join(&path);
+            let (p, row) = if let Some(t) = trace {
+                (t.current_path.clone(), if line == t.line as usize { t.current_line } else { line.saturating_sub(1) })
+            } else {
+                (root.join(&path), line.saturating_sub(1))
+            };
             if p.exists() {
-                self.events.push(GitEvt::OpenFile(p, line.saturating_sub(1)));
+                self.events.push(GitEvt::OpenFile(p, row));
             } else {
                 self.toast(t("文件在工作区里已不存在"), WARN());
             }
@@ -2548,6 +2617,46 @@ fn absolute(ts: i64) -> String {
 #[cfg(test)]
 mod branch_layout_tests {
     use super::*;
+
+    fn old_blame() -> git::BlameTarget {
+        git::BlameTarget {
+            root: "other".into(),
+            commit: Commit {
+                hash: "0123456789".into(),
+                ..Default::default()
+            },
+            path: "old.c".into(),
+            line: 10,
+            current_path: "new.c".into(),
+            current_line: 11,
+        }
+    }
+
+    #[test]
+    fn blame_keeps_unlisted_commit_across_log_refresh() {
+        let mut view = GitView::new(GitSettings::default(), egui::Context::default());
+        let target = old_blame();
+        let hash = target.commit.hash.clone();
+        view.sel = Sel::Commit(hash.clone());
+        view.blame_target = Some(target);
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![])))).unwrap();
+        view.poll();
+        assert!(view.sel == Sel::Commit(hash.clone()));
+        assert!(view.visible_commit(&hash).is_some());
+        view.show_work();
+        assert!(view.visible_commit(&hash).is_none());
+    }
+
+    #[test]
+    fn blame_preserves_other_repository_commit_draft() {
+        let mut view = GitView::new(GitSettings::default(), egui::Context::default());
+        view.root = Some("original".into());
+        view.ops.msg = "draft".into();
+        view.open_blame(old_blame());
+        assert_eq!(view.root.as_deref(), Some(Path::new("original")));
+        assert_eq!(view.ops.msg, "draft");
+        assert!(view.diff.is_none() && view.confirm.is_none() && view.busy.is_none());
+    }
 
     #[test]
     fn filtering_history_retains_only_a_visible_selection() {

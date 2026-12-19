@@ -475,11 +475,18 @@ impl App {
         let previous = su.active;
         let mut refocus = false;
         ui.horizontal(|ui| {
-            ui.set_height(32.0);
+            ui.set_height(34.0);
+            if glass_enabled() {
+                glass_surface(ui.painter(), ui.max_rect(), 7., BG1(), false);
+            }
             ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_space(3.);
             let file_id = ssh_file_id(&su.tabs[su.active]);
             let button_count = 2 + usize::from(file_id.is_some()) + usize::from(!hosts_docked);
-            let tools_width = button_count as f32 * 32.0;
+            let free = ui.available_width() - button_count as f32 * 32.0;
+            let pin_button = free >= 152.;
+            let search_button = free >= 220.;
+            let tools_width = (button_count + usize::from(pin_button) + usize::from(search_button)) as f32 * 32.0;
             let tabs_width = (ui.available_width() - tools_width - 4.0).max(0.0);
             if tabs_width < 230.0 {
                 let active = &su.tabs[su.active];
@@ -522,7 +529,7 @@ impl App {
                                 }
                                 let p = ui.painter();
                                 if on {
-                                    p.rect_filled(r, R_WIDGET, ACCENT().gamma_multiply(0.10));
+                                    glass_surface(p, r, 6., BG2().lerp_to_gamma(ACCENT(), 0.08), true);
                                     p.hline(r.x_range().shrink(6.0), r.bottom() - 0.5, st(1.5, ACCENT()));
                                 } else if resp.hovered() {
                                     p.rect_filled(r, R_WIDGET, tint(6));
@@ -586,6 +593,13 @@ impl App {
                 if file_id.is_some() {
                     let label = if !viewing && files.is_some_and(FileBrowser::busy) { t("传输中") } else { t("远程文件") };
                     toggle_files = icon_button(ui, Icon::Folder, label, viewing || files.is_some_and(FileBrowser::busy)).clicked();
+                }
+                let tv = su.tabs[su.active].tv();
+                if pin_button {
+                    tv.snapshot_button(ui);
+                }
+                if search_button && !tv.snapshot_open() && icon_button(ui, Icon::Search, t("查找…"), tv.finding()).clicked() {
+                    tv.open_find();
                 }
             });
         });

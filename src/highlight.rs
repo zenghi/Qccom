@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{ops::Range, sync::OnceLock};
 
 mod embedded;
+pub mod keywords;
 
 pub mod samples;
 
@@ -834,6 +835,8 @@ pub mod pal {
     pub struct CodeColors {
         pub dark: Overrides,
         pub light: Overrides,
+        #[serde(skip_serializing_if = "super::keywords::Keywords::is_empty")]
+        pub keywords: super::keywords::Keywords,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         languages: BTreeMap<Lang, LanguageColors>,
     }
@@ -917,6 +920,7 @@ pub mod pal {
         }
 
         pub fn apply(&self) {
+            self.keywords.apply();
             let resolved = std::array::from_fn(|mode| {
                 let overrides = if mode == 1 { &self.light } else { &self.dark };
                 std::array::from_fn(|i| {
@@ -1353,18 +1357,25 @@ pub fn layout_with(text: &str, lang: Lang, font: FontId, syntax: pal::Syntax) ->
         ..Default::default()
     };
     job.wrap.max_width = f32::INFINITY;
+    let mut keywords = keywords::Paint::current(lang);
     for (s, e, t) in tokenize(text, lang) {
-        let fmt = TextFormat {
-            font_id: font.clone(),
-            color: syntax.color(t),
-            italics: t == Tok::Comment,
-            ..Default::default()
+        let mut add = |start, end, color| {
+            job.sections.push(eframe::egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: start..end,
+                format: TextFormat {
+                    font_id: font.clone(),
+                    color,
+                    italics: t == Tok::Comment,
+                    ..Default::default()
+                },
+            });
         };
-        job.sections.push(eframe::egui::text::LayoutSection {
-            leading_space: 0.0,
-            byte_range: s..e,
-            format: fmt,
-        });
+        if let Some(paint) = keywords.as_mut() {
+            paint.sections(text, (s, e, t), syntax.color(t), add);
+        } else {
+            add(s, e, syntax.color(t));
+        }
     }
     if job.sections.is_empty() {
         job.sections.push(eframe::egui::text::LayoutSection {

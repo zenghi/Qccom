@@ -94,8 +94,30 @@ impl std::fmt::Display for Combo {
 fn is_fkey(k: Key) -> bool {
     matches!(
         k,
-        Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12
-            | Key::F13 | Key::F14 | Key::F15 | Key::F16 | Key::F17 | Key::F18 | Key::F19 | Key::F20 | Key::F21 | Key::F22 | Key::F23 | Key::F24
+        Key::F1
+            | Key::F2
+            | Key::F3
+            | Key::F4
+            | Key::F5
+            | Key::F6
+            | Key::F7
+            | Key::F8
+            | Key::F9
+            | Key::F10
+            | Key::F11
+            | Key::F12
+            | Key::F13
+            | Key::F14
+            | Key::F15
+            | Key::F16
+            | Key::F17
+            | Key::F18
+            | Key::F19
+            | Key::F20
+            | Key::F21
+            | Key::F22
+            | Key::F23
+            | Key::F24
     )
 }
 
@@ -226,7 +248,16 @@ impl CommandShortcut {
                 if let egui::Event::Text(text) = event {
                     return !(std::mem::take(&mut eat_text) && text.chars().count() == 1);
                 }
-                let egui::Event::Key { key, modifiers, pressed: true, repeat, .. } = event else { return true };
+                let egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    repeat,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
                 let combo = Combo::from_event(*key, *modifiers);
                 let Some(cmd) = commands.iter().find(|cmd| cmd.binding() == Some(combo) && cmd.valid_text()) else {
                     eat_text = false;
@@ -304,6 +335,7 @@ pub enum Act {
     Quick(u8),
     // 代码页
     QuickOpen,
+    SearchFilesAndText,
     GotoSymbolWs,
     GotoSymbol,
     GotoLine,
@@ -318,6 +350,7 @@ pub enum Act {
     InsertSnippet,
     ToggleVim,
     CloseTab,
+    ReopenTab,
     NextTab,
     SaveFile,
     ZoomIn,
@@ -470,6 +503,7 @@ acts! {
     Act::GotoSymbol, "code.symbol", "跳到文件内符号", Code, ["Ctrl+Shift+O"];
     Act::GotoLine, "code.line", "跳到行", Code, ["Ctrl+G"];
     Act::OpenFile, "code.open_file", "打开文件", Code, ["Ctrl+O"];
+    Act::SearchFilesAndText, "code.search_files_text", "搜索文件和文本", Code, ["F1"];
     Act::SearchAll, "code.search", "全局搜索", Code, ["Ctrl+Shift+F"];
     Act::FindInFile, "code.find", "文件内查找", Code, ["Ctrl+F"];
     Act::ReplaceInFile, "code.replace", "文件内替换", Code, ["Ctrl+H"];
@@ -480,6 +514,7 @@ acts! {
     Act::InsertSnippet, "code.snippet", "插入代码片段", Code, ["Ctrl+Alt+J"];
     Act::ToggleVim, "code.vim", "打开 / 关闭 Vim 键位", Code, [];
     Act::CloseTab, "code.close_tab", "关闭标签页", Code, ["Ctrl+W"];
+    Act::ReopenTab, "code.reopen_tab", "重新打开关闭的文件", Code, ["Ctrl+Shift+T"];
     Act::NextTab, "code.next_tab", "下一个标签页", Code, ["Ctrl+PageDown"];
     Act::SaveFile, "code.save", "保存文件", Code, ["Ctrl+S"];
     Act::ZoomIn, "code.zoom_in", "放大字号", Code, ["Ctrl+=", "Ctrl++"];
@@ -550,7 +585,7 @@ acts! {
     Act::ToggleWrap, "view.wrap", "切换自动换行", Code, ["Alt+Z"];
     Act::ToggleWhitespace, "view.whitespace", "显示 / 隐藏空白字符", Code, [];
     Act::TrimWhitespace, "edit.trim_ws", "删除行尾空格", Code, [];
-    Act::FormatDoc, "edit.format", "格式化文件或选中部分（clang-format）", Code, ["Shift+Alt+F"];
+    Act::FormatDoc, "edit.format", "整理代码或选中部分", Code, ["Shift+Alt+F"];
     Act::ProjectUtf8, "encoding.project_utf8", "整个工程 GBK 转 UTF-8", Code, [];
     Act::RegPanel, "svd.panel", "寄存器面板（SVD）", Code, [];
     Act::Macro(0), "macro.1", "代码生成动作", Code, ["Ctrl+Alt+I"];
@@ -761,6 +796,10 @@ impl Keymap {
                     return true;
                 }
                 let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
+                // Single keys belong to a focused remote terminal, including F1–F12.
+                if term && scope == Scope::Global && modifiers.is_none() && pending.is_none() {
+                    return true;
+                }
                 if matches!(key, Key::Escape) && pending.is_some() {
                     *pending = None;
                     return false;
@@ -813,19 +852,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reopen_tab_is_code_only_and_leaves_terminal_keys_alone() {
+        for (scope, term, expected) in [(Scope::Code, false, true), (Scope::Code, true, false), (Scope::Debug, false, false), (Scope::Git, false, false)] {
+            let ctx = egui::Context::default();
+            let mut km = Keymap::with_scheme(&Overrides::new(), Scheme::Qccom);
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::T,
+                    physical_key: None,
+                    pressed: true,
+                    modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+                    repeat: false,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                assert_eq!(km.poll(ctx, scope, term).contains(&Act::ReopenTab), expected);
+                assert_eq!(ctx.input(|i| i.key_pressed(Key::T)), !expected);
+            });
+        }
+    }
+
+    #[test]
+    fn a_focused_remote_terminal_receives_unmodified_function_keys() {
+        let ctx = egui::Context::default();
+        let mut km = Keymap::with_scheme(&Overrides::new(), Scheme::Qccom);
+        let events = [Key::F1, Key::F5].map(|key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
+        let _ = ctx.run(
+            egui::RawInput {
+                events: events.into(),
+                ..Default::default()
+            },
+            |ctx| {
+                assert!(km.poll(ctx, Scope::Global, true).is_empty());
+                assert!(ctx.input(|i| i.key_pressed(Key::F1) && i.key_pressed(Key::F5)));
+            },
+        );
+    }
+
+    #[test]
     fn command_shortcut_requires_a_focused_application_and_ignores_repeat() {
         let background = egui::Context::default();
         let foreground = egui::Context::default();
-        let commands = [CommandShortcut { keys: "Ctrl+Alt+J".into(), text: "printf preview".into(), enter: true }];
+        let commands = [CommandShortcut {
+            keys: "Ctrl+Alt+J".into(),
+            text: "printf preview".into(),
+            enter: true,
+        }];
         let event = |repeat| egui::Event::Key {
             key: Key::J,
             physical_key: None,
             pressed: true,
             repeat,
-            modifiers: Modifiers { ctrl: true, alt: true, ..Modifiers::NONE },
+            modifiers: Modifiers {
+                ctrl: true,
+                alt: true,
+                ..Modifiers::NONE
+            },
         };
         for (ctx, focused, should_run) in [(&background, false, false), (&foreground, true, true), (&foreground, true, false)] {
-            let input = egui::RawInput { focused, events: vec![event(false)], ..Default::default() };
+            let input = egui::RawInput {
+                focused,
+                events: vec![event(false)],
+                ..Default::default()
+            };
             let _ = ctx.run(input, |ctx| {
                 let selected = CommandShortcut::poll(&commands, ctx);
                 assert_eq!(selected.is_some(), should_run);
@@ -840,8 +936,16 @@ mod tests {
     #[test]
     fn command_shortcuts_reject_duplicate_combinations() {
         let mut commands = vec![
-            CommandShortcut { keys: "Ctrl + Alt + J".into(), text: "first".into(), ..Default::default() },
-            CommandShortcut { keys: "alt+ctrl+j".into(), text: "second".into(), ..Default::default() },
+            CommandShortcut {
+                keys: "Ctrl + Alt + J".into(),
+                text: "first".into(),
+                ..Default::default()
+            },
+            CommandShortcut {
+                keys: "alt+ctrl+j".into(),
+                text: "second".into(),
+                ..Default::default()
+            },
         ];
         assert!(CommandShortcut::validate_all(&mut commands).is_err());
         commands.pop();

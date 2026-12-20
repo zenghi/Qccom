@@ -11,7 +11,6 @@ use std::sync::{mpsc, Arc};
 #[serde(default)]
 pub(super) struct Config {
     protocol: Protocol,
-    filter_samples: bool,
     hz: f64,
     aliases: Vec<String>,
     hidden: Vec<usize>,
@@ -30,7 +29,6 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             protocol: Protocol::FireWater,
-            filter_samples: true,
             hz: 1000.,
             aliases: vec![],
             hidden: vec![],
@@ -78,6 +76,8 @@ enum Loaded {
 pub(super) struct Lab {
     pub active: bool,
     pub visible: bool,
+    // Opt in for this session only. Do not inherit the old destructive filter_samples default.
+    hide_samples: bool,
     port: String,
     key: String,
     cfg: Config,
@@ -119,6 +119,7 @@ impl Default for Lab {
         Self {
             active: false,
             visible: false,
+            hide_samples: false,
             port: String::new(),
             key: String::new(),
             cfg: Config::default(),
@@ -163,19 +164,15 @@ impl Lab {
         self.prev = None;
         self.last_packet = None;
     }
+    pub(super) fn hide_text_samples(&self) -> bool {
+        self.active && self.cfg.protocol == Protocol::FireWater && self.hide_samples
+    }
+    pub(super) fn binary_stream(&self) -> bool {
+        self.active && self.cfg.protocol == Protocol::JustFloat
+    }
     pub(super) fn log_event(&mut self, line: &crate::logbuf::Line) {
-        if self.cfg.protocol == Protocol::JustFloat && matches!(line.dir, Dir::Rx) {
-            return;
-        }
         let text = line.plain.trim();
         if text.is_empty() {
-            return;
-        }
-        if self.cfg.protocol == Protocol::FireWater
-            && !self.cfg.filter_samples
-            && matches!(line.dir, Dir::Rx)
-            && text.rsplit_once(':').map_or(text, |(_, s)| s).split(',').all(|s| s.trim().parse::<f64>().is_ok())
-        {
             return;
         }
         self.event(
@@ -206,7 +203,7 @@ impl Lab {
         }
         self.live.event(t, source, text)
     }
-    fn feed(&mut self, d: &[u8], logs: &mut Vec<u8>) {
+    fn feed(&mut self, d: &[u8]) {
         let t = self.now();
         let cfg = &self.cfg;
         let c = &mut self.live;
@@ -216,19 +213,10 @@ impl Lab {
         let rec = &mut self.rec;
         self.batch.clear();
         self.widths.clear();
-        self.decoder.feed(
-            cfg.protocol,
-            d,
-            |values| {
-                self.widths.push(values.len() as u8);
-                self.batch.extend_from_slice(values);
-            },
-            |line| {
-                if cfg.filter_samples {
-                    logs.extend_from_slice(line)
-                }
-            },
-        );
+        self.decoder.feed(cfg.protocol, d, |values| {
+            self.widths.push(values.len() as u8);
+            self.batch.extend_from_slice(values);
+        });
         if self.widths.is_empty() {
             return;
         }
@@ -315,7 +303,7 @@ impl Lab {
             let _ = tx.send(result);
         });
     }
-    fn input_file(&mut self, compare: bool) {
+    pub(super) fn input_file(&mut self, compare: bool) {
         if self.job.is_some() {
             return;
         }
@@ -516,22 +504,22 @@ impl App {
         self.plot.lab.visible = true;
         self.s.terminal = false;
     }
-    pub(super) fn instrument_rx(&mut self, data: &[u8]) -> Option<Vec<u8>> {
-        if !self.plot.lab.active {
-            return None;
-        }
-        if self.s.transport == Transport::Serial && self.s.port != self.plot.lab.port {
-            self.plot.lab.active = false;
-            self.plot.lab.visible = false;
-            return None;
-        }
+    // Acquisition can observe bytes, but cannot replace or consume the RX stream.
+    pub(super) fn instrument_rx(&mut self, data: &[u8]) {
         let lab = &mut self.plot.lab;
-        let mut logs = Vec::new();
-        lab.feed(data, &mut logs);
+        if !lab.active {
+            return;
+        }
+        if self.s.transport == Transport::Serial && self.s.port != lab.port {
+            lab.active = false;
+            lab.visible = false;
+            lab.hide_samples = false;
+            return;
+        }
+        lab.feed(data);
         if lab.stream.is_some() {
             lab.tick_record();
         }
-        (lab.cfg.protocol == Protocol::JustFloat || lab.cfg.protocol == Protocol::FireWater && lab.cfg.filter_samples).then_some(logs)
     }
     pub(super) fn instrument_tick(&mut self) {
         let lab = &mut self.plot.lab;
@@ -665,6 +653,105 @@ mod tests {
         app.open_lab();
         app
     }
+    fn rx_bytes(app: &App) -> Vec<u8> {
+        app.buf.lines.iter().filter(|l| l.dir == Dir::Rx).flat_map(|l| l.raw.iter().copied()).collect()
+    }
+
+    #[test]
+    fn background_capture_preserves_modem_replies_at_every_split() {
+        let mut app = app();
+        app.plot.lab.visible = false;
+        app.s.plot.on = false;
+        app.plot.lab.cfg = serde_json::from_str(r#"{"protocol":"FireWater","filter_samples":true,"hz":250}"#).unwrap();
+        assert_eq!(app.plot.lab.cfg.hz, 250.);
+        assert!(!app.hide_text_samples());
+        let packet = b"AT+CSQ\r\r\n+CSQ: 27,99\r\n\r\nOK\r\n";
+        assert_eq!(packet.len(), 28);
+        let mut expected = Vec::new();
+        for split in 0..packet.len() {
+            for chunk in [&packet[..split], &packet[split..]] {
+                if !chunk.is_empty() {
+                    app.on_rx(chunk.to_vec());
+                    app.tick_conn();
+                    expected.extend_from_slice(chunk);
+                    assert_eq!(rx_bytes(&app), expected);
+                    assert_eq!(app.rx_bytes as usize, expected.len());
+                }
+            }
+        }
+        assert_eq!(app.plot.lab.live.frames, 0);
+        assert_eq!(app.plot.lab.live.events.iter().filter(|e| e.source == "RX" && e.text == "+CSQ: 27,99").count(), packet.len());
+        app.plot.lab.hide_samples = true;
+        let replies = b"+CGATT: 1\r\n+CGACT: 1,1\r\n+CFUN: 1\r\n+CNMP: 2\r\n+CREG: 0,1\r\n+CEREG: 0,1\r\n+CGREG: 0,1\r\n001010000000001\r\n+CICCID: 89000000000000000001\r\n+CPIN: READY\r\n";
+        for b in replies {
+            app.on_rx(vec![*b]);
+        }
+        app.tick_conn();
+        app.update_view();
+        expected.extend_from_slice(replies);
+        assert_eq!(rx_bytes(&app), expected);
+        assert_eq!(app.rows().0, app.buf.lines.len());
+    }
+
+    #[test]
+    fn sample_filter_only_affects_text_not_events_scripts_or_triggers() {
+        use crate::script::{ScriptOut, ScriptRun};
+        let mut app = app();
+        app.plot.lab.visible = false;
+        app.plot.lab.hide_samples = true;
+        app.s.view = ViewMode::Text;
+        app.s.show_tx = false; // keep the view index enabled even when switching to HEX
+        app.s.triggers = vec![dock::Trigger {
+            pat: "d:3,4".into(),
+            ..Default::default()
+        }];
+        app.compile_triggers();
+        let code = r#"log(read_line(2000)); if wait("d:3,4", 2000) { log(wait_re("CSQ: ([0-9]+)", 2000)); }"#;
+        app.dock.script = Some(ScriptRun::start("rx", code.into(), vec![], app.s.encoding, app.ctx.clone()));
+        let bytes = b"001010000000001\r\nd:3,4\r\n+CSQ: 27,99\r\nOK\r\n";
+        app.on_rx(bytes.to_vec());
+        app.tick_conn();
+        let script = app.dock.script.take().unwrap();
+        let read = || script.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(read(), ScriptOut::Log(s) if s == "001010000000001"));
+        assert!(matches!(read(), ScriptOut::Log(s) if s == "27"));
+        assert!(matches!(read(), ScriptOut::Done(Ok(()))));
+        assert_eq!(app.dock.trig_hits[0], 1);
+        assert!(app.plot.lab.live.events.iter().any(|e| e.text == "d:3,4"));
+        assert!(app.plot.lab.live.events.iter().any(|e| e.text == "+CSQ: 27,99"));
+        assert_eq!(rx_bytes(&app), bytes);
+        let total = app.buf.lines.len();
+        for mode in [ViewMode::Text, ViewMode::Hex, ViewMode::Mixed, ViewMode::Text] {
+            app.s.view = mode;
+            app.update_view();
+            assert_eq!(app.rows().0, total - usize::from(mode == ViewMode::Text));
+        }
+        app.plot.lab.hide_samples = false;
+        app.update_view();
+        assert_eq!(app.rows().0, total);
+    }
+
+    #[test]
+    fn acquisition_never_holds_or_rewrites_serial_bytes() {
+        let mut app = app();
+        let mut expected = Vec::new();
+        for protocol in [Protocol::FireWater, Protocol::JustFloat, Protocol::RawData] {
+            app.plot.lab.cfg.protocol = protocol;
+            app.plot.lab.reset_decoder();
+            for chunk in [b"sensor:1,2".as_slice(), b"\r\n", &[0x00, 0xff, 0x80, 0x1b, 0x0a], &[b'9'; 5000], b"\n>", b"no newline"] {
+                app.on_rx(chunk.to_vec());
+                expected.extend_from_slice(chunk);
+                assert_eq!(rx_bytes(&app), expected);
+            }
+        }
+        app.toggle_pause();
+        app.on_rx(b"\r\n+CSQ: 27,99\r\n".to_vec());
+        app.toggle_pause();
+        expected.extend_from_slice(b"\r\n+CSQ: 27,99\r\n");
+        assert_eq!(rx_bytes(&app), expected);
+        assert_eq!(app.rx_bytes as usize, expected.len());
+    }
+
     #[test]
     fn session_decoding_trigger_and_ai() {
         let mut app = app();
@@ -674,7 +761,7 @@ mod tests {
         app.on_rx(b"ready\nd:1,0\nd:3,1\n".to_vec());
         app.tick_conn();
         assert!(app.buf.lines.iter().any(|l| l.plain == "ready"));
-        assert!(!app.buf.lines.iter().any(|l| l.plain.starts_with("d:")));
+        assert!(app.buf.lines.iter().any(|l| l.plain.starts_with("d:")));
         assert!(app.plot.lab.review);
         assert!(app.plot.lab.saved.as_ref().unwrap().events.iter().any(|e| e.source == "TRIG"));
         assert!(app.ai_call("saved_command", &json!({"name":"anything"})).is_err());
@@ -728,6 +815,7 @@ mod tests {
         assert_eq!(app.plot.lab.live.channels[0].points[0].1, 1500.);
         let (cmd, rx) = mpsc::channel();
         app.conn = Some(Connection { cmd });
+        app.connected = Some("serial fixture".into());
         app.ai.device = true;
         app.ai_call("set_parameter", &json!({"value":0.25})).unwrap();
         assert!(matches!(rx.try_recv(),Ok(Cmd::Send(s)) if s.starts_with(b"kp=0.25")));
@@ -750,11 +838,10 @@ mod performance {
             }
             packet.extend_from_slice(&[0, 0, 128, 127]);
         }
-        let mut logs = Vec::new();
         let start = Instant::now();
         for _ in 0..256 {
             for chunk in packet.chunks(4096) {
-                lab.feed(std::hint::black_box(chunk), &mut logs);
+                lab.feed(std::hint::black_box(chunk));
             }
         }
         let secs = start.elapsed().as_secs_f64();

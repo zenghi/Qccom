@@ -73,6 +73,11 @@ impl Pane {
         }
     }
 
+    /// A concrete session for shortcuts, including serial tabs beyond the primary slot.
+    pub(super) fn debug_session(self, selected_serial: usize) -> Option<usize> {
+        self.serial_slot(selected_serial).or_else(|| self.slot())
+    }
+
     /// 用到串口 / 网络会话的页面：画之前要把对应的会话换进来
     pub(super) fn slot(self) -> Option<usize> {
         match self {
@@ -188,9 +193,19 @@ pub(super) struct Scheme {
     pub lay: Layout,
 }
 
-/// 内置的三个方案（名字按当前语言翻译）
-pub(super) fn builtin_schemes() -> Vec<Scheme> {
+/// 内置布局方案（名字按当前语言翻译）
+pub(super) fn builtin_schemes(terminal_open: bool) -> Vec<Scheme> {
     vec![
+        Scheme {
+            name: format!("{} + MQTT / BLE / TCP / SSH", t("串口")),
+            lay: Layout {
+                main: Some(Pane::Debug),
+                tabs: toolbox::MAIN_TOOLS.iter().copied().map(SavedPane::Tool).collect(),
+                frac: 0.46,
+                term: terminal_open,
+                ..Default::default()
+            },
+        },
         Scheme {
             name: t("调固件").into(),
             lay: Layout {
@@ -336,6 +351,7 @@ pub(super) struct Work {
     pub manual: bool,
     /// 键盘焦点在副页面
     pub focus_side: bool,
+    pub side_maximized: bool,
     pub rect: Option<Rect>,
     pub main_rect: Option<Rect>,
     pub serial_tab_rect: Option<Rect>,
@@ -371,6 +387,7 @@ pub(super) struct Work {
     pub link: String,
     /// 日志扫描到哪一行（HardFault、文件:行号的提示）
     pub scan_upto: u64,
+    source_picker: Option<SourcePicker>,
 }
 
 impl Default for Work {
@@ -385,6 +402,7 @@ impl Default for Work {
             auto: None,
             manual: false,
             focus_side: false,
+            side_maximized: false,
             rect: None,
             main_rect: None,
             serial_tab_rect: None,
@@ -412,6 +430,7 @@ impl Default for Work {
             gen_at: None,
             link: String::new(),
             scan_upto: 0,
+            source_picker: None,
         }
     }
 }
@@ -630,11 +649,6 @@ impl App {
             }
             self.work.cur = i;
         } else {
-            // 最多 3 个标签：挤掉最早的（不是当前的）
-            if self.work.tabs.len() >= 3 {
-                let drop = (0..self.work.tabs.len()).find(|i| *i != self.work.cur).unwrap_or(0);
-                self.work.tabs.remove(drop);
-            }
             self.work.tabs.push(p);
             self.work.cur = self.work.tabs.len() - 1;
         }
@@ -670,7 +684,16 @@ impl App {
     }
 
     /// 收起副页面。自动弹出的被收起：这种触发在这个工程里以后只提示
+    pub(super) fn toggle_side_size(&mut self) {
+        if !self.work.detached && self.side_pane().is_some() {
+            self.work.side_maximized = !self.work.side_maximized;
+            self.work.focus_side = true;
+            self.work.pending = None;
+        }
+    }
+
     pub(super) fn close_side(&mut self) {
+        self.work.side_maximized = false;
         if self.work.tabs.is_empty() {
             return;
         }
@@ -778,6 +801,7 @@ impl App {
 
     /// 把某个页面放到主区域
     pub(super) fn goto_pane(&mut self, p: Pane) {
+        self.work.side_maximized = false;
         if let Pane::Serial(slot) = p {
             if !self.serial_tabs.contains(&slot) {
                 return;
@@ -810,7 +834,10 @@ impl App {
             }
         }
         match p {
-            Pane::Debug => self.set_page(Page::Debug),
+            Pane::Debug => {
+                self.use_slot(0);
+                self.set_page(Page::Debug);
+            }
             Pane::Serial(_) => unreachable!(),
             Pane::Code | Pane::Files => self.set_page(Page::Code),
             Pane::Git => self.set_page(Page::Git),
@@ -832,6 +859,7 @@ impl App {
     }
 
     pub(super) fn set_dock_pos(&mut self, pos: DockPos) {
+        self.work.side_maximized = false;
         self.work.pos = pos;
         if self.work.tabs.is_empty() {
             self.toggle_side();
@@ -860,7 +888,8 @@ impl App {
             self.open_side(p, self.fit_pos(None), false);
             return true;
         }
-        let blocked = strength == Strength::Weak || !self.s.work.auto || self.work.focus || narrow || self.s.work.no_auto.contains(&self.no_auto_key(trig)) || self.work.detached;
+        let blocked =
+            strength == Strength::Weak || !self.s.work.auto || self.work.focus || self.work.side_maximized || narrow || self.s.work.no_auto.contains(&self.no_auto_key(trig)) || self.work.detached;
         if blocked {
             self.side_hint(p, trig, hint, None);
             return false;
@@ -961,6 +990,7 @@ impl App {
             }
         }
         if self.work.tabs.is_empty() {
+            self.work.side_maximized = false;
             self.work.focus_side = false;
             self.work.serial_devices_side = false;
             self.work.rect = None;
@@ -971,7 +1001,7 @@ impl App {
         self.work.window_layout = crate::window::Placement::load(storage).map(|placement| WindowLayout {
             placement,
             devices: self.s.sidebar,
-            commands: self.s.cmd_panel,
+            commands: self.s.commands_open(),
         });
     }
 
@@ -1007,7 +1037,7 @@ impl App {
         let window = ctx.input(|input| crate::window::Placement::observe(input, previous)).map(|placement| WindowLayout {
             placement,
             devices: self.s.sidebar,
-            commands: self.s.cmd_panel,
+            commands: self.s.commands_open(),
         });
         let window_changed = window.is_some() && window != self.work.window_layout;
         if window_changed {
@@ -1151,6 +1181,7 @@ impl App {
     }
 
     fn restore_dock_layout(&mut self, layout: &Layout, default_visible: bool) {
+        self.work.side_maximized = false;
         let visible = layout.visible.unwrap_or(default_visible);
         let mut tabs = Vec::new();
         let mut cur = 0;
@@ -1217,13 +1248,14 @@ impl App {
     }
 
     pub(super) fn all_schemes(&self) -> Vec<Scheme> {
-        let mut v = builtin_schemes();
+        let mut v = builtin_schemes(self.shells.s.open);
         v.extend(self.s.work.schemes.iter().cloned());
         v
     }
 
     pub(super) fn apply_scheme(&mut self, name: &str) {
         if let Some(sc) = self.all_schemes().into_iter().find(|s| s.name == name) {
+            self.nav_manual();
             self.apply_layout(&sc.lay);
             self.toast(tf("布局：{}", &[&sc.name]), ACCENT());
         }
@@ -1406,6 +1438,11 @@ impl App {
             match e {
                 CodeEvt::Toast(m, c) => self.toast(m, c),
                 CodeEvt::Project(p) => self.project_changed(&p),
+                CodeEvt::GitEvolution(path, start, end, text) => self.gitv.open_evolution(path, start, end, text),
+                CodeEvt::GitBlame(target) => {
+                    self.gitv.open_blame(target);
+                    self.reveal(Pane::Git, "git.blame", Strength::Strong);
+                }
                 CodeEvt::OpenSettings => {
                     self.prefs.cat = super::prefs::Cat::Editor;
                     self.set_page(Page::Settings);
@@ -1435,10 +1472,24 @@ impl App {
         }
     }
 
+    pub(super) fn refresh_git_unsaved(&mut self) {
+        self.gitv.unsaved = self.code.dirty_paths();
+        self.cmpv.unsaved_paths(&mut self.gitv.unsaved);
+    }
+
     pub(super) fn git_events(&mut self) {
         for e in std::mem::take(&mut self.gitv.events) {
             match e {
                 GitEvt::Toast(m, c) => self.toast(m, c),
+                GitEvt::TraceSelection => {
+                    if let Some((path, start, end, text)) = self.code.evolution_range() {
+                        self.gitv.open_evolution(path, start, end, text);
+                    } else {
+                        self.reveal(Pane::Code, "git.trace", Strength::Strong);
+                        self.toast(t("代码页右键可追踪函数或选区演变").to_owned(), ACCENT());
+                    }
+                }
+                GitEvt::WorkspaceChanged => self.code.request_refresh(),
                 GitEvt::Project(p) => {
                     self.code.open_root(p);
                 }
@@ -1587,6 +1638,94 @@ mod tests {
     }
 
     #[test]
+    fn focused_protocol_handles_find_and_connect_without_touching_the_primary_serial_session() {
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&creation, settings, vec![], vec![]);
+        let (serial, serial_commands) = mpsc::channel();
+        app.conn = Some(Connection { cmd: serial });
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            modifiers,
+            repeat: false,
+        };
+        for tool in [Tool::Tcp, Tool::Mqtt, Tool::Ble] {
+            let slot = toolbox::comm_slot(tool).unwrap();
+            let (sender, commands) = mpsc::channel();
+            app.with_session(slot, |app| app.conn = Some(Connection { cmd: sender }));
+            let input = egui::RawInput {
+                events: vec![key(Key::F, Modifiers::CTRL), key(Key::F5, Modifiers::NONE)],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.pane_shortcuts(ctx, Some(Pane::Tool(tool)), vec![]);
+            });
+            assert!(matches!(commands.try_recv(), Ok(Cmd::Close)));
+            assert!(app.with_session(slot, |app| app.conn.is_none() && app.focus_search));
+            assert!(app.conn.is_some() && !app.focus_search);
+            assert_eq!(app.session_slot, 0);
+            assert!(serial_commands.try_recv().is_err());
+        }
+
+        let input = egui::RawInput {
+            events: vec![key(Key::F5, Modifiers::NONE)],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.pane_shortcuts(ctx, Some(Pane::Tool(Tool::Ssh)), vec![]);
+            assert!(ctx.input(|i| i.key_pressed(Key::F5)));
+        });
+        assert!(serial_commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn protocol_workspace_keeps_all_tabs_selection_and_split_when_zooming_or_restoring() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&ctx, settings, Vec::new(), Vec::new());
+        app.shells.s.open = true;
+        let protocol = builtin_schemes(app.shells.s.open).remove(0);
+        app.apply_layout(&protocol.lay);
+        assert!(app.shells.s.open);
+        let panes: Vec<_> = toolbox::MAIN_TOOLS.iter().copied().map(Pane::Tool).collect();
+        assert_eq!(app.work.tabs, panes);
+        app.open_side(Pane::Compare, Some(DockPos::Bottom), true);
+        assert_eq!(app.work.tabs.len(), 5);
+        app.select_side_tab(2);
+        app.work.frac = 0.42;
+        let saved = app.current_layout();
+        app.toggle_side_size();
+        assert!(app.work.side_maximized);
+        assert_eq!(app.side_pane(), Some(Pane::Tool(Tool::Tcp)));
+        assert_eq!(app.current_layout(), saved);
+        app.toggle_side_size();
+        assert!(!app.work.side_maximized);
+        assert_eq!(app.current_layout(), saved);
+        app.close_side();
+        app.toggle_side();
+        assert_eq!(app.current_layout(), saved);
+        let encoded = serde_json::to_string(&saved).unwrap();
+        let restored: Layout = serde_json::from_str(&encoded).unwrap();
+        app.apply_layout(&restored);
+        assert_eq!(app.current_layout(), saved);
+        app.toggle_side_size();
+        app.goto_pane(Pane::Tool(Tool::Ssh));
+        assert!(!app.work.side_maximized);
+        assert_eq!(app.main_pane(), Some(Pane::Tool(Tool::Ssh)));
+    }
+
+    #[test]
     fn docking_a_serial_session_saves_its_port_name_and_cleans_up_after_close() {
         let settings = Settings {
             telemetry: false,
@@ -1707,7 +1846,11 @@ mod tests {
     fn workspace_changes_schedule_one_save_before_exit() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let settings = Settings { telemetry: false, auto_update: false, ..Default::default() };
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
         let mut app = App::with_settings(&cc, settings, vec![], vec![]);
         app.set_page(Page::Code);
         app.open_side(Pane::Git, Some(DockPos::Bottom), true);
@@ -1732,7 +1875,9 @@ mod tests {
     #[test]
     fn legacy_layout_loads_and_cli_port_keeps_precedence() {
         let storage = TestStorage(Some(
-            r#"(port:"COM8",telemetry:false,auto_update:false,work:(last:(main:Some(Code),tabs:[Debug,Tool(Ssh)],cur:1,pos:Bottom,frac:0.47)))"#.into(),
+            r#"(port:"COM8", vcom_port:"COM20", mapping:(server:"old.example", shared:[(service:Com, number:7001, serial:"COM8")]),
+                telemetry:false,auto_update:false,work:(last:(main:Some(Code),tabs:[Debug,Tool(Ssh)],cur:1,pos:Bottom,frac:0.47)))"#
+                .into(),
         ));
         let settings: Settings = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
         let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
@@ -1785,84 +1930,181 @@ mod tests {
     }
 
     #[test]
-    fn unplug_clears_only_the_missing_sessions_and_keeps_reconnect_pending() {
-        let settings = Settings { telemetry: false, auto_update: false, ..Default::default() };
+    fn unplug_preserves_selected_log_and_background_reconnect() {
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
         let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::with_settings(&ctx, settings, vec![], vec![]);
-        let keep_port = PortEntry { name: "COM2".into(), desc: String::new() };
-        let missing_port = PortEntry { name: "COM3".into(), desc: String::new() };
-        app.on_ports(vec![keep_port.clone(), missing_port.clone()]);
-        app.choose_serial_port("COM2", false);
-        let keep = app.session_slot;
+        let port = |name: &str| PortEntry {
+            name: name.into(),
+            desc: String::new(),
+        };
+        app.on_ports(vec![port("COM2"), port("COM3")]);
+        let keep = app.selected_serial;
         app.serial_opened = true;
         app.buf.sys("still available");
         app.choose_serial_port("COM3", false);
-        let missing = app.session_slot;
+        let missing = app.selected_serial;
         app.serial_opened = true;
         app.buf.sys("old device data");
         app.tv.feed(b"old terminal data");
         app.reconnect = Some(("COM3".into(), Instant::now()));
-        app.on_ports(vec![keep_port.clone()]);
-        assert_eq!(app.session_slot, keep);
-        assert_eq!(app.serial_log_slots(), [keep]);
+        app.on_ports(vec![port("COM2")]);
+        assert_eq!((app.selected_serial, app.session_slot), (missing, missing));
+        assert_eq!(app.serial_log_slots(), [keep, missing]);
+        assert_eq!(app.serial_device_entries().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["COM2", "COM3"]);
+        assert!(!app.serial_port_present("COM3"));
+        assert_eq!(app.buf.get(0).unwrap().plain, "old device data");
+        assert!(app.tv.screen_text().contains("old terminal data"));
+        app.choose_serial_port("COM2", false);
+        app.choose_serial_port("COM3", true);
+        assert_eq!(app.selected_serial, missing);
+        assert!(app.conn.is_none() && app.reconnect.is_some());
+        app.choose_serial_port("COM2", false);
+        app.on_ports(vec![port("COM2"), port("COM3"), port("COM4")]);
+        assert_eq!(app.selected_serial, keep);
         assert_eq!(app.buf.get(0).unwrap().plain, "still available");
         app.with_session(missing, |app| {
+            assert_eq!(app.buf.get(0).unwrap().plain, "old device data");
+            assert!(app.buf.get(1).unwrap().plain.ends_with("COM3"));
             assert!(app.reconnect.is_some());
-            assert_eq!(app.buf.total(), app.buf.dropped);
-            assert!(app.tv.screen_text().is_empty());
         });
-
-        app.on_ports(vec![keep_port, missing_port]);
-        assert_eq!(app.session_slot, missing);
-        assert_eq!(app.s.port, "COM3");
-        assert_eq!(app.serial_log_slots(), [keep, missing]);
-        assert!(app.reconnect.is_some());
-        assert_eq!(app.buf.total() - app.buf.dropped, 1);
-        assert!(app.buf.get(app.buf.dropped).unwrap().plain.ends_with("COM3"));
     }
 
     #[test]
-    fn replug_restores_a_closed_port_log_without_switching_away_from_an_open_port() {
-        for fallback_open in [false, true] {
-            let settings = Settings { telemetry: false, auto_update: false, auto_reconnect: false, follow_new_port: false, ..Default::default() };
-            let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
-            let mut app = App::with_settings(&ctx, settings, vec![], vec![]);
-            let port = |name: &str| PortEntry { name: name.into(), desc: String::new() };
-            app.on_ports(vec![port("COM2"), port("COM3")]);
-            let fallback = app.selected_serial;
-            app.serial_opened = true;
-            app.buf.sys("other device log");
-            app.choose_serial_port("COM3", false);
-            let returning = app.selected_serial;
-            app.serial_opened = true;
-            app.s.cfg.baud = 230_400;
-            app.buf.sys("stale device log");
-            app.on_ports(vec![port("COM2")]);
-            assert_eq!(app.selected_serial, fallback);
-            assert_eq!(app.serial_log_slots(), [fallback]);
-            assert_eq!(app.current_layout().serial_tabs, ["COM2"]);
-
-            let (cmd, _commands) = std::sync::mpsc::channel();
-            if fallback_open {
-                app.conn = Some(crate::serial::Connection { cmd });
+    fn unplug_and_late_close_respect_manual_disconnect_and_auto_reconnect_setting() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        for (enabled, manual_before_scan) in [(true, false), (false, false), (true, true)] {
+            let settings = Settings {
+                telemetry: false,
+                auto_update: false,
+                auto_reconnect: enabled,
+                ..Default::default()
+            };
+            let mut app = App::with_settings(&ctx, settings, vec!["COM3".into()], vec![]);
+            let port = |name: &str| PortEntry {
+                name: name.into(),
+                desc: String::new(),
+            };
+            app.on_ports(vec![port("COM3")]);
+            let (cmd, commands) = std::sync::mpsc::channel();
+            app.conn = Some(crate::serial::Connection { cmd });
+            app.connected = Some("COM3".into());
+            let old_gen = app.conn_gen;
+            if manual_before_scan {
+                app.toggle_connect();
             }
-            app.on_ports(vec![port("COM2"), port("COM3"), port("COM4")]);
-            let expected = if fallback_open { fallback } else { returning };
-            assert_eq!(app.selected_serial, expected);
-            assert_eq!(app.session_slot, expected);
-            assert_eq!(app.serial_log_slots(), [fallback, returning]);
-            app.with_session(returning, |app| {
-                assert_eq!(app.s.cfg.baud, 230_400);
-                assert!(app.conn.is_none() && app.reconnect.is_none());
-                assert_eq!(app.buf.total() - app.buf.dropped, 1);
-                assert!(app.buf.get(app.buf.dropped).unwrap().plain.ends_with("COM3"));
-            });
-            app.with_session(fallback, |app| {
-                assert_eq!(app.conn.is_some(), fallback_open);
-                assert_eq!(app.buf.get(0).unwrap().plain, "other device log");
-                assert!(app.buf.get(1).unwrap().plain.ends_with("COM4"));
-            });
+            app.on_ports(vec![port("COM4")]);
+            assert!(matches!(commands.try_recv(), Ok(Cmd::Close)));
+            assert_eq!(app.s.port, "COM3");
+            assert!(app.connected.is_none() && app.conn.is_none());
+            assert_eq!(app.reconnect.is_some(), enabled && !manual_before_scan);
+            app.evt_tx.send(Evt::Closed(old_gen, Some("gone".into()))).unwrap();
+            app.handle_events();
+            assert_eq!(app.reconnect.is_some(), enabled && !manual_before_scan);
+            if app.reconnect.is_some() {
+                app.toggle_connect();
+            }
+            app.on_ports(vec![port("COM3"), port("COM4")]);
+            assert!(app.reconnect.is_none() && app.conn.is_none());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listener_returns_without_restarting_primary_and_stops_when_cancelled() {
+        use serialport::SerialPort;
+        let (_master, slave) = serialport::TTYPort::pair().unwrap();
+        let name = slave.name().unwrap();
+        drop(slave);
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&ctx, settings, vec![], vec![]);
+        let port = |name: &str| PortEntry {
+            name: name.into(),
+            desc: String::new(),
+        };
+        app.on_ports(vec![port("primary"), port(&name)]);
+        let (cmd, primary_commands) = std::sync::mpsc::channel();
+        app.conn = Some(crate::serial::Connection { cmd });
+        app.connected = Some("primary".into());
+        app.s.sniff_port = name.clone();
+        app.open_sniff();
+        assert!(app.sniff.conn.is_some());
+        app.on_ports(vec![port("primary")]);
+        assert!(app.sniff.conn.is_none() && app.sniff.reconnect.is_some());
+        assert!(app.serial_device_entries().iter().any(|p| p.name == name));
+        app.on_ports(vec![port("primary"), port(&name)]);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while app.sniff.conn.is_none() && Instant::now() < deadline {
+            app.sniff.reconnect = Some(Instant::now() - Duration::from_secs(1));
+            app.tick_sniff();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.sniff.conn.is_some() && app.sniff.reconnect.is_none());
+        assert_eq!(app.connected.as_deref(), Some("primary"));
+        assert!(primary_commands.try_recv().is_err());
+        app.on_ports(vec![port("primary")]);
+        app.disconnect();
+        app.on_ports(vec![port("primary"), port(&name)]);
+        app.tick_sniff();
+        assert!(app.sniff.conn.is_none() && app.sniff.reconnect.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn returning_port_reopens_its_original_background_session() {
+        use serialport::SerialPort;
+        let (_master, slave) = serialport::TTYPort::pair().unwrap();
+        let name = slave.name().unwrap();
+        drop(slave);
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            telemetry: false,
+            auto_update: false,
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&ctx, settings, vec![], vec![]);
+        let port = |name: &str| PortEntry {
+            name: name.into(),
+            desc: String::new(),
+        };
+        app.on_ports(vec![port(&name), port("other")]);
+        app.choose_serial_port(&name, true);
+        assert!(app.conn.is_some());
+        let original = app.selected_serial;
+        app.on_ports(vec![port("other")]);
+        assert!(app.conn.is_none() && app.reconnect.is_some());
+        app.choose_serial_port("other", false);
+        let active = app.selected_serial;
+        app.on_ports(vec![port(&name), port("other")]);
+        app.with_session(original, |app| {
+            // The retired I/O thread releases its kernel handle asynchronously.
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while app.connected.is_none() && Instant::now() < deadline {
+                if let Some((_, since)) = app.reconnect.as_mut() {
+                    *since = Instant::now() - Duration::from_secs(1);
+                }
+                app.tick_conn();
+                app.handle_events();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(app.connected.as_deref(), Some(name.as_str()));
+            assert!(app.reconnect.is_none());
+            app.on_ports(vec![port("other")]);
+        });
+        app.s.auto_reconnect = false;
+        app.auto_reconnect_changed();
+        assert!(app.with_session(original, |app| app.reconnect.is_none()));
+        assert_eq!(app.session_slot, active);
+        assert_eq!(app.s.port, "other");
     }
 
     #[test]
@@ -1944,9 +2186,12 @@ impl App {
                     self.open_tool(Tool::Vcd);
                 }
                 crate::circuitview::CvEvt::Back => {
-                    // 回到工具箱：停在上一个用过的其它工具
-                    let back = self.s.tb.recent.iter().copied().find(|t| *t != Tool::Circuit).unwrap_or(Tool::Tftp);
-                    self.s.tb.tool = back;
+                    if crate::preview::is_workbench() {
+                        self.tb.catalog_open = true;
+                        self.tb.catalog_focus = true;
+                    } else {
+                        self.launch_independent(crate::preview::Mode::Catalog);
+                    }
                 }
                 crate::circuitview::CvEvt::Powered(ports) => self.on_circuit_power(ports),
                 crate::circuitview::CvEvt::GenCode => self.on_gen_code(),
@@ -2030,36 +2275,67 @@ impl App {
     }
 }
 
-/// 日志里的源码位置：`main.c:42`、`src/drv/uart.c:120:7`、`app.rs:10` → (起, 止, 文件, 行号)
+struct SourcePicker {
+    root: PathBuf,
+    files: Vec<PathBuf>,
+    line: usize,
+    filter: String,
+}
+
+/// GCC/Rust, MSVC and Python locations. Byte ranges refer to the original log.
 pub(super) fn src_ref(text: &str) -> Option<(usize, usize, String, usize)> {
-    let b = text.as_bytes();
-    let path_ch = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'\\' | b'-' | b'+');
-    let mut i = 0;
-    while let Some(k) = text[i..].find(':') {
-        let colon = i + k;
-        i = colon + 1;
-        let digits = b[colon + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
-        if digits == 0 || digits > 7 {
-            continue;
+    fn number(s: &str) -> Option<(usize, usize)> {
+        let len = s.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=7).contains(&len) {
+            return None;
         }
-        let mut s = colon;
-        while s > 0 && path_ch(b[s - 1]) {
-            s -= 1;
+        let line = s[..len].parse::<usize>().ok()?;
+        (line > 0).then_some((line, len))
+    }
+    fn supported(path: &str) -> bool {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        crate::highlight::Lang::from_path(std::path::Path::new(name)) != crate::highlight::Lang::Plain
+    }
+    if let Some((prefix, rest)) = text.split_once("File \"") {
+        if let Some((path, tail)) = rest.split_once("\", line ") {
+            if let Some((line, len)) = number(tail) {
+                if supported(path) {
+                    return Some((prefix.len() + 6, text.len() - tail.len() + len, path.into(), line));
+                }
+            }
         }
-        // Windows 盘符 C:\…
-        if s >= 2 && b[s - 1] == b':' && b[s - 2].is_ascii_alphabetic() && (s < 3 || !path_ch(b[s - 3])) {
-            s -= 2;
+    }
+    let path_ch = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '/' | '\\' | '-' | '+');
+    for (colon, sep) in text.match_indices([':', '(']) {
+        let rest = &text[colon + 1..];
+        let Some((line, len)) = number(rest) else { continue };
+        let mut end = colon + 1 + len;
+        if sep == "(" {
+            if let Some(tail) = text[end..].strip_prefix(',') {
+                let tail = tail.trim_start();
+                let Some((_, digits)) = number(tail) else { continue };
+                end = text.len() - tail.len() + digits;
+            }
+            if !text[end..].starts_with(')') {
+                continue;
+            }
+            end += 1;
         }
-        let path = &text[s..colon];
-        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        if crate::highlight::Lang::from_path(std::path::Path::new(name)) == crate::highlight::Lang::Plain {
-            continue;
+        let prefix = &text[..colon];
+        let (mut start, stop) = if let Some(before) = prefix.strip_suffix('"') {
+            let Some(quote) = before.rfind('"') else { continue };
+            (quote + 1, before.len())
+        } else {
+            let start = prefix.char_indices().rev().take_while(|(_, c)| path_ch(*c)).last().map_or(colon, |(i, _)| i);
+            (start, colon)
+        };
+        if start >= 2 && text.as_bytes()[start - 1] == b':' && text.as_bytes()[start - 2].is_ascii_alphabetic() && !text[..start - 2].ends_with(path_ch) && text[start..].starts_with(['/', '\\']) {
+            start -= 2;
         }
-        let line: usize = text[colon + 1..colon + 1 + digits].parse().ok()?;
-        if line == 0 {
-            continue;
+        let path = &text[start..stop];
+        if supported(path) {
+            return Some((start, end, path.into(), line));
         }
-        return Some((s, colon + 1 + digits, path.to_string(), line));
     }
     None
 }
@@ -2088,12 +2364,70 @@ pub(super) fn is_fault(text: &str) -> bool {
 impl App {
     /// 打开日志里的 `文件:行号`：在副页面（或整页）打开代码并跳到那一行
     pub(super) fn open_src_ref(&mut self, f: &str, line: usize) {
-        match self.code.find_src(f) {
-            Some(p) => {
-                self.code.goto_loc(&p, line.saturating_sub(1));
+        let Some(root) = self.code.root() else { return };
+        let files = self.code.source_candidates(f);
+        match files.as_slice() {
+            [p] => {
+                self.code.goto_loc(p, line.saturating_sub(1));
                 self.reveal(Pane::Code, "log.src", Strength::Strong);
             }
-            None => self.toast(tf("工程里找不到 {}", &[&f]), WARN()),
+            [] => self.toast(tf("工程里找不到 {}", &[&f]), WARN()),
+            _ => {
+                self.work.source_picker = Some(SourcePicker {
+                    root: root.to_owned(),
+                    files,
+                    line,
+                    filter: String::new(),
+                })
+            }
+        }
+    }
+
+    pub(super) fn choose_source(&mut self, ctx: &egui::Context) {
+        let Some(mut picker) = self.work.source_picker.take() else {
+            return;
+        };
+        if self.code.root() != Some(picker.root.as_path()) {
+            return;
+        }
+        let mut selected = None;
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("log-source-picker")).show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 72.).clamp(120., 520.));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("选择日志对应的源文件")).strong().color(TEXT()));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, Icon::Close, t("关闭"), false).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if picker.files.len() > 5 {
+                ui.add(egui::TextEdit::singleline(&mut picker.filter).hint_text(t("筛选文件名…")).desired_width(f32::INFINITY));
+            }
+            egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() * 0.52).min(400.)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for file in &picker.files {
+                    let label = file.strip_prefix(&picker.root).unwrap_or(file).display().to_string();
+                    if !picker.filter.is_empty() && find_ci(&label, &picker.filter).is_none() {
+                        continue;
+                    }
+                    let text = format!("{label}:{}", picker.line);
+                    if ui
+                        .add_sized([ui.available_width(), 30.], egui::Button::new(RichText::new(&text).monospace()).truncate())
+                        .on_hover_text(text)
+                        .clicked()
+                    {
+                        selected = Some(file.clone());
+                    }
+                }
+            });
+        });
+        if let Some(p) = selected {
+            self.code.goto_loc(&p, picker.line.saturating_sub(1));
+            self.reveal(Pane::Code, "log.src", Strength::Strong);
+        } else if !close && !modal.should_close() {
+            self.work.source_picker = Some(picker);
         }
     }
 
@@ -2147,9 +2481,9 @@ impl App {
         // 在调试页、代码没在显示：日志里有 文件:行号 → 提示在旁边看代码
         if let Some((f, n)) = src {
             if main == Some(Pane::Debug) && !shown(Pane::Code) {
-                if let Some(p) = self.code.find_src(&f) {
+                if let [p] = self.code.source_candidates(&f).as_slice() {
                     let name = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or(f);
-                    self.side_hint(Pane::Code, "log.src", &tf("日志里有 {}:{} · 在旁边看代码", &[&name, &n]), Some((p, n.saturating_sub(1))));
+                    self.side_hint(Pane::Code, "log.src", &tf("日志里有 {}:{} · 在旁边看代码", &[&name, &n]), Some((p.clone(), n.saturating_sub(1))));
                 }
             }
         }
@@ -2174,13 +2508,25 @@ mod src_tests {
         let r = src_ref("assert failed: src/drv/uart.c:120 (len > 0)").unwrap();
         assert_eq!((r.2.as_str(), r.3), ("src/drv/uart.c", 120));
         assert_eq!(src_ref("E (123) main.c:42: boom").map(|r| r.3), Some(42));
-        for f in ["board.json", "radio.ipp", "chip.svd", "build.rs", "main.overlay", "memory.x", "CMakeLists.txt","Makefile"] {
-            assert_eq!(src_ref(&format!("{f}:73")).map(|r| (r.2,r.3)),Some((f.into(),73)));
+        for f in ["board.json", "radio.ipp", "chip.svd", "build.rs", "main.overlay", "memory.x", "CMakeLists.txt", "Makefile"] {
+            assert_eq!(src_ref(&format!("{f}:73")).map(|r| (r.2, r.3)), Some((f.into(), 73)));
         }
         assert!(src_ref("image.bin:123").is_none());
         assert_eq!(src_ref("time 12:30:45"), None);
         assert_eq!(src_ref("ip 192.168.1.1:8080"), None);
         assert_eq!(src_ref(r"C:\fw\main.c:7 oops").map(|r| r.2), Some(r"C:\fw\main.c".to_string()));
+        for (log, file, n) in [
+            ("诊断 src/中文/灯.c:42:1", "src/中文/灯.c", 42),
+            (r#"File "C:\lab files\main.py", line 12, in demo"#, r"C:\lab files\main.py", 12),
+            ("src/led.sv(71, 4): error", "src/led.sv", 71),
+            (r#""src/unit tests/app.cpp":87"#, "src/unit tests/app.cpp", 87),
+        ] {
+            let (a, b, f, line) = src_ref(log).unwrap();
+            assert_eq!((f.as_str(), line), (file, n));
+            assert!(log[a..b].starts_with(file));
+        }
+        assert!(src_ref("main.c(1 incomplete").is_none());
+        assert!(src_ref("main.c:0").is_none());
         assert!(is_fault("[E] HardFault_Handler"));
     }
 }

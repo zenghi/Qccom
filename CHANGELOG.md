@@ -1,5 +1,123 @@
 # Changelog
 
+## 2.1.12
+
+- Learn all eight Git tools in the offline Feature tour. Each task includes three clickable examples, step-specific tips, a playable and exportable GIF and its own linked manual section.
+- Search by Git command or task, jump between each demo and its instructions, and use Open to start with your own repository or editor selection. The tour now covers 25 tasks in 75 steps.
+
+## 2.1.11
+
+- Browse and search a commit without checking it out. Check branch history for original commits and equivalent patches, including backports with a different hash.
+- Trace a function or selected lines from the editor. Inspect changed bits in constant assignments and decode named fields with the loaded CMSIS-SVD.
+- Recover a commit into a new branch from the local reflog, or open a linked worktree in its own QCCOM window.
+- Preview stash snapshots and restore one file after confirmation. Group unstaged text hunks by purpose and stage a selection without making a commit.
+
+- Compare the two sides of a branch divergence, pick A/B commits from history, and review local files after a blocked checkout.
+- Refresh the project tree, search and Git status after local commands, external edits and branch switches. Preserve uncommitted editor content when a file changes or disappears.
+- Follow HEAD on demand or keep reading older commits and use the HEAD update indicator to jump back. Preserve the history scroll position when rows arrive above it.
+
+## 2.1.10
+
+- Start a new log automatically when a serial port opens or reconnects. Choose a directory once. Files include the port and local time, and use the existing recording size and duration limits.
+- Finish queued serial data before closing a recording. Keep the serial Log view from sending VT replies when binary data resembles a terminal query. Terminal mode still replies.
+- Set separate colors for variables, parameters, function definitions, function calls, methods and fields. Pick a shortcut or click a name in the preview to highlight matching uses. Classification follows language-specific syntax and can miss ambiguous expressions.
+- Explore 17 tasks in 51 illustrated steps with tips. Play, pause, replay or export the current task’s GIF from the Feature tour.
+- Locate HEAD in loaded Git history, read branch and tag labels in narrow panes and review change totals. Jump between diff hunks, show whitespace, inspect inline changes and copy a line or hunk patch.
+
+## 2.1.9
+
+- Explore 15 illustrated, three-step tasks and search all tools in the new Feature tour. Skip it once or reopen it from the gear menu, Settings → About, the command palette or Toolbox. Standalone tools and direct command-line tasks bypass the tour.
+- Choose from eight colors to group serial ports, MQTT connections, SSH and Telnet hosts, BLE devices and other connections. Give each color an optional group name. Markers and focus outlines help identify the current target without changing where commands go.
+- Compare terminal snapshots across sessions in one process. Pin a baseline in memory, highlight changed words and values, ignore leading timestamps, show only differences and copy changes with line numbers. Each snapshot holds up to 4 MiB of displayed text.
+- Keep separate Log and Terminal view choices for each serial port and protocol session while QCCOM runs. Add Brushed metal, Porcelain, Aurora and Ink for seven surface styles and make keyboard focus clearer in split editors.
+
+## 2.1.8
+
+- Right-click to format a document or selection. Add built-in C/C++ indentation and JSON layout, local rustfmt and gofmt support, and bounded background formatter jobs.
+- Preview F1 matches and unsaved text. Highlight SDK identifiers and comment markers. Resolve ambiguous log locations and jump from a source line to its Git diff.
+- Review a read-only terminal snapshot while the session keeps receiving data. Filter, copy and export displayed text in local, SSH and serial terminals.
+- Add Night Flight and Wisteria themes, selectable surface styles, clearer session indicators and responsive terminal toolbars.
+
+## 2.1.7
+
+- Customize syntax colors per language and per light or dark theme. Click a token in any of 20 previews to edit its color. Add highlighting and keyword completion for Lua, Rhai, Verilog / SystemVerilog and VHDL.
+- Compare any two commits or a commit with HEAD without switching branches. Reverse the comparison, filter by path and inspect individual diffs. Filter commit history with `author:` or `path:`.
+- Use F1 to exclude a file, directory or extension directly from results, keep search rules for one project, search Git changes and unsaved files, or use whole-word and regular-expression matching. Paste a reference such as `src/main.c:42` to jump to a line.
+- Reopen closed editor tabs with Ctrl+Shift+T and copy a relative path with its line number. Center long-line previews on the match and locate TODO markers in the current buffer.
+
+## 2.1.6
+
+- Add Graphite, Dusk Rose, Glacier and Celadon themes with previews. Match editor backgrounds and syntax colors to the theme while keeping custom colors.
+- Refine classic serial controls with direct connect, visible pause status, previous and next search results, filtered line counts and a clear path back to the complete log.
+- Reveal active code tabs, highlight the caret in the minimap and keep F1 matches visible on long lines. Improve branch names, filtered history, commit selection and staging feedback in Git.
+- Drag the terminal scroll bar, see the distance from live output and jump back to the latest line. Improve SSH session tabs and saved host filtering.
+- Validate MQTT subscription filters and keep recent topics stable during bursts. Add BLE signal presets, device counts, copy actions and search in long GATT lists.
+
+## 2.1.5
+
+- Restore keyboard focus when manually reconnecting in serial terminal mode. Use BS (0x08) by default for switch consoles, remember DEL (0x7F) per port, and send the alternate byte with Ctrl+Backspace. Local shells and SSH retain DEL.
+- Clear stale terminal composition on focus loss or disconnect and keep Windows IME key suppression within one input batch.
+- Open serial drivers and check port ownership off the UI thread. Block terminal writes until the open succeeds and ignore late completion after cancellation. Limit oversized VT scroll requests to the scroll region.
+
+## 2.1.4
+
+- Detect repeated framing or parity errors and changes to Windows serial settings. Reapply the original settings on the open handle with a cooldown and report RX overflow. A change in text readability alone never resets the port.
+- Add manual reapply and reopen controls to both serial layouts. Keep recovery notices out of the data stream.
+
+## 2.1.3
+
+- Fix renaming command groups and scripts in the serial panel. Press Enter or click outside to save, or press Escape to cancel.
+
+## 2.1.2
+
+- Fix missing serial replies while the capture analyzer is running in the background. Acquisition now observes incoming bytes without removing data from the log, HEX view, event timeline, triggers or scripts.
+- Exclude AT result codes such as `+CSQ: 27,99` from FireWater samples. Make sample hiding an opt-in text view setting for the current session. Existing capture profiles start with all lines visible.
+
+## 2.1.1
+
+- Filter BLE scans by minimum RSSI alongside name and address searches.
+- Wrap long log lines to the pane width without altering copied or saved data.
+- Add, edit and delete serial send buttons. Existing button definitions carry over.
+- Customize the serial waveform window up to 24 hours. Save snapshots as QCAP or CSV and record live samples to QREC with optional timed stop.
+
+## 2.1.0
+
+- Start with simplified serial controls. Switch to the full workspace when advanced options are needed.
+- Open MQTT, BLE, TCP and SSH directly from the activity bar. Save split layouts, maximize a pane and restore it. Keep send options separate for each connection.
+- Browse the full-page toolbox. Opened tools get their own activity icons. Launch a separate process from a tool card, the QCCOM logo or Windows taskbar shortcuts.
+- Drag the terminal's top edge to resize it and double-click to restore the default height. Keep controls accessible in narrow windows.
+- Search files and text with F1 in Code. Filter by open documents, case-sensitive text, and include or exclude patterns.
+- Add Indigo, Black Gold, Pine and Porcelain themes with previews. Restyle inputs, menus, popups, tabs, switches and protocol icons. Add theme-aware artwork to the empty serial pane and hover and press feedback to tool cards.
+- Save MQTT connections, per-subscription QoS, Last Will and publish presets. Format JSON and filter recent topics. Windows can protect saved passwords using account-bound DPAPI. Re-enter legacy passwords if needed.
+- Apply MQTT and WebSocket timeouts on the active socket after handshake. Reap closed independent windows on Unix.
+- Prioritize exact toolbox icon labels in search. Press Enter to open the first result.
+- Remove remote tunneling and virtual serial port mapping. LAN TCP serial sharing remains available.
+
+## 2.0.2
+
+- Keep the selected serial port and its log visible while the device is unplugged. Show its disconnected state and allow reconnection when it returns.
+- Indicate when additional global search results are available outside the visible area.
+
+## 2.0.1
+
+- Restore branch listing on older Git versions and show loading and error states in the branch browser.
+- Switch to a branch from its tip in commit history. Choose between branches that share a tip, or explicitly check out a commit with detached HEAD.
+
+## 2.0.0
+
+- Customize syntax colors separately for light and dark themes, including keywords, strings, comments, indentation guides and matching brackets.
+- Browse Git history with separate lines for commit summaries and author details. Open commit details in a dedicated view on narrow windows.
+- Restore the 1.9.32 light and dark themes and workspace layout.
+- Inspect passive FTP port limits while configuring a share, see the connected host in the SFTP browser and copy the running TFTP server address.
+- Preview the outgoing bytes, line endings and destination before sending a command.
+- Switch Git branches from compact views. Protect unsaved editor buffers and ignored working files, and identify branches already checked out in another worktree.
+- Preview LLCOM quick-send lists before importing commands into a group. Preserve command order and report duplicates, skipped entries and script references.
+- Receive XMODEM checksum/CRC transfers and YMODEM batches on a connected serial port. XMODEM preserves final-block padding, while YMODEM uses the file size supplied by the sender.
+- Upload and download SFTP directory trees, including empty directories. Preview missing files before copying into an existing tree.
+- Import SSCOM command INI files and map columns from XCOM CSV exports into quick-command groups. Review duplicates and skipped commands before applying the import.
+- Look up Cortex-M PC and LR values from a fault log in a local firmware ELF and open the matching source line when debug information and a symbolizer are available.
+- Process batches of short serial frames without shifting the remaining buffer after every frame.
+
 ## 1.9.34
 
 - Restore the selected serial port's log when the device is plugged back in and the current port is idle.

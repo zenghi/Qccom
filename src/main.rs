@@ -30,11 +30,11 @@ mod history;
 mod hub;
 mod i18n;
 mod ime;
+#[cfg(windows)]
+mod jump;
 mod keymap;
 mod logbuf;
 mod lsp;
-#[cfg(windows)]
-mod mappings;
 mod mcp;
 mod modbus;
 mod net;
@@ -56,19 +56,28 @@ mod titlebar;
 mod toolbox;
 mod tools;
 mod update;
-mod vcom;
 mod viewer;
 mod vim;
 mod window;
 mod ws;
 mod xfer;
 
+/// Named tools opened in separate processes share only explicitly saved libraries and appearance.
+fn shared_dir() -> std::path::PathBuf {
+    portable_dir().or_else(|| eframe::storage_dir("qccom")).unwrap_or_else(data_dir)
+}
+
 static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// 程序数据目录（设置、崩溃恢复）：便携模式下是 exe 旁边的 qccom-data，否则是系统的应用数据目录
 pub fn data_dir() -> std::path::PathBuf {
     DATA_DIR
-        .get_or_init(|| preview::data_dir().or_else(portable_dir).or_else(|| eframe::storage_dir("qccom")).unwrap_or_else(|| std::path::PathBuf::from(".")))
+        .get_or_init(|| {
+            preview::data_dir()
+                .or_else(portable_dir)
+                .or_else(|| eframe::storage_dir("qccom"))
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+        })
         .clone()
 }
 
@@ -94,7 +103,8 @@ pub fn instance() -> u16 {
     INSTANCE
         .get_or_init(|| {
             let base = instance_base_port();
-            for n in 1..=1024u16 {
+            let slots = if matches!(preview::mode(), Some(preview::Mode::Tool(_))) { 512 } else { 1024 };
+            for n in 1..=slots {
                 if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", base + n)) {
                     return (n, Some(l));
                 }
@@ -172,7 +182,7 @@ fn main() -> eframe::Result {
     #[cfg(not(windows))]
     let shell_request: Option<shellint::Req> = None;
     let args = if shell_request.is_some() { Vec::new() } else { args };
-    let independent_tool = args.iter().any(|arg| matches!(arg.as_str(), "--serial-window" | "--compare-window"));
+    let independent_tool = args.iter().any(|arg| matches!(preview::Mode::parse(arg), Some(mode) if mode != preview::Mode::Workbench));
     if (cfg!(feature = "ux-preview") || independent_tool) && args.first().map(String::as_str) != Some("--mcp") {
         return preview::run(args, shell_request);
     }
@@ -191,7 +201,11 @@ fn main() -> eframe::Result {
     }
     let n = instance();
     #[cfg(windows)]
-    if n == 1 { shellint::upgrade_associations(); }
+    if n == 1 {
+        shellint::upgrade_associations();
+    }
+    #[cfg(windows)]
+    jump::identify(preview::Mode::Workbench);
     let title = if n == 1 { "QCCOM".to_string() } else { format!("QCCOM ({n})") };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

@@ -43,7 +43,7 @@ pub(super) struct Insight {
     root: Option<String>,
     pinned: bool,
     /// 上下文窗口固定：不随光标变化（单击预览别的符号时自动固定）
-    ctx_pinned: bool,
+    pub(super) ctx_pinned: bool,
     callees: HashMap<String, Vec<Call>>,
     callers: HashMap<String, Option<Vec<Call>>>,
     callers_rx: Vec<(String, Receiver<Vec<Call>>)>,
@@ -174,7 +174,7 @@ impl CodeView {
                     let sem = self.sem.clone();
                     let mut seen = HashSet::new();
                     for (i, &(s, e, k)) in toks.iter().enumerate() {
-                        if s < a || e > b || !matches!(k, Tok::Func | Tok::Text | Tok::Macro) {
+                        if s < a || e > b || !matches!(k, Tok::Func | Tok::Method | Tok::Variable | Tok::Text | Tok::Macro) {
                             continue;
                         }
                         let w = &text[s..e];

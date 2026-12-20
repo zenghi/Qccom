@@ -20,6 +20,16 @@ use crate::theme::*;
 
 pub const TAB: usize = 4;
 
+/// Paint only. An inactive window, popup or modal can leave the editor's
+/// keyboard ID in memory even though it isn't the visible input target.
+pub(crate) fn visible_focus(ui: &Ui) -> Option<egui::Id> {
+    if !ui.is_enabled() || !ui.input(|i| i.focused) {
+        return None;
+    }
+    let layer = ui.layer_id();
+    ui.memory(|m| m.focused().filter(|_| !m.any_popup_open() && m.allows_interaction(layer)))
+}
+
 // ------------------------------------------------------------ 文本
 
 pub struct Buf {
@@ -355,6 +365,7 @@ struct Cache {
 /// 编辑器一帧的结果，交给外层做悬浮提示、跳转定义等
 #[derive(Default)]
 pub struct Out {
+    pub blame_clicked: bool,
     pub changed: bool,
     /// 指针下的标识符（字节范围）和它在屏幕上的矩形
     pub hover: Option<(usize, usize, Rect)>,
@@ -386,8 +397,8 @@ pub struct View<'a> {
     /// 行的 Git 改动标记：(起始行, 结束行, 'A' 新增 / 'M' 修改 / 'D' 删除)
     pub git: &'a [(usize, usize, char)],
     pub big: bool,
-    /// 某一行末尾的淡色附注（行内 blame）
-    pub ghost: Option<(usize, &'a str)>,
+    /// 行内 blame（行号、附注、是否可点击）
+    pub ghost: Option<(usize, &'a str, bool)>,
     /// 用 Vim 键位
     pub vim: bool,
     /// F8 高亮的词和颜色
@@ -421,8 +432,10 @@ impl Completion {
         let quoted = (lang == Lang::Json).then(|| json::quoted_range(buf.line(line), caret - ls)).flatten();
         let in_string = quoted.is_some();
         if let Some(r) = &quoted {
-            let before = &buf.text[ls..ls+r.start-1];
-            if before.trim_end().ends_with([':', '[']) { return None; }
+            let before = &buf.text[ls..ls + r.start - 1];
+            if before.trim_end().ends_with([':', '[']) {
+                return None;
+            }
         }
         let (start, end) = match quoted {
             Some(r) => (ls + r.start, ls + r.end),
@@ -452,7 +465,9 @@ impl Completion {
         if lang != Lang::Json || in_string {
             for source in live.iter().map(AsRef::as_ref).chain(std::iter::once(indexed)) {
                 let i = source.partition_point(|w| w.as_str() < prefix);
-                if source[i..].iter().take_while(|w| w.starts_with(prefix)).any(|w| add(w)) { break; }
+                if source[i..].iter().take_while(|w| w.starts_with(prefix)).any(|w| add(w)) {
+                    break;
+                }
             }
         }
         words.truncate(7);
@@ -772,18 +787,43 @@ impl Editor {
         self.normalize();
     }
 
-    /// 删掉所有行尾空格，返回清理的行数
-    pub fn trim_trailing(&mut self, buf: &mut Buf, now: f64) -> usize {
-        let items: Vec<(Range<usize>, String)> = (0..buf.lines())
-            .filter_map(|l| {
-                let line = buf.line(l);
-                let t = line.trim_end_matches([' ', '\t']).len();
-                (t < line.len()).then(|| (buf.start(l) + t..buf.start(l) + line.len(), String::new()))
-            })
-            .collect();
-        let n = items.len();
-        self.replace_keep(buf, items, now);
-        n
+    /// 整理是一次替换。仅调整行内空白时保留原行书签、折叠和光标相对代码的位置。
+    pub fn replace_format(&mut self, buf: &mut Buf, edit: (Range<usize>, String), now: f64) {
+        let (range, text) = &edit;
+        let same_lines = buf.text[range.clone()].matches('\n').count() == text.matches('\n').count();
+        let marks = same_lines.then(|| (std::mem::take(&mut self.bookmarks), std::mem::take(&mut self.folds)));
+        // A user may have moved the caret while the worker was running. Preserve the
+        // live position, not the one from the snapshot sent to the formatter.
+        let anchor = |pos: usize| {
+            let row = buf.line_of(pos);
+            let line = buf.line(row);
+            let spaces = line.len() - line.trim_start_matches([' ', '\t']).len();
+            (row, pos - buf.start(row), spaces)
+        };
+        let anchors = (same_lines && self.sels.len() == 1).then(|| (anchor(self.sels[0].a), anchor(self.sels[0].h)));
+        self.replace_keep(buf, vec![edit], now);
+        if let Some((bookmarks, folds)) = marks {
+            self.bookmarks = bookmarks;
+            self.folds = folds;
+        }
+        if let Some((a, h)) = anchors {
+            let restore = |(row, col, spaces): (usize, usize, usize)| {
+                let line = buf.line(row);
+                let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+                let next = if col == 0 {
+                    0
+                } else if col < spaces {
+                    col.min(indent)
+                } else {
+                    col - spaces + indent
+                };
+                buf.floor(buf.start(row) + next.min(line.len()))
+            };
+            self.sels[0] = Sel::new(restore(a), restore(h));
+        }
+        if let Some(step) = self.undo.last_mut() {
+            step.after.clone_from(&self.sels);
+        }
     }
 
     /// 把一段换成新文字，光标放在新文字里的 `cursor` 处（None = 末尾）；可以撤销
@@ -2407,23 +2447,21 @@ impl Editor {
         }
 
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 0.0, BG0());
+        p.rect_filled(rect, 0.0, pal::CANVAS());
         crate::bgimg::paint(&p, rect, crate::bgimg::Slot::Editor);
         let tp = ui.painter_at(text_rect);
         let ph = self.primary_sel();
         let prim_line = buf.line_of(ph.h);
 
         // ---- 当前行
+        let editing = visible_focus(ui) == Some(self.id);
         if self.sels.iter().all(|s| s.empty()) {
+            let line_fill = if editing { ACCENT().gamma_multiply(0.11) } else { TEXT3().gamma_multiply(0.035) };
             for s in &self.sels {
                 let di = row_of(s.h);
                 if di >= first && di < last {
                     let y = row_y(di);
-                    tp.rect_filled(
-                        Rect::from_min_max(pos2(text_rect.left(), y), pos2(text_rect.right(), y + row_h)),
-                        0.0,
-                        ACCENT().gamma_multiply(if focused { 0.085 } else { 0.035 }),
-                    );
+                    tp.rect_filled(Rect::from_min_max(pos2(text_rect.left(), y), pos2(text_rect.right(), y + row_h)), 0.0, line_fill);
                 }
             }
         }
@@ -2443,17 +2481,31 @@ impl Editor {
         }
 
         // ---- 行尾附注
-        if let Some((l, g)) = v.ghost {
+        if let Some((l, g, clickable)) = v.ghost {
             let di = row_of(buf.end(l));
             if di >= first && di < last && shows(di, l) {
                 let x = x_of(buf.end(l)) + m.cw * 4.0;
-                tp.text(
+                let label = tp.text(
                     pos2(x, row_y(di) + row_h / 2.0),
                     Align2::LEFT_CENTER,
                     g,
                     FontId::new(font.size * 0.88, FontFamily::Proportional),
                     TEXT3().gamma_multiply(0.85),
                 );
+                let hit = label.intersect(text_rect.shrink2(vec2(10.0, 0.0)));
+                if clickable && hit.is_positive() {
+                    let link = ui
+                        .interact(hit, self.id.with(("blame", l)), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(t("查看此行的提交差异"));
+                    if link.hovered() {
+                        tp.hline(hit.x_range(), hit.bottom(), st(1.0, ACCENT()));
+                    }
+                    if link.is_pointer_button_down_on() || link.clicked() {
+                        resp.request_focus();
+                    }
+                    out.blame_clicked = link.clicked();
+                }
             }
         }
 
@@ -2626,6 +2678,8 @@ impl Editor {
         }
 
         // ---- 文字
+        let syntax = pal::Syntax::current(Some(v.lang));
+        let mut keywords = highlight::keywords::Paint::current(v.lang);
         let toks = &self.cache.tokens;
         for di in first..last {
             let Row { l, a: ra, b: rb } = disp[di];
@@ -2680,13 +2734,21 @@ impl Editor {
                 while ti < toks.len() && toks[ti].1 <= b {
                     ti += 1;
                 }
-                let tok = toks.get(ti).filter(|t| t.0 <= b).map_or(Tok::Text, |t| t.2);
-                let mut color = highlight::color(tok);
-                if tok == Tok::Text && is_ident(ch) {
-                    if let (Some(sem), Some(t)) = (v.sem, toks.get(ti).filter(|t| t.0 <= b)) {
+                let token = toks.get(ti).filter(|t| t.0 <= b);
+                let tok = token.map_or(Tok::Text, |t| t.2);
+                let mut color = syntax.color(tok);
+                let w = m.adv(ch, col);
+                let custom = match (&mut keywords, token) {
+                    (Some(paint), Some(&span)) if col + w >= min_x => paint.at(&buf.text, b, span),
+                    _ => None,
+                };
+                if let Some(tint) = custom {
+                    color = tint;
+                } else if matches!(tok, Tok::Text | Tok::Variable) && is_ident(ch) {
+                    if let (Some(sem), Some(t)) = (v.sem, token) {
                         let w = &buf.text[t.0..t.1];
                         if let Some(k) = sem.get(w) {
-                            color = kind_color(*k);
+                            color = kind_color(&syntax, *k);
                         }
                     }
                 }
@@ -2694,7 +2756,6 @@ impl Editor {
                     color = color.gamma_multiply(0.42);
                 }
                 let italic = tok == Tok::Comment;
-                let w = m.adv(ch, col);
                 let wide = is_wide(ch);
                 if ch == '\t' || wide || color != run_color || italic != run_italic || col < min_x {
                     flush(&mut run, run_col, run_color, run_italic);
@@ -2822,7 +2883,7 @@ impl Editor {
 
         // ---- 顶部粘住的作用域（函数、结构体）
         let mut sticky_h = 0.0;
-        if !v.big && self.scroll.y > 1.0 {
+        if !v.big && self.scroll.y > 1.0 && text_rect.height() >= row_h * 6.0 {
             if disp.get(first).is_some() {
                 // 粘住 n 行时，第一行露出来的正文是 disp[first + n]；选让"它的外层作用域数 ≤ n"的最小 n
                 let scopes = |l: usize| -> Vec<usize> {
@@ -2852,7 +2913,12 @@ impl Editor {
                         break;
                     }
                 }
-                // 粘住的行下面那一行如果正好是作用域结尾附近就不显示，避免挡字
+                // A jump into a short pane must never land behind a sticky scope header.
+                let caret_y = row_of(self.head()) as f32 * row_h - self.scroll.y;
+                if caret_y >= 0.0 {
+                    chain.truncate((caret_y / row_h).floor() as usize);
+                }
+                chain.truncate((text_rect.height() / row_h).floor() as usize / 5);
                 if !chain.is_empty() {
                     let h = chain.len() as f32 * row_h;
                     sticky_h = h;
@@ -2902,7 +2968,7 @@ impl Editor {
 
         // ---- 行号、折叠箭头、书签、Git 标记
         let gp = ui.painter_at(Rect::from_min_max(pos2(gutter.left(), gutter.top() + sticky_h), gutter.max));
-        gp.rect_filled(gutter, 0.0, BG0());
+        gp.rect_filled(gutter, 0.0, pal::CANVAS());
         let hover_gutter = pointer.is_some_and(|p| gutter.contains(p)) || ui.rect_contains_pointer(gutter);
         let sel_lines: Vec<(usize, usize)> = self.sels.iter().map(|s| (buf.line_of(s.min()), buf.line_of(s.max()))).collect();
         for di in first..last {
@@ -2913,12 +2979,25 @@ impl Editor {
             let y = row_y(di);
             let cy = y + row_h / 2.0;
             let cur = sel_lines.iter().any(|&(a, b)| a <= l && l <= b);
+            let primary = editing && prim_line == l;
+            if primary {
+                // Leave the bookmark, fold and Git lanes free.
+                let number = Rect::from_min_max(pos2(gutter.left() + 11.0, y + 1.0), pos2(gutter.right() - 16.0, y + row_h - 1.0));
+                gp.rect_filled(number, 4.0, ACCENT().gamma_multiply(0.16));
+                gp.vline(number.left() + 1.0, number.y_range().shrink(2.0), st(2.0, ACCENT()));
+            }
             gp.text(
                 pos2(gutter.right() - 20.0, cy),
                 Align2::RIGHT_CENTER,
                 (l + 1).to_string(),
                 FontId::new(v.font_size * 0.9, FontFamily::Monospace),
-                if cur { TEXT() } else { TEXT3().gamma_multiply(0.85) },
+                if primary {
+                    ACCENT()
+                } else if cur {
+                    TEXT()
+                } else {
+                    TEXT3().gamma_multiply(0.85)
+                },
             );
             if let Some(_f) = self.fold_at(l) {
                 let folded = self.folds.contains(&l);
@@ -3082,7 +3161,7 @@ impl Editor {
         if v.minimap {
             let mm = Rect::from_min_max(pos2(rect.right() - mini_w, rect.top()), rect.max);
             let mp = ui.painter_at(mm);
-            mp.rect_filled(mm, 0.0, BG0());
+            mp.rect_filled(mm, 0.0, pal::CANVAS());
             mp.vline(mm.left(), mm.y_range(), st(1.0, LINE()));
             let n = disp.len().max(1);
             let scale = (mm.height() / n as f32).min(2.5);
@@ -3099,13 +3178,7 @@ impl Editor {
                         .tokens
                         .get(self.cache.tokens.partition_point(|x| x.1 <= buf.start(l) + (line.len() - t.len())))
                         .map_or(Tok::Text, |x| x.2);
-                    let c = match tok {
-                        Tok::Comment => pal::COMMENT(),
-                        Tok::Pre => pal::PRE(),
-                        Tok::Kw | Tok::Ty => pal::KW(),
-                        _ => TEXT3(),
-                    }
-                    .gamma_multiply(0.6);
+                    let c = highlight::minimap_color(&syntax, tok).gamma_multiply(0.6);
                     let x0 = mm.left() + 6.0 + (ind as f32 * 0.8).min(28.0);
                     let x1 = (x0 + t.chars().count() as f32 * 0.8).min(mm.right() - 4.0);
                     let y = mm.top() + 4.0 + di as f32 * scale;
@@ -3121,7 +3194,10 @@ impl Editor {
             let vh = (text_rect.height() / row_h * scale).max(8.0);
             let vr = Rect::from_min_size(pos2(mm.left() + 1.0, vy0), vec2(mm.width() - 1.0, vh));
             let mr = ui.interact(mm, self.id.with("minimap"), Sense::click_and_drag());
-            mp.rect_filled(vr, 0.0, tint(if mr.hovered() || mr.dragged() { 18 } else { 10 }));
+            mp.rect_filled(vr, 2.0, ACCENT().gamma_multiply(if mr.hovered() || mr.dragged() { 0.16 } else { 0.085 }));
+            mp.vline(vr.left() + 1.0, vr.y_range(), st(2.0, ACCENT().gamma_multiply(0.5)));
+            let caret_y = mm.top() + 4.0 + row_of(ph.h) as f32 * scale;
+            mp.hline(mm.x_range().shrink(6.0), caret_y, st(1.0, if editing { ACCENT() } else { TEXT3().gamma_multiply(0.45) }));
             if mr.drag_started() || mr.clicked() {
                 self.mm_drag = true;
             }
@@ -3168,13 +3244,13 @@ impl Editor {
     }
 }
 
-fn kind_color(k: Kind) -> Color32 {
+fn kind_color(syntax: &pal::Syntax, k: Kind) -> Color32 {
     match k {
-        Kind::Func | Kind::Proto => pal::FUNC(),
-        Kind::Macro => pal::MACRO(),
-        Kind::Struct | Kind::Enum | Kind::Typedef | Kind::Class => pal::TY(),
-        Kind::EnumConst => pal::CONST(),
-        Kind::Var => pal::VAR(),
+        Kind::Func | Kind::Proto => syntax.get(pal::Role::FUNC),
+        Kind::Macro => syntax.get(pal::Role::MACRO),
+        Kind::Struct | Kind::Enum | Kind::Typedef | Kind::Class => syntax.get(pal::Role::TY),
+        Kind::EnumConst => syntax.get(pal::Role::CONST),
+        Kind::Var => syntax.get(pal::Role::VARIABLE),
     }
 }
 
@@ -3335,6 +3411,24 @@ fn vim_keys(e: &Event) -> Vec<crate::vim::VKey> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn focus_cue_tracks_the_window_and_popup_without_taking_focus() {
+        let ctx = egui::Context::default();
+        let editor = egui::Id::new("editor-pane");
+        for focused in [true, false] {
+            let _ = ctx.run(egui::RawInput { focused, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.memory_mut(|m| m.request_focus(editor));
+                    assert_eq!(visible_focus(ui), focused.then_some(editor));
+                    ui.memory_mut(|m| m.open_popup(editor.with("menu")));
+                    assert_eq!(visible_focus(ui), None);
+                    ui.memory_mut(|m| m.close_popup());
+                    assert_eq!(ui.memory(|m| m.focused()), Some(editor));
+                });
+            });
+        }
+    }
+
     fn ed(text: &str) -> (Editor, Buf) {
         let b = Buf::new(text.to_string());
         let e = Editor::new(egui::Id::new("t"), &b);
@@ -3363,9 +3457,9 @@ mod tests {
         let menu = Completion::new(&b, start + "serial.po".len(), Lang::Json, &words, &[]).unwrap();
         assert_eq!(menu.words, ["serial.port-name"]);
         e.replace_at(&mut b, menu.range, menu.words[0].clone(), None, 0.0);
-        assert_eq!(b.text,r#"{"serial.port-name":true,"serial.port-name":false}"#);
+        assert_eq!(b.text, r#"{"serial.port-name":true,"serial.port-name":false}"#);
         let (_, partial) = ed(r#"{"enabled": fa}"#);
-        let c = Completion::new(&partial, partial.text.len()-1, Lang::Json, &words, &[]).unwrap();
+        let c = Completion::new(&partial, partial.text.len() - 1, Lang::Json, &words, &[]).unwrap();
         assert_eq!(c.words, ["false"]);
     }
 

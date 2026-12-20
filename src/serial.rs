@@ -9,7 +9,12 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
-use serialport::{DataBits, FlowControl, Parity, SerialPortType, StopBits};
+pub(crate) mod recovery;
+#[cfg(windows)]
+use serialport::COMPort as NativePort;
+#[cfg(unix)]
+use serialport::TTYPort as NativePort;
+use serialport::{DataBits, FlowControl, Parity, SerialPort, SerialPortType, StopBits};
 
 pub const COMMON_BAUDS: &[u32] = &[
     1200, 2400, 4800, 9600, 14400, 19200, 38400, 57600, 74880, 115200, 230400, 256000, 460800, 500000, 921600, 1000000, 1500000, 2000000, 3000000,
@@ -78,12 +83,13 @@ pub struct PortEntry {
 
 pub enum Cmd {
     Send(Vec<u8>),
-    /// Send once, then publish the actual write to the shared serial log.
+    /// Log this transmission after the transport confirms the write.
     SendObserved(Vec<u8>),
+    Reapply,
     SetDtr(bool),
     SetRts(bool),
     /// MQTT：订阅 / 取消订阅 / 修改发布主题、QoS、保留标志
-    Subscribe(String),
+    Subscribe(String, u8),
     Unsubscribe(String),
     PubOptions(String, u8, bool),
     /// 发送 Break 信号，持续毫秒数
@@ -96,9 +102,11 @@ pub enum Cmd {
 }
 
 pub enum Evt {
+    /// Local FIFO marker for consuming the data already queued at a recording boundary.
+    RecordingBoundary,
     /// (连接代号, 端口名)
     Opened(u64, String),
-    Data(Vec<u8>),
+    Data(u64, Vec<u8>),
     Sent(u64, Vec<u8>),
     /// 一整包数据，带来源标签（MQTT 主题、UDP 对方地址）
     Packet(String, Vec<u8>),
@@ -110,21 +118,45 @@ pub enum Evt {
     Closed(u64, Option<String>),
     /// 输入信号线状态变化：(连接代号, [CTS, DSR, RI, CD])
     Signals(u64, [bool; 4]),
+    LineNotice(u64, String),
     /// 双口监听时第二个串口（B）收到的数据
-    DataB(Vec<u8>),
+    DataB(u64, Vec<u8>),
     AutoBaudProgress(u32),
     AutoBaudDone(Result<(u32, f32), String>),
 }
 
+fn command_line_port_present(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        // Virtual COM drivers may register a DOS device without a serial-class device.
+        let name: Vec<u16> = name.trim_start_matches(r"\\.\").encode_utf16().chain(Some(0)).collect();
+        let mut target = [0u16; 1024];
+        unsafe { windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), target.len() as u32) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(name).exists()
+    }
+}
+
 /// 每秒扫描一次端口，列表有变化才通知 UI（热插拔）。
-pub fn spawn_port_scanner(tx: Sender<Vec<PortEntry>>, ctx: egui::Context) {
+pub fn spawn_port_scanner(extra_port: Option<String>, tx: Sender<Vec<PortEntry>>, ctx: egui::Context) {
     thread::Builder::new()
         .name("port-scan".into())
         .spawn(move || {
             let mut last: Option<Vec<PortEntry>> = None;
             loop {
                 // An enumeration error is not a report that every device disappeared.
-                if let Ok(list) = try_scan_ports() {
+                if let Ok(mut list) = try_scan_ports() {
+                    // Track explicitly requested virtual ports even when the serial class omits them.
+                    if let Some(name) = extra_port.as_ref().filter(|p| command_line_port_present(p)) {
+                        if !list.iter().any(|p| p.name == *name || cfg!(windows) && p.name.eq_ignore_ascii_case(name)) {
+                            list.push(PortEntry {
+                                name: name.clone(),
+                                desc: t("命令行指定").into(),
+                            });
+                        }
+                    }
                     if last.as_ref() != Some(&list) {
                         if tx.send(list.clone()).is_err() {
                             return;
@@ -181,7 +213,7 @@ pub struct Connection {
     pub cmd: Sender<Cmd>,
 }
 
-/// 打开串口并启动收发线程。打开失败直接返回错误。
+/// 启动收发线程。驱动打开结果异步返回 Opened 或 Closed，UI 不等待驱动和占用查询。
 pub fn open(gen: u64, name: &str, cfg: PortConfig, dtr: bool, rts: bool, tx: Sender<Evt>, ctx: egui::Context) -> Result<Connection, String> {
     open_side(gen, name, cfg, dtr, rts, false, tx, ctx)
 }
@@ -192,18 +224,40 @@ pub fn open_side(gen: u64, name: &str, cfg: PortConfig, dtr: bool, rts: bool, si
     if name.starts_with(crate::circuit::simport::PREFIX) {
         return open_sim(gen, name, cfg, side_b, tx, ctx);
     }
-    let mut port = cfg
-        .builder(name)
-        .timeout(Duration::from_millis(20))
-        .open()
-        .map_err(|e| crate::portuse::busy_hint(name, &e.to_string()))?;
-    let _ = port.write_data_terminal_ready(dtr);
-    let _ = port.write_request_to_send(rts);
     let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
     let name = name.to_string();
     thread::Builder::new()
         .name("serial-io".into())
-        .spawn(move || io_loop(gen, port, name, side_b, cmd_rx, tx, ctx))
+        .spawn(move || {
+            let mut port = match cfg.builder(&name).timeout(Duration::from_millis(20)).open_native() {
+                Ok(port) => port,
+                Err(e) => {
+                    let error = crate::portuse::busy_hint(&name, &e.to_string());
+                    let _ = tx.send(Evt::Closed(gen, Some(error)));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            // Unplug, cancel or handoff may have happened while the driver was opening.
+            let first = match cmd_rx.try_recv() {
+                Ok(Cmd::Close) | Err(TryRecvError::Disconnected) => return,
+                Ok(Cmd::Release(done)) => {
+                    drop(port);
+                    let _ = done.send(());
+                    return;
+                }
+                Ok(cmd) => Some(cmd),
+                Err(TryRecvError::Empty) => None,
+            };
+            let mut monitor = recovery::Monitor::new(&port, cfg);
+            if port.write_data_terminal_ready(dtr).is_ok() {
+                monitor.pin(true, dtr);
+            }
+            if port.write_request_to_send(rts).is_ok() {
+                monitor.pin(false, rts);
+            }
+            io_loop(gen, port, name, side_b, cmd_rx, tx, ctx, monitor, first)
+        })
         .map_err(|e| e.to_string())?;
     Ok(Connection { cmd: cmd_tx })
 }
@@ -226,7 +280,7 @@ fn open_sim(gen: u64, name: &str, cfg: PortConfig, side_b: bool, tx: Sender<Evt>
                 match simport::read(&name) {
                     None => break Some(t("仿真串口已移除").to_string()),
                     Some(d) if !d.is_empty() => {
-                        if tx.send(if side_b { Evt::DataB(d) } else { Evt::Data(d) }).is_err() {
+                        if tx.send(if side_b { Evt::DataB(gen, d) } else { Evt::Data(gen, d) }).is_err() {
                             break None;
                         }
                         ctx.request_repaint_after(Duration::from_millis(33));
@@ -260,7 +314,7 @@ fn open_sim(gen: u64, name: &str, cfg: PortConfig, side_b: bool, tx: Sender<Evt>
     Ok(Connection { cmd: cmd_tx })
 }
 
-fn read_signals(port: &mut Box<dyn serialport::SerialPort>) -> [bool; 4] {
+fn read_signals(port: &mut NativePort) -> [bool; 4] {
     [
         port.read_clear_to_send().unwrap_or(false),
         port.read_data_set_ready().unwrap_or(false),
@@ -269,13 +323,19 @@ fn read_signals(port: &mut Box<dyn serialport::SerialPort>) -> [bool; 4] {
     ]
 }
 
-fn io_loop(gen: u64, mut port: Box<dyn serialport::SerialPort>, name: String, side_b: bool, cmd_rx: Receiver<Cmd>, tx: Sender<Evt>, ctx: egui::Context) {
+#[allow(clippy::too_many_arguments)]
+fn io_loop(gen: u64, mut port: NativePort, name: String, side_b: bool, cmd_rx: Receiver<Cmd>, tx: Sender<Evt>, ctx: egui::Context, mut monitor: recovery::Monitor, mut first: Option<Cmd>) {
     let _ = tx.send(Evt::Opened(gen, name));
     ctx.request_repaint();
     let mut buf = vec![0u8; 16 * 1024];
     let mut signals: Option<[bool; 4]> = None;
     let mut sig_at = Instant::now() - Duration::from_secs(1);
     let reason = loop {
+        #[cfg(windows)]
+        if let Some(message) = monitor.poll(&mut port) {
+            let _ = tx.send(Evt::LineNotice(gen, message));
+            ctx.request_repaint();
+        }
         // 输入信号线每 250 ms 看一次，有变化才通知
         if !side_b && sig_at.elapsed() >= Duration::from_millis(250) {
             sig_at = Instant::now();
@@ -290,7 +350,7 @@ fn io_loop(gen: u64, mut port: Box<dyn serialport::SerialPort>, name: String, si
             Ok(0) => {}
             Ok(n) => {
                 let d = buf[..n].to_vec();
-                if tx.send(if side_b { Evt::DataB(d) } else { Evt::Data(d) }).is_err() {
+                if tx.send(if side_b { Evt::DataB(gen, d) } else { Evt::Data(gen, d) }).is_err() {
                     break None;
                 }
                 // 合并重绘：最多约 30 FPS，数据再快界面也不会把 CPU 吃满
@@ -301,7 +361,7 @@ fn io_loop(gen: u64, mut port: Box<dyn serialport::SerialPort>, name: String, si
             Err(e) => break Some(e.to_string()),
         }
         loop {
-            match cmd_rx.try_recv() {
+            match first.take().map_or_else(|| cmd_rx.try_recv(), Ok) {
                 Ok(cmd @ (Cmd::Send(_) | Cmd::SendObserved(_))) => {
                     let (data, observed) = match cmd {
                         Cmd::Send(data) => (data, false),
@@ -320,11 +380,23 @@ fn io_loop(gen: u64, mut port: Box<dyn serialport::SerialPort>, name: String, si
                         ctx.request_repaint_after(Duration::from_millis(33));
                     }
                 }
+                Ok(Cmd::Reapply) => {
+                    let message = match monitor.apply(&mut port) {
+                        Ok(()) => t("已重新应用串口参数").to_owned(),
+                        Err(e) => tf("串口参数恢复失败：{}", &[&e]),
+                    };
+                    let _ = tx.send(Evt::LineNotice(gen, message));
+                    ctx.request_repaint();
+                }
                 Ok(Cmd::SetDtr(v)) => {
-                    let _ = port.write_data_terminal_ready(v);
+                    if port.write_data_terminal_ready(v).is_ok() {
+                        monitor.pin(true, v);
+                    }
                 }
                 Ok(Cmd::SetRts(v)) => {
-                    let _ = port.write_request_to_send(v);
+                    if port.write_request_to_send(v).is_ok() {
+                        monitor.pin(false, v);
+                    }
                 }
                 Ok(Cmd::Break(ms)) => {
                     let _ = port.set_break();
@@ -334,15 +406,19 @@ fn io_loop(gen: u64, mut port: Box<dyn serialport::SerialPort>, name: String, si
                 Ok(Cmd::Pulse(steps)) => {
                     for (dtr, rts, ms) in steps {
                         if let Some(v) = dtr {
-                            let _ = port.write_data_terminal_ready(v);
+                            if port.write_data_terminal_ready(v).is_ok() {
+                                monitor.pin(true, v);
+                            }
                         }
                         if let Some(v) = rts {
-                            let _ = port.write_request_to_send(v);
+                            if port.write_request_to_send(v).is_ok() {
+                                monitor.pin(false, v);
+                            }
                         }
                         thread::sleep(Duration::from_millis(ms.min(5000) as u64));
                     }
                 }
-                Ok(Cmd::Subscribe(_) | Cmd::Unsubscribe(_) | Cmd::PubOptions(..)) => {}
+                Ok(Cmd::Subscribe(..) | Cmd::Unsubscribe(_) | Cmd::PubOptions(..)) => {}
                 Ok(Cmd::Release(done)) => {
                     drop(port);
                     let _ = done.send(());
@@ -492,6 +568,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_serial_port_reports_error_from_worker() {
+        let (tx, rx) = mpsc::channel();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent-device");
+        let _conn = open(42, path.to_str().unwrap(), PortConfig::default(), false, false, tx, Default::default()).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Evt::Closed(42, Some(_)))));
+    }
+
+    #[test]
     fn readable_text_scores_high() {
         assert!(score(b"I (123) wifi: connected\r\n[INFO] boot ok\r\n") > 0.99);
         assert!(score("温度=25.3℃ 正常\r\n".as_bytes()) > 0.99);
@@ -512,17 +597,72 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn reapply_preserves_open_handle_and_rx_across_a_partial_line() {
+        use portable_pty::{native_pty_system, PtySize};
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        let port = pair.master.tty_name().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let conn = open(19, port.to_str().unwrap(), PortConfig::default(), false, false, tx, Default::default()).unwrap();
+        let mut data = vec![];
+        let mut applied = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        writer.write_all(b"+CSQ: 27,").unwrap();
+        conn.cmd.send(Cmd::Reapply).unwrap();
+        let expected = b"+CSQ: 27,99\r\n\x00\xffOK\r\n";
+        while data.len() < expected.len() {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap() {
+                Evt::Data(19, bytes) => data.extend(bytes),
+                Evt::LineNotice(19, msg) => {
+                    assert_eq!(msg, t("已重新应用串口参数"));
+                    assert!(!applied);
+                    applied = true;
+                    writer.write_all(b"99\r\n\x00\xffOK\r\n").unwrap();
+                }
+                Evt::Closed(..) => panic!("unexpected close"),
+                _ => {}
+            }
+        }
+        assert!(applied);
+        assert_eq!(data, expected);
+        conn.cmd.send(Cmd::Close).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn terminal_handoff_releases_the_serial_handle_before_acknowledging() {
         use portable_pty::{native_pty_system, PtySize};
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         let name = pair.master.tty_name().unwrap();
         let name = name.to_str().unwrap();
+        let original = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .filter(|path| path == std::path::Path::new(name))
+            .count();
         let cfg = PortConfig::default();
         let (events, _rx) = mpsc::channel();
         let conn = open(1, name, cfg, false, false, events, Default::default()).unwrap();
         let (done, released) = mpsc::channel();
         conn.cmd.send(Cmd::Release(done)).unwrap();
         released.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(cfg.builder(name).open().is_ok());
+        // The worker must have closed its descriptor before the acknowledgement.
+        // Other tests may fork concurrently. An inherited flock can last until exec.
+        let descriptors = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .filter(|path| path == std::path::Path::new(name))
+            .count();
+        assert_eq!(descriptors, original, "serial worker still owns the PTY");
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            match cfg.builder(name).open() {
+                Ok(_) => break,
+                Err(error) if Instant::now() >= deadline => panic!("failed to reclaim {name}: {error}"),
+                Err(_) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
     }
 }

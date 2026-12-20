@@ -70,6 +70,42 @@ jobs:
           path: dist/${{ matrix.name }}
           if-no-files-found: error
 
+      # Package the exact Windows candidate with its matching manifest.
+      # Tagged releases continue through the existing signing flow below.
+      - name: Prepare Windows update candidate
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $exe = Get-Item 'target/release/qccom.exe'
+          $version = $exe.VersionInfo.ProductVersion
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Missing binary version' }
+          $notesFile = "docs/updates/$version.txt"
+          $notes = if (Test-Path $notesFile) { (Get-Content $notesFile -Raw -Encoding utf8).Trim() } else { "QCCOM $version" }
+          $manifest = [ordered]@{
+            version = $version
+            url = (Get-Content 1.json -Raw -Encoding utf8 | ConvertFrom-Json).url
+            sha256 = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            size = $exe.Length
+            date = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
+            notes = $notes
+            force = $false
+          }
+          New-Item -ItemType Directory -Path candidate | Out-Null
+          Copy-Item $exe.FullName 'candidate/qccom.exe'
+          $manifest | ConvertTo-Json | Set-Content 'candidate/1.json' -Encoding utf8NoBOM
+          $saved = Get-Content 'candidate/1.json' -Raw -Encoding utf8 | ConvertFrom-Json
+          if ((Get-FileHash 'candidate/qccom.exe').Hash -ne $saved.sha256 -or (Get-Item 'candidate/qccom.exe').Length -ne $saved.size) {
+            throw 'Manifest mismatch'
+          }
+          Get-Content 'candidate/1.json' -Encoding utf8
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        with:
+          name: qccom-windows-update
+          path: candidate/
+          if-no-files-found: error
+
       # Each release signing request waits for manual approval in SignPath.
       - name: Version
         id: ver

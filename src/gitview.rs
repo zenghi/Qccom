@@ -17,11 +17,29 @@ use crate::i18n::{t as tr, tf};
 use crate::keymap::Act;
 use crate::theme::*;
 
+mod archive;
+mod diff_ui;
+mod evolution;
+mod inspector;
+mod matrix;
+mod recovery;
+mod registers;
+mod split;
+mod stashes;
+
+use inspector::{Inspector, Tool};
+mod divergence;
+mod history_checkout;
+mod history_compare;
+mod history_ui;
 mod ops;
 mod svn;
 mod watch;
 
-const ROW_H: f32 = 28.0;
+pub(crate) use inspector::Tool as GuideTool;
+pub(crate) use watch::watch_dirs;
+
+const BRANCH_ROW_H: f32 = 28.0;
 const LANE_W: f32 = 14.0;
 const MAX_LANES: usize = 14;
 const PAGE: usize = 1500;
@@ -37,10 +55,6 @@ fn lane_colors() -> [Color32; 8] {
         ink(Color32::from_rgb(0xfb, 0x92, 0x3c)),
         ink(Color32::from_rgb(0x2d, 0xd4, 0xbf)),
     ]
-}
-
-fn lane_col(l: usize) -> Color32 {
-    lane_colors()[l % 8]
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -62,7 +76,10 @@ impl Default for GitSettings {
 }
 
 pub enum GitEvt {
+    TraceSelection,
     Toast(String, Color32),
+    /// 写操作已结束。即使命令报错，索引或工作区也可能已经变化。
+    WorkspaceChanged,
     /// 在代码查看里打开文件（行号从 0 开始）
     OpenFile(PathBuf, usize),
     /// 在 Git 页打开了别的文件夹：代码页跟着换工程
@@ -75,12 +92,14 @@ pub enum GitEvt {
 
 enum Msg {
     Branches(u64, Result<Vec<Branch>, String>),
-    Log(u64, Result<Vec<Commit>, String>),
-    Info(String, Result<CommitInfo, String>),
-    Diff(u64, Result<(String, usize), String>),
+    Log(u64, Result<Vec<Commit>, String>, Option<divergence::Divergence>),
+    Info(String, Result<history_ui::Details, String>),
+    Comparison(u64, Result<(String, git::ComparedFiles), String>),
+    Diff(u64, Result<DiffContent, String>),
     Status(u64, Result<Status, String>),
     SvnStatus(Result<svn::Status, String>),
     SvnCompare(Result<GitEvt, String>),
+    HistoryRefs(String, Result<Vec<Branch>, String>, Option<Status>),
     Checkout(String, Result<String, String>),
     Op(String, Result<String, String>),
     Ops(ops::OpMsg),
@@ -91,11 +110,40 @@ enum Sel {
     None,
     Work,
     Commit(String),
+    Compare(history_compare::Comparison),
     /// 固件体积历史
     Sizes,
 }
 
+// Parse and measure large patches on the same worker that read them.
+struct DiffContent {
+    raw: String,
+    staged_hunks: usize,
+    lines: Vec<DiffLine>,
+    adds: usize,
+    dels: usize,
+    index: diff_ui::PatchIndex,
+}
+
+impl DiffContent {
+    fn prepare((raw, staged_hunks): (String, usize)) -> Self {
+        let lines = git::parse_diff(&raw);
+        let adds = lines.iter().filter(|l| l.kind == DiffKind::Add).count();
+        let dels = lines.iter().filter(|l| l.kind == DiffKind::Del).count();
+        let index = diff_ui::PatchIndex::new(&lines);
+        Self {
+            raw,
+            staged_hunks,
+            lines,
+            adds,
+            dels,
+            index,
+        }
+    }
+}
+
 struct DiffView {
+    scroll_to_blame: bool,
     title: String,
     path: String,
     lang: Lang,
@@ -104,7 +152,8 @@ struct DiffView {
     dels: usize,
     loading: bool,
     err: Option<String>,
-    max_chars: usize,
+    index: diff_ui::PatchIndex,
+    reader: diff_ui::Reader,
     /// 原始 diff 文本（逐块暂存时取补丁用）
     raw: String,
     /// 工作区文件的 diff：可以逐块暂存 / 取消暂存；前 staged_hunks 块是已暂存的
@@ -112,7 +161,14 @@ struct DiffView {
     staged_hunks: usize,
 }
 
+enum HistoryTarget {
+    Branch(Branch),
+    Commit(String),
+}
+
 struct Confirm {
+    input_armed: bool,
+    history_tip: Option<HistoryTarget>,
     title: String,
     body: String,
     ok: String,
@@ -121,6 +177,7 @@ struct Confirm {
 }
 
 pub struct GitView {
+    inspector: Option<Box<Inspector>>,
     pub s: GitSettings,
     ctx: egui::Context,
     root: Option<PathBuf>,
@@ -130,16 +187,19 @@ pub struct GitView {
     rx: Receiver<(u64, Msg)>,
     repo_gen: u64,
     watcher: Option<watch::RepoWatch>,
-    dirty: u8,
-    refresh_at: Option<Instant>,
+    pending_refresh: Option<watch::Pending>,
     fallback_at: Instant,
     status_gen: u64,
+    status_loading: bool,
     branches: Vec<Branch>,
     branches_gen: u64,
+    branches_loading: bool,
+    branches_error: Option<String>,
     status: Option<Arc<Status>>,
     work_filter: String,
     work_groups_open: [bool; 4],
     commits: Vec<Commit>,
+    history_refs: history_ui::RefIndex,
     rows: Vec<GraphRow>,
     graph_w: usize,
     log_gen: u64,
@@ -147,11 +207,14 @@ pub struct GitView {
     loading_log: bool,
     limit: usize,
     scope: Option<Branch>,
+    divergence: Option<divergence::Divergence>,
+    direction: divergence::Direction,
     query: String,
     query_sent: String,
     query_at: Option<Instant>,
     sel: Sel,
-    info: Option<CommitInfo>,
+    blame_target: Option<git::BlameTarget>,
+    info: Option<history_ui::Details>,
     diff: Option<DiffView>,
     diff_gen: u64,
     diff_scroll_id: u64,
@@ -161,8 +224,15 @@ pub struct GitView {
     open_tags: bool,
     branch_filter: String,
     confirm: Option<Confirm>,
+    history_click: Option<(String, Instant)>,
+    compare_anchor: Option<String>,
+    compare_filter: String,
+    history_choices: Vec<Branch>,
+    checkout_error: Option<String>,
+    occupied_worktree: Option<(String, String)>,
     busy: Option<String>,
     scroll_to_sel: bool,
+    show_narrow_commit: bool,
     activated: bool,
     ops: ops::Ops,
     /// 代码页里还没保存的文件（提交前检查用），每帧由 App 更新
@@ -176,6 +246,7 @@ impl GitView {
     pub fn new(s: GitSettings, ctx: egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            inspector: None,
             s,
             ctx,
             root: None,
@@ -185,16 +256,19 @@ impl GitView {
             rx,
             repo_gen: 0,
             watcher: None,
-            dirty: 0,
-            refresh_at: None,
+            pending_refresh: None,
             fallback_at: Instant::now(),
             status_gen: 0,
+            status_loading: false,
             branches: vec![],
             branches_gen: 0,
+            branches_loading: false,
+            branches_error: None,
             status: None,
             work_filter: String::new(),
             work_groups_open: [true; 4],
             commits: vec![],
+            history_refs: Default::default(),
             rows: vec![],
             graph_w: 1,
             log_gen: 0,
@@ -202,10 +276,13 @@ impl GitView {
             loading_log: false,
             limit: PAGE,
             scope: None,
+            divergence: None,
+            direction: Default::default(),
             query: String::new(),
             query_sent: String::new(),
             query_at: None,
             sel: Sel::None,
+            blame_target: None,
             info: None,
             diff: None,
             diff_gen: 0,
@@ -216,8 +293,15 @@ impl GitView {
             open_tags: false,
             branch_filter: String::new(),
             confirm: None,
+            history_click: None,
+            compare_anchor: None,
+            compare_filter: String::new(),
+            history_choices: Vec::new(),
+            checkout_error: None,
+            occupied_worktree: None,
             busy: None,
             scroll_to_sel: false,
+            show_narrow_commit: false,
             activated: false,
             ops: Default::default(),
             unsaved: vec![],
@@ -264,16 +348,25 @@ impl GitView {
     }
 
     fn set_repo(&mut self, root: Option<PathBuf>, svn: bool) {
+        self.blame_target = None;
+        self.inspector = None;
         self.repo_gen += 1;
         self.s.root = root.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        self.show_narrow_commit = false;
         self.root = root;
         self.svn = svn.then(svn::WorkingCopy::default);
         self.err = None;
         self.branches.clear();
+        self.branches_error = None;
+        self.branch_filter.clear();
+        self.open_local = true;
+        self.open_remote = true;
         self.status = None;
         self.work_filter.clear();
         self.work_groups_open = [true; 4];
         self.scope = None;
+        self.divergence = None;
+        self.direction = Default::default();
         self.log_scroll_id += 1;
         self.query.clear();
         self.query_sent.clear();
@@ -283,14 +376,23 @@ impl GitView {
         self.diff = None;
         self.file_sel = None;
         self.commits.clear();
+        self.history_refs = Default::default();
         self.rows.clear();
         self.limit = PAGE;
         self.confirm = None;
+        self.history_click = None;
+        self.compare_anchor = None;
+        self.compare_filter.clear();
+        self.history_choices.clear();
+        self.checkout_error = None;
+        self.occupied_worktree = None;
         self.busy = None;
         self.ops = Default::default();
         self.watcher = None;
-        self.dirty = 0;
-        self.refresh_at = None;
+        self.pending_refresh = None;
+        self.status_loading = false;
+        self.branches_loading = false;
+        self.loading_log = false;
         if self.svn.is_some() {
             self.load_svn();
         } else if let Some(root) = &self.root {
@@ -341,11 +443,36 @@ impl GitView {
         self.refresh_parts(watch::ALL);
     }
 
+    /// Focus and local shell hints use the same queue as OS notifications.
+    /// A hidden Git view waits until it is shown instead of running git on every command.
+    pub(crate) fn request_refresh(&mut self) {
+        if self.watcher.is_some() {
+            let now = Instant::now();
+            let due = watch::Pending::queue(&mut self.pending_refresh, now, watch::ALL);
+            self.ctx.request_repaint_after(due.saturating_duration_since(now));
+        }
+    }
+
+    // A checkout may finish after the user has switched back to the editor.
+    pub(crate) fn poll_pending_operation(&mut self) {
+        if self.busy.is_some() || self.ops.checking {
+            self.poll();
+        }
+    }
+
+    fn finish_write(&mut self) {
+        self.events.push(GitEvt::WorkspaceChanged);
+        self.refresh();
+    }
+
     fn refresh_parts(&mut self, changes: u8) {
-        self.dirty = 0;
-        self.refresh_at = None;
-        self.fallback_at = Instant::now() + Duration::from_secs(3);
-        self.load_status();
+        self.pending_refresh = None;
+        if changes == watch::ALL {
+            self.fallback_at = Instant::now() + Duration::from_secs(3);
+        }
+        if changes & (watch::WORK | watch::REFS) != 0 {
+            self.load_status();
+        }
         if changes & watch::REFS != 0 {
             self.load_branches();
             self.load_log();
@@ -360,35 +487,38 @@ impl GitView {
         let now = Instant::now();
         let changes = watcher.take();
         if changes != 0 {
-            self.dirty |= changes;
-            self.refresh_at.get_or_insert(now + Duration::from_millis(230));
+            watch::Pending::queue(&mut self.pending_refresh, now, changes);
         }
         if !watcher.active() {
             if now >= self.fallback_at {
-                self.dirty |= watch::ALL;
-                self.refresh_at = Some(now);
+                self.pending_refresh = Some(watch::Pending::immediate(now));
             } else {
                 self.ctx.request_repaint_after(self.fallback_at - now);
             }
         }
-        if self.busy.is_none() && !self.ops.checking {
-            if let Some(at) = self.refresh_at {
-                if now >= at {
-                    self.refresh_parts(self.dirty);
-                } else {
-                    self.ctx.request_repaint_after(at - now);
-                }
-            }
+        let Some(batch) = &self.pending_refresh else { return };
+        if now < batch.due {
+            self.ctx.request_repaint_after(batch.due - now);
+            return;
+        }
+        // Every worker wakes us on completion. Avoid launching overlapping
+        // reads that invalidate one another indefinitely on large repositories.
+        let reading_work = self.status_loading || (self.sel == Sel::Work && self.diff.as_ref().is_some_and(|d| d.loading));
+        let reading_refs = batch.changes & watch::REFS != 0 && (self.branches_loading || self.loading_log);
+        if self.busy.is_none() && !self.ops.checking && !reading_work && !reading_refs {
+            self.refresh_parts(batch.changes);
         }
     }
 
     fn load_branches(&mut self) {
+        self.branches_loading = true;
         self.branches_gen += 1;
         let g = self.branches_gen;
         self.spawn(move |r| Msg::Branches(g, git::branches(&r)));
     }
 
     fn load_status(&mut self) {
+        self.status_loading = true;
         self.status_gen += 1;
         let g = self.status_gen;
         self.spawn(move |r| Msg::Status(g, git::status(&r)));
@@ -412,6 +542,7 @@ impl GitView {
     }
 
     fn reset_log(&mut self) {
+        self.history_refs.follow = false;
         self.log_scroll_id += 1;
         self.limit = PAGE;
         self.load_log();
@@ -420,19 +551,66 @@ impl GitView {
     fn load_log(&mut self) {
         self.log_gen += 1;
         self.loading_log = true;
-        let (g, scope, limit, q) = (self.log_gen, self.scope.as_ref().map(|b| b.refname.clone()), self.limit, self.query_sent.clone());
-        self.spawn(move |r| Msg::Log(g, git::log(&r, scope.as_deref(), limit, &q)));
+        if self.scope.as_ref().is_none_or(|b| b.head || b.kind == RefKind::Tag) {
+            self.direction = Default::default();
+            self.divergence = None;
+        }
+        let (g, scope, mode, limit, query) = (self.log_gen, self.scope.clone(), self.direction, self.limit, self.query_sent.clone());
+        self.spawn(move |root| divergence::read_log(&root, g, scope.as_ref(), mode, limit, &query));
     }
 
     fn load_info(&self, hash: &str) {
         let h = hash.to_string();
-        self.spawn(move |r| Msg::Info(h.clone(), git::commit_info(&r, &h)));
+        self.spawn(move |r| Msg::Info(h.clone(), git::commit_info(&r, &h).map(history_ui::Details::new)));
+    }
+
+    /// Navigation only. Never route a blame click through history double-click / checkout.
+    pub fn open_blame(&mut self, target: git::BlameTarget) {
+        let changing = self.root.as_ref() != Some(&target.root) || self.svn.is_some();
+        if self.busy.is_some() || self.ops.checking || self.confirm.is_some() || self.ops.tag_win.is_some() || !self.history_choices.is_empty() || self.occupied_worktree.is_some() {
+            self.toast(t("正在处理"), WARN());
+            return;
+        }
+        if changing && (!self.ops.msg.is_empty() || self.ops.issues.is_some()) {
+            self.toast(t("另一个仓库有未完成的 Git 操作或提交说明，请先处理"), WARN());
+            return;
+        }
+        self.activated = true;
+        if changing {
+            self.set_repo(Some(target.root.clone()), false);
+        }
+        self.show_narrow_commit = true;
+        self.history_click = None;
+        self.scroll_to_sel = true;
+        let hash = target.commit.hash.clone();
+        let path = target.path.clone();
+        let title = format!("{} · {}", &hash[..8], target.commit.subject);
+        self.select_commit(&hash);
+        self.open_diff(title, path.clone(), None, move |root| git::commit_diff(&root, &hash, &path).map(|patch| (patch, 0)));
+        self.blame_target = Some(target);
+        if let Some(d) = self.diff.as_mut() {
+            d.scroll_to_blame = true;
+        }
+    }
+
+    // A line can originate outside the history filter, or before the first loaded page.
+    fn visible_commit(&self, hash: &str) -> Option<&Commit> {
+        self.commits
+            .iter()
+            .find(|c| c.hash == hash)
+            .or_else(|| self.blame_target.as_ref().map(|b| &b.commit).filter(|c| c.hash == hash))
     }
 
     fn select_commit(&mut self, hash: &str) {
+        if self.history_refs.head.and_then(|i| self.commits.get(i)).is_some_and(|c| c.hash == hash) {
+            self.history_refs.seen = Some(hash.to_owned());
+        } else if self.sel != Sel::None {
+            self.history_refs.follow = false;
+        }
         if self.sel == Sel::Commit(hash.into()) {
             return;
         }
+        self.blame_target = None;
         self.sel = Sel::Commit(hash.into());
         self.info = None;
         self.diff = None;
@@ -441,11 +619,13 @@ impl GitView {
     }
 
     fn open_diff(&mut self, title: String, path: String, work: Option<git::StatusFile>, job: impl FnOnce(PathBuf) -> Result<(String, usize), String> + Send + 'static) {
+        self.history_refs.follow = false;
         self.diff_gen += 1;
         self.diff_scroll_id += 1;
         let g = self.diff_gen;
         self.file_sel = Some(path.clone());
         self.diff = Some(DiffView {
+            scroll_to_blame: false,
             title,
             lang: Lang::from_path(Path::new(&path)),
             path,
@@ -454,26 +634,37 @@ impl GitView {
             dels: 0,
             loading: true,
             err: None,
-            max_chars: 0,
+            index: diff_ui::PatchIndex::default(),
+            reader: diff_ui::Reader::default(),
             raw: String::new(),
             work,
             staged_hunks: 0,
         });
-        self.spawn(move |r| Msg::Diff(g, job(r)));
+        self.spawn(move |r| Msg::Diff(g, job(r).map(DiffContent::prepare)));
     }
 
     fn run_op(&mut self, label: String, args: Vec<String>) {
+        self.run_checked_op(label, args, None);
+    }
+
+    fn run_checked_op(&mut self, label: String, args: Vec<String>, history_tip: Option<HistoryTarget>) {
         if self.busy.is_some() || self.ops.checking {
             return;
         }
+        self.checkout_error = None;
         self.busy = Some(label.clone());
+        let unsaved = self.unsaved.clone();
         self.spawn(move |r| {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            let result = git::git(&r, &a);
-            if a.first() == Some(&"switch") {
+            if a.first() == Some(&"checkout") {
+                let result = match history_tip {
+                    Some(HistoryTarget::Branch(tip)) => history_checkout::verify_tip(&r, &tip, &args).and_then(|()| git::switch_at_tip(&r, &a, &unsaved, &tip.hash)),
+                    Some(HistoryTarget::Commit(oid)) => git::switch_at_tip(&r, &a, &unsaved, &oid),
+                    None => git::switch(&r, &a, &unsaved),
+                };
                 Msg::Checkout(label, result)
             } else {
-                Msg::Op(label, result)
+                Msg::Op(label, git::git(&r, &a))
             }
         });
     }
@@ -490,19 +681,29 @@ impl GitView {
             match m {
                 Msg::Branches(g, Ok(branches)) if g == self.branches_gen => {
                     if let Some(scope) = &self.scope {
+                        let was_head = scope.head;
                         self.scope = branches.iter().find(|b| b.refname == scope.refname).cloned();
-                        if self.scope.is_none() {
+                        if self.scope.as_ref().is_none_or(|b| b.head != was_head) {
                             self.load_log();
                         }
                     }
+                    self.branches_loading = false;
+                    self.branches_error = None;
+                    self.history_refs.refresh_branches(&branches, &self.commits);
                     self.branches = branches;
                 }
-                Msg::Branches(g, Err(e)) if g == self.branches_gen => self.err = Some(e),
+                Msg::Branches(g, Err(e)) if g == self.branches_gen => {
+                    self.branches_loading = false;
+                    self.branches_error = Some(e);
+                }
                 Msg::Branches(..) => {}
-                Msg::Status(g, result) if g == self.status_gen => match result {
-                    Ok(status) => self.update_status(status),
-                    Err(e) => self.err = Some(e),
-                },
+                Msg::Status(g, result) if g == self.status_gen => {
+                    self.status_loading = false;
+                    match result {
+                        Ok(status) => self.update_status(status),
+                        Err(e) => self.err = Some(e),
+                    }
+                }
                 Msg::Status(..) => {}
                 Msg::SvnStatus(result) => {
                     if let Some(svn) = &mut self.svn {
@@ -512,13 +713,27 @@ impl GitView {
                 }
                 Msg::SvnCompare(Ok(event)) => self.events.push(event),
                 Msg::SvnCompare(Err(error)) => self.toast(error, ERR()),
-                Msg::Log(g, r) if g == self.log_gen => {
+                Msg::Log(g, r, delta) if g == self.log_gen => {
                     self.loading_log = false;
+                    self.divergence = delta;
+                    if self.divergence.is_none() {
+                        self.direction = Default::default();
+                    }
                     match r {
                         Ok(c) => {
                             self.rows = git::graph(&c);
                             self.graph_w = self.rows.iter().map(|r| r.width).max().unwrap_or(1).clamp(1, MAX_LANES);
+                            self.history_refs.locate_head(&self.branches, &c);
                             self.commits = c;
+                            // A filtered-out commit must not leave a permanent loading panel.
+                            if matches!(&self.sel, Sel::Commit(hash) if self.visible_commit(hash).is_none()) {
+                                self.sel = Sel::None;
+                                self.info = None;
+                                self.diff = None;
+                                self.file_sel = None;
+                                self.show_narrow_commit = false;
+                                self.history_click = None;
+                            }
                             if self.sel == Sel::None {
                                 if let Some(c) = self.commits.first() {
                                     let h = c.hash.clone();
@@ -538,43 +753,78 @@ impl GitView {
                         }
                     }
                 }
+                Msg::Comparison(id, result) => {
+                    let target_label = result.as_ref().ok().map(|(resolved, _)| self.comparison_label(resolved));
+                    if let Sel::Compare(c) = &mut self.sel {
+                        if c.id == id && c.result.is_none() {
+                            c.result = Some(result.map(|(resolved, changes)| {
+                                if c.target == "HEAD" {
+                                    Arc::make_mut(&mut c.labels)[1] = target_label.unwrap_or_default();
+                                }
+                                c.target = resolved;
+                                Arc::new(changes)
+                            }));
+                        }
+                    }
+                }
                 Msg::Diff(g, r) if g == self.diff_gen => {
                     if let Some(d) = self.diff.as_mut() {
                         d.loading = false;
                         match r {
-                            Ok((text, staged_hunks)) => {
+                            Ok(content) => {
                                 d.err = None;
-                                d.staged_hunks = staged_hunks;
-                                d.raw = text;
-                                d.lines = git::parse_diff(&d.raw)
-                                    .into_iter()
-                                    .filter(|l| {
-                                        !(l.kind == DiffKind::Meta && (l.text.starts_with("diff --git") || l.text.starts_with("index ") || l.text.starts_with("--- ") || l.text.starts_with("+++ ")))
-                                    })
-                                    .collect();
-                                d.adds = d.lines.iter().filter(|l| l.kind == DiffKind::Add).count();
-                                d.dels = d.lines.iter().filter(|l| l.kind == DiffKind::Del).count();
-                                d.max_chars = d.lines.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+                                d.staged_hunks = content.staged_hunks;
+                                d.raw = content.raw;
+                                d.lines = content.lines;
+                                d.adds = content.adds;
+                                d.dels = content.dels;
+                                d.index = content.index;
                             }
                             Err(e) => d.err = Some(e),
                         }
                     }
                 }
                 Msg::Diff(..) => {}
+                Msg::HistoryRefs(hash, result, status) => {
+                    // Invalidate both background reads that predate the checkout check.
+                    self.status_gen += 1;
+                    self.status_loading = false;
+                    if let Some(status) = status {
+                        self.update_status(status);
+                    } else {
+                        self.status = None;
+                    }
+                    self.busy = None;
+                    match result {
+                        Ok(branches) => {
+                            self.branches_gen += 1;
+                            self.branches_loading = false;
+                            self.branches_error = None;
+                            self.history_refs.refresh_branches(&branches, &self.commits);
+                            self.branches = branches;
+                            self.resolve_history_checkout(&hash);
+                        }
+                        Err(e) => self.checkout_error = Some(e),
+                    }
+                }
                 Msg::Checkout(label, r) => {
                     self.busy = None;
                     match r {
                         Ok(_) => {
                             // Ignore status and ref reads started before checkout finished.
                             self.repo_gen += 1;
+                            self.compare_anchor = None;
+                            if matches!(self.sel, Sel::Compare(_)) {
+                                self.sel = Sel::None;
+                            }
                             self.scope = None;
                             self.diff = None;
                             self.file_sel = None;
                             self.toast(tf("{} 完成", &[&label]), OK());
                         }
-                        Err(e) => self.toast(tf("{} 失败：{}", &[&label, &friendly_err(&e)]), ERR()),
+                        Err(e) => self.checkout_error = Some(tf("{} 失败：{}", &[&label, &e])),
                     }
-                    self.refresh();
+                    self.finish_write();
                 }
                 Msg::Op(label, r) => {
                     self.busy = None;
@@ -582,11 +832,12 @@ impl GitView {
                         Ok(_) => self.toast(tf("{} 完成", &[&label]), OK()),
                         Err(e) => self.toast(tf("{} 失败：{}", &[&label, &friendly_err(&e)]), ERR()),
                     }
-                    self.refresh();
+                    self.finish_write();
                 }
                 Msg::Ops(m) => self.on_ops(m),
             }
         }
+        self.sync_history_head();
         self.poll_watch();
         // 搜索框停止输入 350ms 后再查
         if let Some(at) = self.query_at {
@@ -615,7 +866,17 @@ impl GitView {
     }
 
     fn ask_checkout(&mut self, b: &Branch) {
-        let (args, target) = git::switch_args(b, &self.branches);
+        let plan = git::switch_args(b, &self.branches);
+        self.ask_checkout_with_args(b, plan, None);
+    }
+
+    fn ask_checkout_with_args(&mut self, b: &Branch, (args, target): (Vec<String>, String), history_tip: Option<Branch>) {
+        if b.kind != RefKind::Tag {
+            if let Some(used) = self.branches.iter().find(|x| x.kind == RefKind::Local && x.name == target && !x.head && !x.worktree.is_empty()) {
+                self.occupied_worktree = Some((target, used.worktree.clone()));
+                return;
+            }
+        }
         let mut body = tf("将当前分支切换到「{}」。", &[&target]);
         if b.kind == RefKind::Remote {
             body.push('\n');
@@ -630,7 +891,14 @@ impl GitView {
             body.push_str("\n\n");
             body.push_str(&tf("工作区有 {} 个未提交的更改。git 会尽量把它们带过去；如果有冲突会拒绝切换，不会丢失修改。", &[&n]));
         }
+        let history_tip = history_tip.map(HistoryTarget::Branch);
+        if history_tip.is_some() && self.status.as_ref().is_some_and(|s| s.files.is_empty()) && !self.unsaved.iter().any(|p| self.root.as_ref().is_some_and(|r| p.starts_with(r))) {
+            self.run_checked_op(tf("切换到 {}", &[&target]), args, history_tip);
+            return;
+        }
         self.confirm = Some(Confirm {
+            input_armed: false,
+            history_tip,
             title: t("切换分支"),
             body,
             ok: t("切换"),
@@ -662,7 +930,11 @@ impl GitView {
                     Act::GitRefresh => self.refresh(),
                     Act::GitFetch => self.run_op(t("拉取"), vec!["fetch".into(), "--all".into(), "--prune".into()]),
                     Act::GitFind => {
-                        let hint = if self.sel == Sel::Work { t("筛选文件名…") } else { t("搜索提交说明…") };
+                        let hint = if matches!(self.sel, Sel::Work | Sel::Compare(_)) {
+                            t("筛选文件名…")
+                        } else {
+                            t("提交说明、author: 或 path:")
+                        };
                         ctx.memory_mut(|m| m.request_focus(egui::Id::new(("search-box", hint.as_str()))));
                     }
                     _ => {}
@@ -674,52 +946,97 @@ impl GitView {
             return;
         }
         let w = ui.available_width();
-        let sidebar = !compact || w > 1100.0;
+        let sidebar = w >= if compact { 1100.0 } else { 960.0 };
         if sidebar {
             egui::SidePanel::left("git-side")
                 .frame(egui::Frame::new().fill(BG1()))
                 .default_width(self.s.side_width)
-                .width_range(220.0..=460.0)
+                .width_range(220.0..=(w * 0.26).clamp(220.0, 460.0))
                 .resizable(true)
                 .show_inside(ui, |ui| {
                     self.s.side_width = ui.available_width();
                     self.side_panel(ui);
                 });
         }
-        let narrow = compact && w <= 760.0;
+        let narrow = w <= 760.0;
         if self.sel != Sel::None && !narrow {
             egui::SidePanel::right("git-detail")
                 .frame(egui::Frame::new().fill(BG1()))
                 .default_width(self.s.detail_width)
-                .width_range(300.0..=760.0)
+                .width_range(300.0..=(ui.available_width() - 310.0).clamp(300.0, 760.0))
                 .resizable(true)
                 .show_inside(ui, |ui| {
                     self.s.detail_width = ui.available_width();
                     match self.sel.clone() {
                         Sel::Work => self.work_panel(ui, false),
                         Sel::Commit(h) => self.commit_panel(ui, &h),
+                        Sel::Compare(c) => self.comparison_panel(ui, c),
                         Sel::Sizes => self.sizes_panel(ui),
                         Sel::None => {}
                     }
                 });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0())).show_inside(ui, |ui| {
+            if !sidebar {
+                ui.horizontal(|ui| {
+                    self.compact_branch_picker(ui);
+                    let head = self.head_name();
+                    let compact_menu = ui.available_width() < 242.;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let menu = if compact_menu { "⋯".to_owned() } else { t("更多 Git 操作") };
+                        ui.menu_button(menu, |ui| {
+                            ui.set_width(270.0);
+                            ui.set_max_height(440.0);
+                            self.side_panel(ui);
+                        })
+                        .response
+                        .on_hover_text(if compact_menu { t("更多 Git 操作") } else { t("全部分支") });
+                        if !head.is_empty() && ui.available_width() > 36. {
+                            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
+                            draw_ref_name(ui.painter(), rect, &head, FontId::monospace(12.), ACCENT());
+                            response.on_hover_text(tf("当前分支：{}", &[&head]));
+                        }
+                    });
+                });
+            }
             if self.diff.is_some() {
                 self.diff_view(ui);
+            } else if narrow && matches!(self.sel, Sel::Compare(_)) {
+                if let Sel::Compare(c) = self.sel.clone() {
+                    self.comparison_panel(ui, c);
+                }
+            } else if narrow && self.sel == Sel::Sizes {
+                if icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
+                    self.show_history();
+                }
+                self.sizes_panel(ui);
+            } else if narrow && self.show_narrow_commit && matches!(self.sel, Sel::Commit(_)) {
+                if icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
+                    self.show_narrow_commit = false;
+                }
+                if let Sel::Commit(hash) = self.sel.clone() {
+                    self.commit_panel(ui, &hash);
+                }
             } else if narrow && self.sel == Sel::Work {
                 self.work_panel(ui, true);
             } else {
-                self.commit_list(ui, !sidebar);
+                self.commit_list(ui, !sidebar, narrow);
             }
         });
+        let had_dialog = self.inspector.is_some() || self.checkout_error.is_some() || self.confirm.is_some() || self.occupied_worktree.is_some() || !self.history_choices.is_empty();
+        self.checkout_error_panel(ctx);
+        self.history_choice_window(ctx);
+        self.occupied_worktree_modal(ctx);
         self.confirm_modal(ctx);
         self.tag_window(ctx);
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
-            if self.confirm.is_some() {
-                self.confirm = None;
-            } else if self.diff.is_some() {
+        if !had_dialog && ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
+            if self.diff.is_some() {
                 self.diff = None;
                 self.file_sel = None;
+            } else if matches!(self.sel, Sel::Compare(_)) {
+                self.finish_comparison();
+            } else {
+                self.compare_anchor = None;
             }
         }
     }
@@ -769,8 +1086,11 @@ impl GitView {
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            ui.label(RichText::new(name.to_uppercase()).font(FontId::new(11.5, bold())).color(TEXT2()))
-                .on_hover_text(root.to_string_lossy());
+            ui.add_sized(
+                vec2((ui.available_width() - 143.0).max(36.0), 24.0),
+                egui::Label::new(RichText::new(name).font(FontId::new(13.0, bold())).color(TEXT())).truncate(),
+            )
+            .on_hover_text(root.to_string_lossy());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
                 if icon_button(ui, Icon::Folder, &t("打开其他仓库"), false).clicked() {
@@ -791,56 +1111,66 @@ impl GitView {
         ui.painter().hline(r.x_range(), r.top() + 3.0, st(1.0, LINE()));
         ui.add_space(10.0);
 
-        // 当前分支卡片
+        // Keep the checkout target separate from the history filter below.
         let head = self.head_name();
-        let hb = self.branches.iter().find(|b| b.head).cloned();
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            let w = ui.available_width() - 10.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(w, 52.0), Sense::hover());
-            let p = ui.painter();
-            p.rect(rect, R_CARD, BG2(), st(1.0, LINE()), egui::StrokeKind::Inside);
-            p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(2.0, 32.0)), 1.0, VIOLET());
-            draw_icon(p, Rect::from_center_size(pos2(rect.left() + 20.0, rect.top() + 18.0), vec2(14.0, 14.0)), Icon::Branch, VIOLET());
-            p.text(
-                pos2(rect.left() + 34.0, rect.top() + 18.0),
-                Align2::LEFT_CENTER,
-                if head.is_empty() { "HEAD" } else { &head },
-                FontId::new(13.5, mono_bold()),
-                TEXT(),
-            );
-            let mut note = match &hb {
-                Some(b) if !b.upstream.is_empty() => {
-                    if b.gone {
-                        tf("上游 {} 已删除", &[&b.upstream])
-                    } else if b.ahead == 0 && b.behind == 0 {
-                        tf("与 {} 同步", &[&b.upstream])
-                    } else {
-                        format!("{}  ↑{} ↓{}", b.upstream, b.ahead, b.behind)
-                    }
-                }
-                Some(_) => t("没有上游分支"),
-                None => t("分离头指针"),
-            };
-            let n = self.dirty_count();
-            if n > 0 {
-                note = format!("{note}  ·  {}", tf("{} 处更改", &[&n]));
-            }
-            p.text(pos2(rect.left() + 34.0, rect.top() + 37.0), Align2::LEFT_CENTER, note, FontId::proportional(11.5), TEXT3());
-        });
-        ui.add_space(8.0);
+        let current = self.branches.iter().find(|b| b.head);
+        let (note, tone) = match current {
+            Some(b) if b.gone => (tf("上游 {} 已删除", &[&b.upstream]), ERR()),
+            Some(b) if b.upstream.is_empty() => (t("没有上游分支"), TEXT3()),
+            Some(b) if b.ahead == 0 && b.behind == 0 => (tf("与 {} 同步", &[&b.upstream]), OK()),
+            Some(b) => (format!("↑{} ↓{}  {}", b.ahead, b.behind, b.upstream), if b.behind > 0 { WARN() } else { OK() }),
+            None if self.branches_loading => (t("加载中…"), TEXT3()),
+            None => (t("分离头指针"), WARN()),
+        };
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.add_sized(
-                vec2(ui.available_width() - 10.0, 24.0),
-                egui::TextEdit::singleline(&mut self.branch_filter).hint_text(t("筛选分支…")).margin(vec2(6.0, 3.0)),
-            );
+            let w = ui.available_width() - 10.0;
+            let (rect, response) = ui.allocate_exact_size(vec2(w, 54.0), if current.is_some() { Sense::click() } else { Sense::hover() });
+            let p = &ui.painter().with_clip_rect(rect);
+            let hot = current.is_some() && (response.hovered() || response.has_focus());
+            glass_surface(p, rect, R_CARD.nw as f32, BG2(), hot);
+            if hot {
+                p.rect_stroke(rect, R_CARD, st(1.0, ACCENT()), egui::StrokeKind::Inside);
+            }
+            let icon = Rect::from_center_size(pos2(rect.left() + 23.0, rect.center().y), vec2(28.0, 28.0));
+            p.rect_filled(icon, R_WIDGET, ACCENT().gamma_multiply(0.12));
+            draw_icon(p, icon.shrink(6.0), Icon::Branch, ACCENT());
+            let label = Rect::from_min_max(rect.min + vec2(46.0, 5.0), rect.max - vec2(10.0, 5.0));
+            let mut name = label;
+            name.max.y = name.min.y + 22.0;
+            if current.is_some() {
+                name.max.x -= 20.0;
+                if name.width() >= 126.0 {
+                    let badge = Rect::from_center_size(pos2(name.right() - 20., name.center().y), vec2(40., 16.));
+                    p.rect_filled(badge, 4., ACCENT().gamma_multiply(0.14));
+                    p.text(badge.center(), Align2::CENTER_CENTER, "HEAD", FontId::new(10.5, mono_bold()), ACCENT());
+                    name.max.x -= 46.;
+                }
+                draw_icon(
+                    p,
+                    Rect::from_center_size(pos2(label.right() - 6.0, name.center().y), vec2(13.0, 13.0)),
+                    Icon::Copy,
+                    if hot { ACCENT() } else { TEXT3() },
+                );
+            }
+            draw_ref_name(p, name, if head.is_empty() { "HEAD" } else { &head }, FontId::new(13.0, mono_bold()), TEXT());
+            p.with_clip_rect(label)
+                .text(pos2(label.left(), rect.bottom() - 17.0), Align2::LEFT_CENTER, &note, FontId::proportional(11.5), tone);
+            let tip = format!("{head}\n{note}");
+            if current.is_some() {
+                let r = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{tip}\n{}", t("复制名称")));
+                if r.clicked() {
+                    ui.ctx().copy_text(head.clone());
+                    self.events.push(GitEvt::Toast(t("已复制"), OK()));
+                }
+            } else {
+                response.on_hover_text(tip);
+            }
         });
-        ui.add_space(6.0);
+        ui.add_space(5.0);
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            // 工作区更改 / 全部提交
             let n = self.dirty_count();
             let r = nav_row(
                 ui,
@@ -864,64 +1194,129 @@ impl GitView {
             if r.clicked() {
                 self.show_history();
             }
-            self.side_extra(ui);
+            if nav_row(ui, Icon::Toolbox, tr("Git 工具"), Some("›".into()), false, VIOLET()).clicked() {
+                self.open_tool(Tool::Home, None);
+                ui.close_menu();
+            }
             ui.add_space(6.0);
-
-            let f = self.branch_filter.to_lowercase();
-            let mut act: Option<(Branch, bool)> = None;
-            for (kind, title) in [(RefKind::Local, t("本地分支")), (RefKind::Remote, t("远程分支")), (RefKind::Tag, t("标签"))] {
-                let list: Vec<&Branch> = self.branches.iter().filter(|b| b.kind == kind && (f.is_empty() || b.name.to_lowercase().contains(&f))).collect();
-                let open = match kind {
-                    RefKind::Local => &mut self.open_local,
-                    RefKind::Remote => &mut self.open_remote,
-                    RefKind::Tag => &mut self.open_tags,
-                };
-                if section_header(ui, &title, list.len(), *open || !f.is_empty()).clicked() {
-                    *open = !*open;
-                }
-                if !*open && f.is_empty() {
-                    continue;
-                }
-                for b in list.iter().take(500) {
-                    let r = branch_row(ui, b, self.scope.as_ref().is_some_and(|s| s.refname == b.refname));
-                    if r.double_clicked() {
-                        act = Some(((*b).clone(), true));
-                    } else if r.clicked() {
-                        act = Some(((*b).clone(), false));
-                    }
-                    r.context_menu(|ui| {
-                        if !b.head && ui.button(t("切换到此分支…")).clicked() {
-                            act = Some(((*b).clone(), true));
-                            ui.close_menu();
-                        }
-                        if ui.button(t("只看此分支的提交")).clicked() {
-                            act = Some(((*b).clone(), false));
-                            ui.close_menu();
-                        }
-                        if ui.button(t("复制名称")).clicked() {
-                            ui.ctx().copy_text(b.name.clone());
-                            ui.close_menu();
-                        }
-                    });
-                }
-                ui.add_space(4.0);
-            }
-            if let Some((b, checkout)) = act {
-                if checkout && !b.head {
-                    self.ask_checkout(&b);
-                } else {
-                    self.scope = Some(b.clone());
-                    self.reset_log();
-                    self.sel = Sel::None;
-                    self.info = None;
-                    self.diff = None;
-                    self.file_sel = None;
-                }
-            }
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                search_box(ui, &mut self.branch_filter, &t("筛选分支…"), (ui.available_width() - 10.0).max(60.0));
+            });
+            ui.add_space(5.0);
+            egui::ScrollArea::vertical().id_salt("git-sidebar-refs").auto_shrink([false, false]).show(ui, |ui| {
+                self.branch_sections(ui, false);
+                self.side_extra(ui);
+            });
         });
     }
 
+    fn branch_sections(&mut self, ui: &mut Ui, picker: bool) {
+        if let Some(error) = &self.branches_error {
+            ui.colored_label(WARN(), error);
+            if ui.small_button(t("刷新")).clicked() {
+                self.load_branches();
+            }
+            if self.branches.is_empty() {
+                return;
+            }
+        } else if self.branches_loading && self.branches.is_empty() {
+            ui.weak(t("加载中…"));
+            return;
+        }
+        let f = self.branch_filter.trim().to_lowercase();
+        let mut act: Option<(Branch, bool)> = None;
+        let mut matches = 0;
+        for (kind, title) in [(RefKind::Local, t("本地分支")), (RefKind::Remote, t("远程分支")), (RefKind::Tag, t("标签"))] {
+            let list: Vec<&Branch> = self.branches.iter().filter(|b| b.kind == kind && (f.is_empty() || b.name.to_lowercase().contains(&f))).collect();
+            matches += list.len();
+            if !f.is_empty() && list.is_empty() {
+                continue;
+            }
+            let open = match kind {
+                RefKind::Local => &mut self.open_local,
+                RefKind::Remote => &mut self.open_remote,
+                RefKind::Tag => &mut self.open_tags,
+            };
+            if section_header(ui, &title, list.len(), *open || !f.is_empty()).clicked() {
+                *open = !*open;
+            }
+            if !*open && f.is_empty() {
+                continue;
+            }
+            if list.is_empty() && self.branches_error.is_none() {
+                if kind == RefKind::Remote {
+                    ui.weak(t("没有已获取的远程分支"));
+                    if ui.add_enabled(self.busy.is_none(), egui::Button::new(t("获取远程分支"))).on_hover_text("git fetch --all").clicked() {
+                        self.run_op(t("获取远程分支"), vec!["fetch".into(), "--all".into()]);
+                    }
+                } else {
+                    ui.weak(t("还没有结果"));
+                }
+                continue;
+            }
+            // Keep the full scroll range, but only construct widgets for visible refs.
+            let stride = BRANCH_ROW_H + ui.spacing().item_spacing.y;
+            let top = ui.next_widget_position().y;
+            let clip = ui.clip_rect();
+            let first = (((clip.top() - top) / stride).floor() as usize).min(list.len());
+            let end = (((clip.bottom() - top) / stride).ceil() as usize).clamp(first, list.len());
+            ui.add_space(first as f32 * stride);
+            ui.skip_ahead_auto_ids(first);
+            for b in &list[first..end] {
+                let r = branch_row(ui, b, self.scope.as_ref().is_some_and(|s| s.refname == b.refname), picker);
+                if self.busy.is_none() && (r.double_clicked() || (picker && r.clicked() && !b.head)) {
+                    act = Some(((*b).clone(), true));
+                } else if r.clicked() && (!picker || b.head) {
+                    act = Some(((*b).clone(), false));
+                }
+                r.context_menu(|ui| {
+                    if !b.head && ui.add_enabled(self.busy.is_none(), egui::Button::new(t("切换到此分支…"))).clicked() {
+                        act = Some(((*b).clone(), true));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("只看此分支的提交")).clicked() {
+                        act = Some(((*b).clone(), false));
+                        ui.close_menu();
+                    }
+                    if ui.button(t("复制名称")).clicked() {
+                        ui.ctx().copy_text(b.name.clone());
+                        ui.close_menu();
+                    }
+                });
+            }
+            let remaining = list.len() - end;
+            ui.add_space(remaining as f32 * stride);
+            ui.skip_ahead_auto_ids(remaining);
+            ui.add_space(4.0);
+        }
+        if !f.is_empty() && matches == 0 {
+            ui.vertical_centered(|ui| ui.weak(t("没有匹配项")));
+        }
+        if let Some((b, checkout)) = act {
+            if picker {
+                ui.close_menu();
+            }
+            if checkout && !b.head {
+                self.ask_checkout(&b);
+            } else {
+                self.show_narrow_commit = false;
+                self.divergence = None;
+                self.direction = Default::default();
+                self.scope = Some(b.clone());
+                self.reset_log();
+                self.sel = Sel::None;
+                self.info = None;
+                self.diff = None;
+                self.file_sel = None;
+            }
+        }
+    }
+
     fn show_work(&mut self) {
+        self.history_refs.follow = false;
+        self.blame_target = None;
+        self.history_click = None;
         if self.sel != Sel::Work {
             self.sel = Sel::Work;
             self.diff = None;
@@ -930,8 +1325,10 @@ impl GitView {
     }
 
     fn show_history(&mut self) {
+        self.history_click = None;
+        self.show_narrow_commit = false;
         let scoped = self.scope.take().is_some();
-        if scoped || matches!(self.sel, Sel::Work | Sel::Sizes) {
+        if scoped || matches!(self.sel, Sel::Work | Sel::Sizes | Sel::Compare(_)) {
             self.sel = Sel::None;
             self.info = None;
         }
@@ -949,7 +1346,19 @@ impl GitView {
 
     // ------------------------------------------------------------ 中间：提交图谱
 
-    fn commit_list(&mut self, ui: &mut Ui, work_button: bool) {
+    fn compact_branch_picker(&mut self, ui: &mut Ui) {
+        ui.menu_button(t("切换分支"), |ui| {
+            ui.set_width(260.0);
+            search_box(ui, &mut self.branch_filter, &t("筛选分支…"), ui.available_width());
+            egui::ScrollArea::vertical().id_salt("git-branch-picker").max_height(280.0).show(ui, |ui| {
+                self.branch_sections(ui, true);
+            });
+        })
+        .response
+        .on_hover_text(self.head_name());
+    }
+
+    fn commit_list(&mut self, ui: &mut Ui, work_button: bool, narrow: bool) {
         if work_button && self.sel != Sel::Work {
             let n = self.dirty_count();
             if nav_row(ui, Icon::Edit, &t("工作区更改"), (n > 0).then(|| n.to_string()), false, WARN()).clicked() {
@@ -957,42 +1366,67 @@ impl GitView {
             }
         }
         // 顶栏
-        let bar = ui.available_rect_before_wrap();
-        let bar = Rect::from_min_size(bar.min, vec2(bar.width(), 44.0));
-        ui.painter().rect_filled(bar, 0.0, BG1());
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, st(1.0, LINE()));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(14.0, 8.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        {
-            let ui = &mut child;
-            ui.label(RichText::new(t("提交历史")).font(FontId::new(14.0, bold())).color(TEXT()));
-            ui.add_space(6.0);
-            if let Some(s) = self.scope.clone() {
-                let r = egui::Frame::new()
-                    .fill(VIOLET().gamma_multiply(0.14))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(egui::Margin { left: 8, right: 4, top: 2, bottom: 2 })
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(RichText::new(&s.name).font(FontId::new(11.5, FontFamily::Monospace)).color(VIOLET()));
-                        ui.add(egui::Button::new(RichText::new("×").color(VIOLET())).frame(false)).on_hover_text(t("显示全部分支")).clicked()
+        egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let stacked = ui.available_width() < 560.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.;
+                let search_width = if stacked { 0. } else { 248. };
+                if self.compare_anchor.is_some() {
+                    // Keep the toolbar and rows in place between choosing A and B.
+                    ui.scope(|ui| {
+                        ui.set_max_width(ui.available_width() - search_width);
+                        self.comparison_banner(ui);
                     });
-                if r.inner {
-                    self.scope = None;
-                    self.reset_log();
+                } else {
+                    let reserve = search_width + 52.;
+                    let title_width = ui.available_width() - reserve - if self.history_refs.head.is_some() { 92. } else { 0. };
+                    if title_width >= 36. {
+                        let title = RichText::new(t("提交历史")).font(FontId::new(14.0, bold())).color(TEXT());
+                        ui.scope(|ui| {
+                            ui.set_max_width(title_width);
+                            ui.add(egui::Label::new(title).truncate());
+                        });
+                    }
+                    let n = self.commits.len();
+                    self.head_controls(ui, reserve);
+                    self.comparison_button(ui);
+                    let available = ui.available_width() - if stacked { 0. } else { 248. };
+                    if available > 32. {
+                        let count = if self.loading_log && n == 0 { t("加载中…") } else { tf("{} 个提交", &[&n]) };
+                        let label = if self.scope.is_none() && available >= 200. {
+                            format!("{}  ·  {count}", t("全部分支"))
+                        } else {
+                            count
+                        };
+                        ui.add_sized(vec2(available.min(215.), 22.), egui::Label::new(RichText::new(label).size(11.5).color(TEXT3())).truncate());
+                    }
                 }
-            } else {
-                ui.label(RichText::new(t("全部分支")).size(12.0).color(TEXT3()));
-            }
-            let n = self.commits.len();
-            ui.label(RichText::new(if self.loading_log && n == 0 { t("加载中…") } else { tf("{} 个提交", &[&n]) }).size(11.5).color(TEXT3()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if search_box(ui, &mut self.query, &t("搜索提交说明…"), 260.0) {
-                    self.query_at = Some(Instant::now());
+                if !stacked {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if search_box(ui, &mut self.query, &t("提交说明、author: 或 path:"), 230.0) {
+                            self.query_at = Some(Instant::now());
+                        }
+                    });
                 }
             });
-        }
-        ui.add_space(44.0);
-
+            if let Some(branch) = self.scope.clone() {
+                ui.horizontal(|ui| {
+                    if ui.small_button("×").on_hover_text(t("显示全部分支")).clicked() {
+                        self.scope = None;
+                        self.reset_log();
+                    }
+                    if !branch.head && ui.add_enabled(self.busy.is_none(), egui::Button::new(t("切换…"))).clicked() {
+                        self.ask_checkout(&branch);
+                    }
+                    ui.add(egui::Label::new(RichText::new(&branch.name).monospace().color(VIOLET())).truncate()).on_hover_text(&branch.name);
+                });
+                self.branch_comparison(ui, &branch);
+            }
+            if stacked && search_box(ui, &mut self.query, &t("提交说明、author: 或 path:"), ui.available_width()) {
+                self.query_at = Some(Instant::now());
+            }
+        });
         if self.commits.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
@@ -1011,12 +1445,12 @@ impl GitView {
         }
 
         // 键盘上下切换提交
-        let sel_idx = match &self.sel {
-            Sel::Commit(h) => self.commits.iter().position(|c| &c.hash == h),
-            _ => None,
-        };
-        if ui.ctx().memory(|m| m.focused().is_none()) && self.confirm.is_none() {
-            let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+        let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+        if (up || down) && ui.ctx().memory(|m| m.focused().is_none()) && self.confirm.is_none() && !self.inspecting() {
+            let sel_idx = match &self.sel {
+                Sel::Commit(h) => self.commits.iter().position(|c| &c.hash == h),
+                _ => None,
+            };
             let next = match (sel_idx, up, down) {
                 (Some(i), true, _) if i > 0 => Some(i - 1),
                 (Some(i), _, true) if i + 1 < self.commits.len() => Some(i + 1),
@@ -1031,77 +1465,53 @@ impl GitView {
         }
 
         let now = now_secs();
-        let gw = 14.0 + self.graph_w as f32 * LANE_W;
+        let layout = history_ui::HistoryLayout::new(ui.available_width(), self.graph_w);
         let mut clicked: Option<usize> = None;
         let mut menu: Option<(usize, u8)> = None;
-        let head_hash = self.branches.iter().find(|b| b.head).map(|b| b.hash.clone()).unwrap_or_default();
+        let mut compare = None;
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("git-log", self.log_scroll_id));
-        if self.scroll_to_sel {
-            self.scroll_to_sel = false;
-            if let Some(i) = match &self.sel {
-                Sel::Commit(h) => self.commits.iter().position(|c| &c.hash == h),
-                _ => None,
-            } {
-                let vh = ui.available_height();
-                let off = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("git-log-off"))).unwrap_or(0.0);
-                let y = i as f32 * ROW_H;
-                if y < off {
-                    sa = sa.vertical_scroll_offset(y);
-                } else if y + ROW_H > off + vh {
-                    sa = sa.vertical_scroll_offset(y + ROW_H - vh);
+        let offset_id = ui.make_persistent_id(("git-log-offset", self.log_scroll_id));
+        let previous = ui.data(|d| d.get_temp::<history_ui::ScrollAnchor>(offset_id)).unwrap_or_default();
+        let offset = previous.offset(&self.commits, layout.height);
+        if (offset - previous.offset_y).abs() > 0.1 {
+            sa = sa.vertical_scroll_offset(offset);
+        }
+        if std::mem::take(&mut self.scroll_to_sel) {
+            if let Sel::Commit(hash) = &self.sel {
+                if let Some(i) = self.commits.iter().position(|c| &c.hash == hash) {
+                    let vh = ui.available_height();
+                    let y = i as f32 * layout.height;
+                    if y < offset || y + layout.height > offset + vh {
+                        sa = sa.vertical_scroll_offset((y + (layout.height - vh) * 0.5).max(0.));
+                    }
                 }
             }
         }
         let total = self.commits.len();
         ui.spacing_mut().item_spacing.y = 0.0; // 行之间不留缝，图谱的线才是连续的
-        let out = sa.show_rows(ui, ROW_H, total, |ui, range| {
-            let w = ui.available_width();
+        let out = sa.show_rows(ui, layout.height, total, |ui, range| {
             for i in range.clone() {
                 let c = &self.commits[i];
-                let g = &self.rows[i];
-                let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
-                let p = ui.painter();
-                let selected = matches!(&self.sel, Sel::Commit(h) if h == &c.hash);
-                if selected {
-                    p.rect_filled(rect, 0.0, ACCENT().gamma_multiply(0.10));
-                    p.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, ACCENT());
-                } else if resp.hovered() {
-                    p.rect_filled(rect, 0.0, tint(6));
-                }
-                draw_graph_row(p, rect, g, c.parents.len() > 1, c.hash.starts_with(&head_hash) && !head_hash.is_empty());
-
-                // 右侧三列：作者、时间、哈希
-                let mono = FontId::new(11.5, FontFamily::Monospace);
-                let hx = rect.right() - 12.0;
-                p.text(pos2(hx, rect.center().y), Align2::RIGHT_CENTER, &c.hash[..7.min(c.hash.len())], mono.clone(), TEXT3());
-                let tx = hx - 72.0;
-                p.text(pos2(tx, rect.center().y), Align2::RIGHT_CENTER, relative(now, c.time), FontId::proportional(11.5), TEXT3());
-                let ax = tx - 92.0;
-                let author_r = Rect::from_min_max(pos2(ax - 110.0, rect.top()), pos2(ax, rect.bottom()));
-                let ap = p.with_clip_rect(author_r);
-                avatar(&ap, pos2(author_r.left() + 9.0, rect.center().y), &c.author, 8.0);
-                ap.text(pos2(author_r.left() + 22.0, rect.center().y), Align2::LEFT_CENTER, &c.author, FontId::proportional(12.0), TEXT2());
-
-                // 引用标签 + 提交说明
-                let sub_r = Rect::from_min_max(pos2(rect.left() + gw, rect.top()), pos2(author_r.left() - 12.0, rect.bottom()));
-                let sp = p.with_clip_rect(sub_r);
-                let mut x = sub_r.left();
-                for r in &c.refs {
-                    x += ref_pill(&sp, pos2(x, rect.center().y), r) + 5.0;
-                }
-                let col = if selected {
-                    TEXT()
-                } else if c.parents.len() > 1 {
-                    TEXT2()
-                } else {
-                    LOG_TEXT()
-                };
-                sp.text(pos2(x + 2.0, rect.center().y), Align2::LEFT_CENTER, &c.subject, FontId::proportional(13.0), col);
-
+                let (resp, pick_a) = self.history_row(ui, i, layout, now);
                 if resp.clicked() {
-                    clicked = Some(i);
+                    if let Some(action) = history_compare::row_action(&c.hash, self.compare_anchor.as_deref(), pick_a) {
+                        compare = Some((c.hash.clone(), action));
+                    } else if resp.double_clicked() && self.history_click.as_ref().is_some_and(|(hash, at)| hash == &c.hash && Instant::now() <= *at) {
+                        menu = Some((i, 2));
+                    } else if !resp.double_clicked() || !matches!(self.sel, Sel::Compare(_)) {
+                        clicked = Some(i);
+                    }
                 }
                 resp.context_menu(|ui| {
+                    if ui.button(tr("浏览此版本")).clicked() {
+                        menu = Some((i, 3));
+                        ui.close_menu();
+                    }
+                    if ui.button(tr("分支修复矩阵")).clicked() {
+                        menu = Some((i, 4));
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     if ui.button(t("复制提交哈希")).clicked() {
                         menu = Some((i, 0));
                         ui.close_menu();
@@ -1110,7 +1520,12 @@ impl GitView {
                         menu = Some((i, 1));
                         ui.close_menu();
                     }
-                    if ui.button(t("检出此提交（分离头指针）…")).clicked() {
+                    ui.separator();
+                    if let Some(action) = history_compare::menu(ui, &c.hash, self.compare_anchor.as_deref()) {
+                        compare = Some((c.hash.clone(), action));
+                    }
+                    ui.separator();
+                    if ui.button(t("检出此提交…")).clicked() {
                         menu = Some((i, 2));
                         ui.close_menu();
                     }
@@ -1122,10 +1537,29 @@ impl GitView {
                 self.load_log();
             }
         });
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("git-log-off"), out.state.offset.y));
+        let anchor = history_ui::ScrollAnchor::new(&self.commits, out.state.offset.y, layout.height);
+        ui.data_mut(|d| d.insert_temp(offset_id, anchor));
         if let Some(i) = clicked {
-            let h = self.commits[i].hash.clone();
-            self.select_commit(&h);
+            let hash = self.commits[i].hash.clone();
+            let delay = Duration::from_secs_f64(ui.ctx().options(|o| o.input_options.max_double_click_delay));
+            self.history_click = Some((hash.clone(), Instant::now() + delay));
+            if narrow {
+                ui.ctx().request_repaint_after(delay);
+            }
+            self.select_commit(&hash);
+        }
+        if let Some((hash, action)) = compare {
+            self.compare_action(hash, action);
+            return;
+        }
+        if menu.is_some() {
+            self.history_click = None;
+        } else if self.history_click.as_ref().is_some_and(|(_, at)| Instant::now() >= *at) {
+            let (hash, _) = self.history_click.take().unwrap();
+            if narrow && self.sel == Sel::Commit(hash) {
+                self.show_narrow_commit = true;
+                ui.ctx().request_repaint();
+            }
         }
         if let Some((i, what)) = menu {
             let c = &self.commits[i];
@@ -1138,15 +1572,9 @@ impl GitView {
                     ui.ctx().copy_text(c.subject.clone());
                     self.toast(t("已复制"), OK());
                 }
+                3 | 4 => self.open_tool(if what == 3 { Tool::Archive } else { Tool::Matrix }, Some(c.hash.clone())),
                 _ => {
-                    let short = c.hash[..8.min(c.hash.len())].to_string();
-                    self.confirm = Some(Confirm {
-                        title: t("检出提交"),
-                        body: tf("把工作区切换到提交 {}（分离头指针），适合查看或调试旧版本。之后可以在左侧双击任意分支切回去。", &[&short]),
-                        ok: t("检出"),
-                        args: vec!["switch".into(), "--detach".into(), c.hash.clone()],
-                        label: tf("检出 {}", &[&short]),
-                    });
+                    self.request_history_checkout(c.hash.clone());
                 }
             }
         }
@@ -1155,7 +1583,7 @@ impl GitView {
     // ------------------------------------------------------------ 右侧：提交详情
 
     fn commit_panel(&mut self, ui: &mut Ui, hash: &str) {
-        let Some(c) = self.commits.iter().find(|c| c.hash == hash).cloned() else {
+        let Some(c) = self.visible_commit(hash).cloned() else {
             ui.add_space(20.0);
             ui.label(RichText::new(t("加载中…")).color(TEXT3()));
             return;
@@ -1164,7 +1592,15 @@ impl GitView {
         let mut open: Option<(String, Option<String>)> = None;
         let mut jump: Option<String> = None;
         let mut cmp: Option<git::FileChange> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let mut compare = None;
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("git-commit-detail");
+        let detail_id = ui.make_persistent_id("git-detail-hash");
+        let key = egui::Id::new(hash);
+        if ui.data(|d| d.get_temp::<egui::Id>(detail_id)) != Some(key) {
+            ui.data_mut(|d| d.insert_temp(detail_id, key));
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
             egui::Frame::new()
                 .inner_margin(egui::Margin {
                     left: 16,
@@ -1180,9 +1616,9 @@ impl GitView {
                         avatar(ui.painter(), r.center(), &c.author, 16.0);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(RichText::new(&c.author).strong().color(TEXT()));
-                            ui.label(RichText::new(format!("{}  ·  {}", absolute(c.time), relative(now, c.time))).size(11.5).color(TEXT3()))
-                                .on_hover_text(&c.email);
+                            ui.add(egui::Label::new(RichText::new(&c.author).strong().color(TEXT())).truncate()).on_hover_text(&c.email);
+                            let time = format!("{}  ·  {}", absolute(c.time), relative(now, c.time));
+                            ui.add(egui::Label::new(RichText::new(&time).size(11.5).color(TEXT3())).truncate()).on_hover_text(time);
                         });
                     });
                     ui.add_space(10.0);
@@ -1193,6 +1629,18 @@ impl GitView {
                             ui.ctx().copy_text(c.hash.clone());
                             self.events.push(GitEvt::Toast(t("已复制"), OK()));
                         }
+                        ui.menu_button(t("比较"), |ui| {
+                            compare = history_compare::menu(ui, hash, self.compare_anchor.as_deref());
+                        });
+                        if icon_button(ui, Icon::Folder, tr("浏览此版本"), false).clicked() {
+                            self.open_tool(Tool::Archive, Some(c.hash.clone()));
+                        }
+                        if icon_button(ui, Icon::Relations, tr("分支修复矩阵"), false).clicked() {
+                            self.open_tool(Tool::Matrix, Some(c.hash.clone()));
+                        }
+                        if ui.small_button(t("检出此提交…")).clicked() {
+                            self.request_history_checkout(c.hash.clone());
+                        }
                         for p in &c.parents {
                             let r = hash_chip(ui, &format!("← {}", &p[..7.min(p.len())]), TEXT3()).on_hover_text(t("父提交，点击跳转"));
                             if r.clicked() {
@@ -1202,15 +1650,10 @@ impl GitView {
                     });
                     if !c.refs.is_empty() {
                         ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for r in &c.refs {
-                                let (rect, _) = ui.allocate_exact_size(vec2(ref_width(ui, r), 20.0), Sense::hover());
-                                ref_pill(ui.painter(), pos2(rect.left(), rect.center().y), r);
-                            }
-                        });
+                        self.history_refs.detail_labels(ui, &c.refs);
                     }
-                    if let Some(info) = &self.info {
-                        let body = info.body.trim();
+                    if let Some(detail) = &self.info {
+                        let body = detail.info.body.trim();
                         let rest = body.strip_prefix(c.subject.trim()).unwrap_or(body).trim();
                         if !rest.is_empty() {
                             ui.add_space(10.0);
@@ -1224,7 +1667,7 @@ impl GitView {
             let r = ui.available_rect_before_wrap();
             ui.painter().hline(r.x_range(), r.top(), st(1.0, LINE()));
             ui.add_space(8.0);
-            let Some(info) = &self.info else {
+            let Some(detail) = &self.info else {
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
                     ui.spinner();
@@ -1232,19 +1675,14 @@ impl GitView {
                 });
                 return;
             };
-            let (adds, dels): (u32, u32) = info.files.iter().fold((0, 0), |a, f| (a.0 + f.adds.unwrap_or(0), a.1 + f.dels.unwrap_or(0)));
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.label(RichText::new(tf("改动的文件  {}", &[&info.files.len()])).font(FontId::new(11.5, bold())).color(TEXT2()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new(format!("−{dels}")).font(FontId::new(11.5, FontFamily::Monospace)).color(ERR()));
-                    ui.label(RichText::new(format!("+{adds}")).font(FontId::new(11.5, FontFamily::Monospace)).color(OK()));
-                });
-            });
+            detail.file_summary(ui);
+            let info = &detail.info;
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            for f in info.files.iter() {
+            let visible = history_ui::visible_files(ui, info.files.len());
+            ui.add_space(visible.start as f32 * history_ui::FILE_HEIGHT);
+            ui.skip_ahead_auto_ids(visible.start);
+            for f in &info.files[visible.clone()] {
                 let active = self.file_sel.as_deref() == Some(f.path.as_str());
                 let r = file_row(ui, f.status, &f.path, f.adds, f.dels, active);
                 if r.clicked() {
@@ -1261,6 +1699,7 @@ impl GitView {
                     }
                 });
             }
+            ui.add_space((info.files.len() - visible.end) as f32 * history_ui::FILE_HEIGHT);
         });
         if let (Some(f), Some(root)) = (cmp, self.root.clone()) {
             // 父提交的版本 ↔ 这个提交的版本；新增 / 删除的一边是空文件
@@ -1280,6 +1719,10 @@ impl GitView {
             } else {
                 self.toast(t("父提交不在当前列表里（可能被筛选掉了）"), WARN());
             }
+        }
+        if let Some(action) = compare {
+            self.compare_action(hash.to_owned(), action);
+            return;
         }
         if let Some((path, _)) = open {
             let title = c.subject.clone();
@@ -1320,7 +1763,8 @@ impl GitView {
                     });
                 });
                 if let Some(s) = &self.status {
-                    ui.label(RichText::new(&s.branch).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT3()));
+                    ui.add(egui::Label::new(RichText::new(&s.branch).font(FontId::new(11.5, FontFamily::Monospace)).color(ACCENT())).truncate())
+                        .on_hover_text(&s.branch);
                 }
             });
         let Some(st_) = self.status.clone() else { return };
@@ -1377,7 +1821,12 @@ impl GitView {
                 for f in files {
                     let conflict = group == 0;
                     let staged = group == 1;
-                    let code = match group { 0 => '!', 1 => f.x, 2 => f.y, _ => '?' };
+                    let code = match group {
+                        0 => '!',
+                        1 => f.x,
+                        2 => f.y,
+                        _ => '?',
+                    };
                     let active = self.file_sel.as_deref() == Some(f.path.as_str());
                     let r = if conflict {
                         file_row(ui, code, &f.path, None, None, active)
@@ -1385,17 +1834,24 @@ impl GitView {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             let w = ui.available_width();
-                            let r = ui.allocate_ui_with_layout(vec2((w - 44.0).max(0.0), 24.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                file_row(ui, code, &f.path, None, None, active)
-                            }).inner;
+                            let r = ui
+                                .allocate_ui_with_layout(vec2((w - 44.0).max(0.0), 24.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    file_row(ui, code, &f.path, None, None, active)
+                                })
+                                .inner;
                             let enabled = self.busy.is_none() && !self.ops.checking;
-                            let button = egui::Button::new(RichText::new(if staged { "−" } else { "+" }).size(16.0))
-                                .frame(false).min_size(vec2(24.0, 22.0));
+                            let tone = if staged { WARN() } else { OK() };
+                            let button = egui::Button::new(RichText::new(if staged { "−" } else { "+" }).font(FontId::new(15.0, mono_bold())).color(tone))
+                                .fill(tone.gamma_multiply(0.11))
+                                .stroke(egui::Stroke::NONE)
+                                .corner_radius(R_WIDGET)
+                                .min_size(vec2(24.0, 20.0));
                             if ui.add_enabled(enabled, button).on_hover_text(t(if staged { "取消暂存" } else { "暂存" })).clicked() {
                                 self.stage_file(f, staged);
                             }
                             r
-                        }).inner
+                        })
+                        .inner
                     };
                     let r = r.on_hover_text(&f.path);
                     if r.clicked() {
@@ -1462,7 +1918,7 @@ impl GitView {
         diff.loading = true;
         self.diff_gen += 1;
         let g = self.diff_gen;
-        self.spawn(move |r| Msg::Diff(g, git::worktree_diff(&r, &file)));
+        self.spawn(move |r| Msg::Diff(g, git::worktree_diff(&r, &file).map(DiffContent::prepare)));
     }
 
     /// 第 k 块的补丁（文件头 + 这一块）
@@ -1525,39 +1981,14 @@ impl GitView {
     }
 
     fn diff_view_inner(&mut self, ui: &mut Ui, hunk_act: &mut Option<(usize, bool)>) {
-        let Some(d) = self.diff.as_ref() else { return };
-        let bar = ui.available_rect_before_wrap();
-        let bar = Rect::from_min_size(bar.min, vec2(bar.width(), 44.0));
-        ui.painter().rect_filled(bar, 0.0, BG1());
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, st(1.0, LINE()));
-        let mut back = false;
-        let mut to_code: Option<usize> = None;
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 8.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        {
-            let ui = &mut child;
-            if icon_button(ui, Icon::Back, &t("返回提交列表  Esc"), false).clicked() {
-                back = true;
-            }
-            ui.add_space(4.0);
-            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            file_badge(ui.painter(), r.center(), &d.path);
-            let (dir, name) = match d.path.rsplit_once('/') {
-                Some((a, b)) => (format!("{a}/"), b.to_string()),
-                None => (String::new(), d.path.clone()),
-            };
-            ui.label(RichText::new(name).strong().color(TEXT()));
-            ui.label(RichText::new(dir).size(11.5).color(TEXT3()));
-            ui.add_space(6.0);
-            ui.label(RichText::new(format!("+{}", d.adds)).font(FontId::new(12.0, FontFamily::Monospace)).color(OK()));
-            ui.label(RichText::new(format!("−{}", d.dels)).font(FontId::new(12.0, FontFamily::Monospace)).color(ERR()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Code, &t("在代码查看中打开"), false).clicked() {
-                    to_code = Some(d.lines.iter().find_map(|l| (l.kind != DiffKind::Ctx).then_some(l.new).flatten()).unwrap_or(1) as usize);
-                }
-                ui.label(RichText::new(crate::app::truncate(&d.title, 60)).size(11.5).color(TEXT3()));
-            });
-        }
-        ui.add_space(44.0);
+        let Some(d) = self.diff.as_mut() else { return };
+        let trace = self
+            .blame_target
+            .as_ref()
+            .filter(|target| matches!(&self.sel, Sel::Commit(hash) if hash == &target.commit.hash) && d.path == target.path && d.work.is_none());
+        let mut to_code = None;
+        let comparison = matches!(self.sel, Sel::Compare(_));
+        let back = d.title_bar(ui, comparison, trace.map(|t| t.line), &mut to_code);
         if d.loading && d.lines.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| ui.spinner());
@@ -1568,87 +1999,10 @@ impl GitView {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| ui.label(RichText::new(t("没有文本差异（可能是二进制文件或只改了权限）")).color(TEXT3())));
         } else {
-            let font = FontId::new(12.5, FontFamily::Monospace);
-            let cw = ui.fonts(|f| f.layout_no_wrap("0".repeat(100), font.clone(), TEXT()).size().x / 100.0);
-            let lh = 19.0;
-            let gutter = 92.0;
-            let width = (gutter + 24.0 + d.max_chars as f32 * cw + 40.0).max(ui.available_width());
-            let lang = d.lang;
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::both()
-                .auto_shrink([false, false])
-                .id_salt(("git-diff", self.diff_scroll_id))
-                .show_rows(ui, lh, d.lines.len(), |ui, range| {
-                    for i in range {
-                        let l = &d.lines[i];
-                        let (rect, resp) = ui.allocate_exact_size(vec2(width, lh), Sense::click());
-                        let p = ui.painter();
-                        let (bg, mark, mcol) = match l.kind {
-                            DiffKind::Add => (OK().gamma_multiply(0.10), "+", OK()),
-                            DiffKind::Del => (ERR().gamma_multiply(0.10), "−", ERR()),
-                            DiffKind::Hunk => (VIOLET().gamma_multiply(0.08), "", VIOLET()),
-                            _ => (Color32::TRANSPARENT, "", TEXT3()),
-                        };
-                        p.rect_filled(rect, 0.0, bg);
-                        let gr = Rect::from_min_size(rect.min, vec2(gutter, lh));
-                        p.rect_filled(gr, 0.0, if matches!(l.kind, DiffKind::Add | DiffKind::Del) { bg } else { BG1() });
-                        if matches!(l.kind, DiffKind::Add | DiffKind::Del) {
-                            p.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, lh)), 0.0, mcol);
-                        }
-                        let nf = FontId::new(11.0, FontFamily::Monospace);
-                        if let Some(o) = l.old {
-                            p.text(pos2(rect.left() + 40.0, rect.center().y), Align2::RIGHT_CENTER, o.to_string(), nf.clone(), TEXT3());
-                        }
-                        if let Some(n) = l.new {
-                            p.text(pos2(rect.left() + 82.0, rect.center().y), Align2::RIGHT_CENTER, n.to_string(), nf, TEXT3());
-                        }
-                        p.text(pos2(rect.left() + gutter + 8.0, rect.center().y), Align2::LEFT_CENTER, mark, font.clone(), mcol);
-                        let tx = pos2(rect.left() + gutter + 24.0, rect.top() + 2.0);
-                        match l.kind {
-                            DiffKind::Hunk | DiffKind::Meta => {
-                                p.text(
-                                    pos2(tx.x, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    &l.text,
-                                    font.clone(),
-                                    if l.kind == DiffKind::Hunk { VIOLET().gamma_multiply(0.9) } else { TEXT3() },
-                                );
-                                // 工作区 diff：每块右边一个「暂存此块 / 取消暂存此块」
-                                if l.kind == DiffKind::Hunk && d.work.is_some() {
-                                    let k = d.lines[..i].iter().filter(|x| x.kind == DiffKind::Hunk).count();
-                                    let staged = k < d.staged_hunks;
-                                    let label = if staged { t("取消暂存此块") } else { t("暂存此块") };
-                                    let vis = ui.clip_rect().right().min(rect.right());
-                                    let g = p.layout_no_wrap(label.to_string(), FontId::proportional(11.5), ACCENT());
-                                    let br = Rect::from_min_max(pos2(vis - g.size().x - 26.0, rect.top() + 1.0), pos2(vis - 8.0, rect.bottom() - 1.0));
-                                    let r = ui.interact(br, ui.id().with(("hunk", i)), Sense::click());
-                                    let p = ui.painter();
-                                    p.rect_filled(br, 9.0, if r.hovered() { ACCENT().gamma_multiply(0.22) } else { ACCENT().gamma_multiply(0.10) });
-                                    p.galley(br.center() - g.size() / 2.0, g, ACCENT());
-                                    if staged {
-                                        p.text(pos2(tx.x - 14.0, rect.center().y), Align2::CENTER_CENTER, "●", FontId::proportional(8.0), OK());
-                                    }
-                                    if r.clicked() {
-                                        *hunk_act = Some((k, staged));
-                                    }
-                                }
-                            }
-                            _ => {
-                                let text = l.text.replace('\t', "    ");
-                                let g = ui.fonts(|f| f.layout_job(highlight::layout(&text, lang, font.clone())));
-                                p.galley(tx, g, TEXT());
-                            }
-                        }
-                        if resp.double_clicked() {
-                            if let Some(n) = l.new {
-                                to_code = Some(n as usize);
-                            }
-                        }
-                        if resp.hovered() {
-                            p.rect_stroke(rect, 0.0, st(1.0, tint(10)), egui::StrokeKind::Inside);
-                        }
-                    }
-                });
+            d.body(ui, self.diff_scroll_id, trace.map(|t| t.line), comparison, &mut to_code, hunk_act);
+        }
+        if let Some(panel) = d.reader.register_request.take() {
+            self.inspector = Some(Box::new(Inspector::Registers(panel)));
         }
         let path = d.path.clone();
         if back {
@@ -1656,19 +2010,58 @@ impl GitView {
             self.file_sel = None;
         }
         if let (Some(line), Some(root)) = (to_code, &self.root) {
-            let p = root.join(&path);
+            let (p, row) = if let Some(t) = trace {
+                (t.current_path.clone(), if line == t.line as usize { t.current_line } else { line.saturating_sub(1) })
+            } else {
+                (root.join(&path), line.saturating_sub(1))
+            };
             if p.exists() {
-                self.events.push(GitEvt::OpenFile(p, line.saturating_sub(1)));
+                self.events.push(GitEvt::OpenFile(p, row));
             } else {
                 self.toast(t("文件在工作区里已不存在"), WARN());
             }
         }
     }
 
+    fn occupied_worktree_modal(&mut self, ctx: &egui::Context) {
+        let Some((branch, path)) = &self.occupied_worktree else { return };
+        let mut refresh = false;
+        let mut close = false;
+        let dialog = egui::Modal::new(egui::Id::new("git-occupied-worktree")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading(branch.as_str());
+            ui.label(tf("该分支已在工作树 {} 中使用。可打开该目录继续工作，或先在其中切换到其他分支。", &[path]));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(t("复制路径")).clicked() {
+                    ctx.copy_text(path.clone());
+                }
+                if ui.button(t("刷新")).clicked() {
+                    refresh = true;
+                }
+                if ui.button(t("关闭")).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if refresh || close || dialog.should_close() {
+            self.occupied_worktree = None;
+        }
+        if refresh {
+            self.load_branches();
+        }
+    }
+
     fn confirm_modal(&mut self, ctx: &egui::Context) {
-        let Some(c) = &self.confirm else { return };
+        let Some(c) = &mut self.confirm else { return };
+        // A chooser can open this confirmation during the same input pass.
+        // Accept actions only after the opening gesture (including key repeat) has ended.
+        let armed = c.input_armed;
+        if !armed {
+            c.input_armed = ctx.input(|i| !i.pointer.any_down() && [Key::Enter, Key::Space, Key::Escape].iter().all(|&key| !i.key_down(key)));
+        }
         let mut done: Option<bool> = None;
-        egui::Modal::new(egui::Id::new("git-confirm"))
+        let dialog = egui::Modal::new(egui::Id::new("git-confirm"))
             .frame(egui::Frame::popup(&ctx.style()).inner_margin(egui::Margin::same(20)).corner_radius(R_CARD))
             .show(ctx, |ui| {
                 ui.set_width(420.0);
@@ -1695,10 +2088,17 @@ impl GitView {
                     }
                 });
             });
+        let dismiss = dialog.should_close();
+        if !armed {
+            return;
+        }
+        if dismiss {
+            done = Some(false);
+        }
         match done {
             Some(true) => {
                 let c = self.confirm.take().unwrap();
-                self.run_op(c.label, c.args);
+                self.run_checked_op(c.label, c.args, c.history_tip);
             }
             Some(false) => self.confirm = None,
             None => {}
@@ -1708,13 +2108,15 @@ impl GitView {
 
 // ---------------------------------------------------------------- 绘制
 
-fn draw_graph_row(p: &egui::Painter, rect: Rect, g: &GraphRow, merge: bool, head: bool) {
-    let x = |l: usize| rect.left() + 14.0 + l.min(MAX_LANES - 1) as f32 * LANE_W;
+fn draw_graph_row(p: &egui::Painter, rect: Rect, g: &GraphRow, merge: bool, head: bool, active: bool, step: f32) {
+    let x = |l: usize| rect.left() + 15.0 + l.min(MAX_LANES - 1) as f32 * step;
+    let palette = lane_colors();
+    let lane_col = |lane: usize| palette[lane % palette.len()];
     let (y0, yc, y1) = (rect.top(), rect.center().y, rect.bottom());
-    let w = 1.6;
+    let w = if active { 2.25 } else { 1.7 };
     for &l in &g.pass {
         if l < MAX_LANES {
-            p.vline(x(l), egui::Rangef::new(y0, y1), st(w, lane_col(l).gamma_multiply(0.85)));
+            p.vline(x(l), egui::Rangef::new(y0, y1), st(1.7, lane_col(l).gamma_multiply(0.68)));
         }
     }
     let curve = |a: egui::Pos2, b: egui::Pos2, col: Color32| {
@@ -1738,7 +2140,11 @@ fn draw_graph_row(p: &egui::Painter, rect: Rect, g: &GraphRow, merge: bool, head
         curve(pos2(x(g.lane), yc), pos2(x(l), y1), col.gamma_multiply(0.85));
     }
     let c = pos2(x(g.lane), yc);
-    let col = lane_col(g.lane);
+    let col = if head { ACCENT() } else { lane_col(g.lane) };
+    if active {
+        p.circle_filled(c, 9.0, col.gamma_multiply(0.19));
+        p.circle_stroke(c, 8.5, st(1.0, col.gamma_multiply(0.42)));
+    }
     if head {
         p.circle(c, 6.5, BG0(), st(2.0, col));
         p.circle_filled(c, 3.0, col);
@@ -1747,53 +2153,6 @@ fn draw_graph_row(p: &egui::Painter, rect: Rect, g: &GraphRow, merge: bool, head
     } else {
         p.circle(c, 4.5, col, st(2.0, BG0()));
     }
-}
-
-/// 解析 git log 的 %D：HEAD -> main / origin/main / tag: v1.0
-fn ref_style(r: &str) -> (String, Color32, bool) {
-    if let Some(b) = r.strip_prefix("HEAD -> ") {
-        (b.to_string(), ACCENT(), true)
-    } else if r == "HEAD" {
-        ("HEAD".into(), ACCENT(), true)
-    } else if let Some(t) = r.strip_prefix("tag: ") {
-        (t.to_string(), WARN(), false)
-    } else if r.contains('/') {
-        (r.to_string(), VIOLET(), false)
-    } else {
-        (r.to_string(), OK(), false)
-    }
-}
-
-fn ref_width(ui: &Ui, r: &str) -> f32 {
-    let (s, ..) = ref_style(r);
-    ui.fonts(|f| f.layout_no_wrap(s, FontId::new(11.0, FontFamily::Monospace), TEXT()).size().x) + 18.0
-}
-
-/// 画一个引用标签，返回宽度
-fn ref_pill(p: &egui::Painter, left_center: egui::Pos2, r: &str) -> f32 {
-    let (s, col, head) = ref_style(r);
-    let tag = r.starts_with("tag: ");
-    let g = p.layout_no_wrap(s, FontId::new(11.0, FontFamily::Monospace), if head { ON_ACCENT() } else { col });
-    let w = g.size().x + if tag { 18.0 } else { 14.0 };
-    let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(w, 18.0));
-    if head {
-        p.rect_filled(rect, CornerRadius::same(9), col);
-    } else {
-        p.rect(rect, CornerRadius::same(9), col.gamma_multiply(0.13), st(1.0, col.gamma_multiply(0.45)), egui::StrokeKind::Inside);
-    }
-    let mut tx = rect.left() + 7.0;
-    if tag {
-        // 小标签图标：一个菱形点
-        let c = pos2(rect.left() + 8.0, rect.center().y);
-        p.add(egui::Shape::convex_polygon(
-            vec![c + vec2(0.0, -3.0), c + vec2(3.0, 0.0), c + vec2(0.0, 3.0), c + vec2(-3.0, 0.0)],
-            col,
-            egui::Stroke::NONE,
-        ));
-        tx += 5.0;
-    }
-    p.galley(pos2(tx, rect.center().y - g.size().y / 2.0), g, col);
-    w
 }
 
 fn avatar(p: &egui::Painter, c: egui::Pos2, name: &str, r: f32) {
@@ -1812,7 +2171,27 @@ fn search_box(ui: &mut Ui, v: &mut String, hint: &str, w: f32) -> bool {
     ui.painter()
         .rect(rect, R_WIDGET, BG2(), st(1.0, if focused { ACCENT().gamma_multiply(0.7) } else { LINE() }), egui::StrokeKind::Inside);
     draw_icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), vec2(13.0, 13.0)), Icon::Search, TEXT3());
-    let inner = Rect::from_min_max(pos2(rect.left() + 28.0, rect.top()), pos2(rect.right() - 6.0, rect.bottom()));
+    let mut cleared = false;
+    let mut right = rect.right() - 6.0;
+    if !v.is_empty() && w >= 88.0 {
+        let clear = Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(22.0, 22.0));
+        let button = ui
+            .interact(clear, id.with("clear"), Sense::click())
+            .on_hover_text(t("清空搜索"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hot = button.hovered() || button.has_focus();
+        if hot {
+            ui.painter().rect_filled(clear, R_WIDGET, BG3());
+        }
+        draw_icon(ui.painter(), clear.shrink(5.0), Icon::Close, if hot { TEXT() } else { TEXT3() });
+        if button.clicked() {
+            v.clear();
+            ui.memory_mut(|m| m.request_focus(id));
+            cleared = true;
+        }
+        right = clear.left() - 3.0;
+    }
+    let inner = Rect::from_min_max(pos2(rect.left() + 28.0, rect.top()), pos2(right, rect.bottom()));
     let r = ui.put(
         inner,
         egui::TextEdit::singleline(v)
@@ -1822,7 +2201,7 @@ fn search_box(ui: &mut Ui, v: &mut String, hint: &str, w: f32) -> bool {
             .vertical_align(egui::Align::Center)
             .margin(vec2(0.0, 5.0)),
     );
-    r.changed()
+    cleared || r.changed()
 }
 
 fn hash_chip(ui: &mut Ui, s: &str, col: Color32) -> egui::Response {
@@ -1838,15 +2217,23 @@ fn hash_chip(ui: &mut Ui, s: &str, col: Color32) -> egui::Response {
     r
 }
 
+fn list_selection(p: &egui::Painter, rect: Rect, response: &egui::Response, active: bool, color: Color32) {
+    let bounds = rect.shrink2(vec2(4.0, 1.0));
+    if active {
+        p.rect_filled(bounds, R_WIDGET, color.gamma_multiply(if response.hovered() { 0.19 } else { 0.13 }));
+        p.rect_filled(Rect::from_min_size(bounds.min + vec2(1.0, 4.0), vec2(2.5, bounds.height() - 8.0)), 2.0, color);
+    } else if response.hovered() {
+        p.rect_filled(bounds, R_WIDGET, tint(12));
+    }
+    if response.has_focus() {
+        p.rect_stroke(bounds, R_WIDGET, st(1.0, color), egui::StrokeKind::Inside);
+    }
+}
+
 fn nav_row(ui: &mut Ui, icon: Icon, label: &str, badge: Option<String>, active: bool, col: Color32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
     let p = ui.painter();
-    if active {
-        p.rect_filled(r, 0.0, ACCENT().gamma_multiply(0.10));
-        p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, ACCENT());
-    } else if resp.hovered() {
-        p.rect_filled(r, 0.0, tint(7));
-    }
+    list_selection(p, r, &resp, active, ACCENT());
     draw_icon(
         p,
         Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(14.0, 14.0)),
@@ -1875,33 +2262,55 @@ fn nav_row(ui: &mut Ui, icon: Icon, label: &str, badge: Option<String>, active: 
 fn section_header(ui: &mut Ui, title: &str, n: usize, open: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     let p = ui.painter();
-    chevron(p, pos2(r.left() + 14.0, r.center().y), open, TEXT3());
-    p.text(
+    let hot = resp.hovered() || resp.has_focus();
+    if hot {
+        p.rect_filled(r.shrink2(vec2(4.0, 1.0)), R_WIDGET, tint(12));
+    }
+    chevron(p, pos2(r.left() + 14.0, r.center().y), open, if hot { ACCENT() } else { TEXT3() });
+    let count = p.layout_no_wrap(n.to_string(), FontId::new(10.5, mono_bold()), TEXT2());
+    let badge = Rect::from_center_size(pos2(r.right() - 19.0 - count.size().x * 0.5, r.center().y), vec2(count.size().x + 12.0, 16.0));
+    p.rect_filled(badge, R_WIDGET, BG3());
+    p.galley(badge.center() - count.size() * 0.5, count, TEXT2());
+    let label = p.with_clip_rect(Rect::from_min_max(r.min, pos2(badge.left() - 5.0, r.bottom()))).text(
         pos2(r.left() + 26.0, r.center().y),
         Align2::LEFT_CENTER,
-        title.to_uppercase(),
-        FontId::new(11.0, bold()),
-        if resp.hovered() { TEXT() } else { TEXT2() },
+        title,
+        FontId::new(11.5, bold()),
+        if hot { TEXT() } else { TEXT2() },
     );
-    p.text(
-        pos2(r.right() - 14.0, r.center().y),
-        Align2::RIGHT_CENTER,
-        n.to_string(),
-        FontId::new(11.0, FontFamily::Monospace),
-        TEXT3(),
-    );
-    resp
+    if label.right() + 20.0 < badge.left() {
+        p.hline((label.right() + 10.0)..=(badge.left() - 8.0), r.center().y, st(1.0, LINE()));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn branch_row(ui: &mut Ui, b: &Branch, active: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-    let p = ui.painter();
-    if active {
-        p.rect_filled(r, 0.0, VIOLET().gamma_multiply(0.12));
-        p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, VIOLET());
-    } else if resp.hovered() {
-        p.rect_filled(r, 0.0, tint(7));
+/// Keep the remote prefix and the distinguishing suffix when a ref is too long.
+fn draw_ref_name(p: &egui::Painter, rect: Rect, name: &str, font: FontId, color: Color32) {
+    if rect.width() <= 0.0 {
+        return;
     }
+    let mut galley = p.layout_no_wrap(name.to_owned(), font.clone(), color);
+    if galley.size().x > rect.width() && !galley.rows.is_empty() {
+        let glyphs = &galley.rows[0].glyphs;
+        let budget = (rect.width() - p.layout_no_wrap("…".into(), font.clone(), color).size().x - 2.0).max(0.0);
+        let prefix = glyphs.iter().take_while(|g| g.max_x() <= budget * 0.4).count();
+        let used = glyphs.get(..prefix).and_then(|s| s.last()).map_or(0.0, |g| g.max_x());
+        let suffix = glyphs.partition_point(|g| g.pos.x < galley.size().x - (budget - used));
+        let short: String = glyphs[..prefix]
+            .iter()
+            .map(|g| g.chr)
+            .chain(std::iter::once('…'))
+            .chain(glyphs[suffix..].iter().map(|g| g.chr))
+            .collect();
+        galley = p.layout_no_wrap(short, font, color);
+    }
+    p.with_clip_rect(rect).galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, color);
+}
+
+fn branch_row(ui: &mut Ui, b: &Branch, active: bool, picker: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), BRANCH_ROW_H), Sense::click());
+    let p = ui.painter();
+    list_selection(p, r, &resp, active, VIOLET());
     let x = r.left() + 30.0;
     let ic = Rect::from_center_size(pos2(x, r.center().y), vec2(13.0, 13.0));
     let col = match b.kind {
@@ -1935,14 +2344,22 @@ fn branch_row(ui: &mut Ui, b: &Branch, active: bool) -> egui::Response {
             if n > 0 {
                 let g = p.layout_no_wrap(format!("{arrow}{n}"), small.clone(), c);
                 let br = Rect::from_min_max(pos2(right - g.size().x - 10.0, r.center().y - 8.0), pos2(right, r.center().y + 8.0));
+                if br.left() < x + 78. {
+                    continue;
+                }
                 p.rect_filled(br, CornerRadius::same(8), c.gamma_multiply(0.14));
                 p.galley(br.center() - g.size() / 2.0, g, c);
                 right = br.left() - 4.0;
             }
         }
-        if b.ahead == 0 && b.behind == 0 {
+        if b.head && right - x >= 140. {
+            let badge = Rect::from_center_size(pos2(right - 20., r.center().y), vec2(40., 16.));
+            p.rect_filled(badge, 4., ACCENT().gamma_multiply(0.14));
+            p.text(badge.center(), Align2::CENTER_CENTER, "HEAD", FontId::new(10.5, mono_bold()), ACCENT());
+            right -= 46.;
+        } else if b.ahead == 0 && b.behind == 0 && b.time > 0 {
             let g = p.layout_no_wrap(relative(now_secs(), b.time), FontId::proportional(10.5), TEXT3());
-            if resp.hovered() || active {
+            if right - g.size().x - x >= 134.0 {
                 right -= g.size().x;
                 p.galley(pos2(right, r.center().y - g.size().y / 2.0), g, TEXT3());
                 right -= 8.0;
@@ -1950,14 +2367,63 @@ fn branch_row(ui: &mut Ui, b: &Branch, active: bool) -> egui::Response {
         }
     }
     let name_r = Rect::from_min_max(pos2(x + 12.0, r.top()), pos2(right, r.bottom()));
-    let np = p.with_clip_rect(name_r);
     let font = if b.head { FontId::new(12.5, mono_bold()) } else { FontId::new(12.5, FontFamily::Monospace) };
-    np.text(pos2(name_r.left(), r.center().y), Align2::LEFT_CENTER, &b.name, font, if b.head { TEXT() } else { TEXT2() });
+    draw_ref_name(
+        p,
+        name_r,
+        &b.name,
+        font,
+        if b.head {
+            ACCENT()
+        } else if active || resp.hovered() {
+            TEXT()
+        } else {
+            TEXT2()
+        },
+    );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let tip = format!("{}\n{} · {}\n{}", b.name, b.hash, absolute(b.time), b.subject);
-    resp.on_hover_text(format!("{tip}\n\n{}", t("单击：只看这个分支的提交  ·  双击：切换到此分支")))
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(380.);
+        let category = match b.kind {
+            RefKind::Local => t("本地分支"),
+            RefKind::Remote => t("远程分支"),
+            RefKind::Tag => t("标签"),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(col, category);
+            if b.head {
+                ui.colored_label(ACCENT(), "HEAD");
+            }
+            if b.time > 0 {
+                ui.weak(absolute(b.time));
+            }
+        });
+        ui.strong(&b.name);
+        if !b.upstream.is_empty() {
+            if b.gone {
+                ui.colored_label(ERR(), tf("上游 {} 已删除", &[&b.upstream]));
+            } else {
+                ui.weak(format!("↑{}  ↓{}  ·  {}", b.ahead, b.behind, b.upstream));
+            }
+        }
+        if !b.subject.is_empty() {
+            ui.label(&b.subject);
+        }
+        ui.monospace(&b.hash);
+        if !b.head && !b.worktree.is_empty() {
+            ui.colored_label(WARN(), tf("该分支已在工作树 {} 中使用。可打开该目录继续工作，或先在其中切换到其他分支。", &[&b.worktree]));
+        }
+        ui.separator();
+        ui.weak(if b.head {
+            t("只看此分支的提交")
+        } else if picker {
+            t("切换到此分支…")
+        } else {
+            t("单击：只看这个分支的提交  ·  双击：切换到此分支")
+        });
+    })
 }
 
 /// 合并冲突中的文件（porcelain 的 UU / AA / DD / AU / UA / DU / UD）
@@ -1983,35 +2449,55 @@ fn file_row(ui: &mut Ui, status: char, path: &str, adds: Option<u32>, dels: Opti
         'R' | 'P' | '!' => status,
         _ => 'M',
     };
-    let r = tree_row(ui, 0, name, (!dir.is_empty()).then_some(dir), false, None, active, None);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let p = ui.painter();
+    list_selection(p, rect, &r, active, ACCENT());
     let col = match mark {
         'A' => OK(),
         'D' | '!' => ERR(),
         'R' => VIOLET(),
         _ => WARN(),
     };
-    let mut right = r.rect.right() - 12.0;
-    p.text(
-        pos2(right, r.rect.center().y),
-        Align2::RIGHT_CENTER,
-        if status == 'U' || status == '?' { 'U' } else { mark }.to_string(),
-        FontId::new(11.0, mono_bold()),
-        col,
-    );
-    right -= 18.0;
+    let badge = Rect::from_center_size(pos2(rect.right() - 16., rect.center().y), vec2(18., 16.));
+    p.rect_filled(badge, 4., col.gamma_multiply(0.11));
+    let letter = if matches!(status, 'U' | '?') { 'U' } else { mark };
+    p.text(badge.center(), Align2::CENTER_CENTER, letter.to_string(), FontId::new(11., mono_bold()), col);
+
+    let mut right = badge.left() - 8.;
     if let (Some(a), Some(d)) = (adds, dels) {
-        // 迷你增删条
-        let tot = (a + d).max(1) as f32;
-        let w = 30.0;
-        let bar = Rect::from_min_size(pos2(right - w, r.rect.center().y - 2.0), vec2(w, 4.0));
-        p.rect_filled(bar, 2.0, BG3());
-        let aw = w * a as f32 / tot;
-        p.rect_filled(Rect::from_min_size(bar.min, vec2(aw, 4.0)), 2.0, OK().gamma_multiply(0.8));
-        p.rect_filled(Rect::from_min_max(pos2(bar.left() + aw, bar.top()), bar.max), 2.0, ERR().gamma_multiply(0.8));
-        let _ = right;
+        if a != 0 || d != 0 {
+            if rect.width() >= 250. {
+                for (sign, n, color) in [("−", d, ERR()), ("+", a, OK())] {
+                    let value = format!("{sign}{n}");
+                    let bounds = p.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, value, FontId::monospace(11.), color);
+                    right -= bounds.width().max(22.) + 6.;
+                }
+            }
+            if rect.width() >= 382. || rect.width() < 250. {
+                let bar = Rect::from_min_size(pos2(right - 30., rect.center().y - 2.), vec2(30., 4.));
+                let split = bar.left() + bar.width() * a as f32 / (a as f32 + d as f32);
+                if a > 0 {
+                    p.rect_filled(bar.with_max_x(split), 1., OK());
+                }
+                if d > 0 {
+                    p.rect_filled(bar.with_min_x(split), 1., ERR());
+                }
+                right = bar.left() - 8.;
+            }
+        }
     }
-    r
+    file_badge(p, pos2(rect.left() + 20., rect.center().y), name);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), FontId::proportional(12.5), if active { TEXT() } else { TEXT2() });
+    if !dir.is_empty() {
+        job.append(dir, 7., egui::TextFormat::simple(FontId::proportional(11.), TEXT3()));
+    }
+    let left = rect.left() + 34.;
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(1.));
+    let g = p.layout_job(job);
+    let truncated = g.elided;
+    p.galley(pos2(left, rect.center().y - g.size().y * 0.5), g, TEXT());
+    let r = if truncated && adds.is_some() && status != 'R' { r.on_hover_text(path) } else { r };
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// 本模块里的文字多半要存进 String，统一转成 String 省得到处 to_string
@@ -2062,4 +2548,190 @@ fn absolute(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
         .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod branch_layout_tests {
+    use super::*;
+
+    fn old_blame() -> git::BlameTarget {
+        git::BlameTarget {
+            root: "other".into(),
+            commit: Commit {
+                hash: "0123456789".into(),
+                ..Default::default()
+            },
+            path: "old.c".into(),
+            line: 10,
+            current_path: "new.c".into(),
+            current_line: 11,
+        }
+    }
+
+    #[test]
+    fn blame_keeps_unlisted_commit_across_log_refresh() {
+        let mut view = GitView::new(GitSettings::default(), egui::Context::default());
+        let target = old_blame();
+        let hash = target.commit.hash.clone();
+        view.sel = Sel::Commit(hash.clone());
+        view.blame_target = Some(target);
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![]), None))).unwrap();
+        view.poll();
+        assert!(view.sel == Sel::Commit(hash.clone()));
+        assert!(view.visible_commit(&hash).is_some());
+        view.show_work();
+        assert!(view.visible_commit(&hash).is_none());
+    }
+
+    #[test]
+    fn blame_preserves_other_repository_commit_draft() {
+        let mut view = GitView::new(GitSettings::default(), egui::Context::default());
+        view.root = Some("original".into());
+        view.ops.msg = "draft".into();
+        view.open_blame(old_blame());
+        assert_eq!(view.root.as_deref(), Some(Path::new("original")));
+        assert_eq!(view.ops.msg, "draft");
+        assert!(view.diff.is_none() && view.confirm.is_none() && view.busy.is_none());
+    }
+
+    #[test]
+    fn filtering_history_retains_only_a_visible_selection() {
+        let mut view = GitView::new(GitSettings::default(), egui::Context::default());
+        view.sel = Sel::Commit("old".into());
+        view.file_sel = Some("old.c".into());
+        view.show_narrow_commit = true;
+        view.tx
+            .send((
+                view.repo_gen,
+                Msg::Log(
+                    view.log_gen,
+                    Ok(vec![Commit {
+                        hash: "new".into(),
+                        ..Default::default()
+                    }]),
+                    None,
+                ),
+            ))
+            .unwrap();
+        view.poll();
+        assert!(view.sel == Sel::Commit("new".into()));
+        assert!(view.file_sel.is_none() && !view.show_narrow_commit);
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![]), None))).unwrap();
+        view.poll();
+        assert!(view.sel == Sel::None);
+        view.sel = Sel::Work;
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![]), None))).unwrap();
+        view.poll();
+        assert!(view.sel == Sel::Work);
+    }
+
+    #[test]
+    fn long_branch_names_retain_their_identifying_suffix() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = Rect::from_min_size(ui.next_widget_position(), vec2(146.0, 24.0));
+                draw_ref_name(ui.painter(), rect, "origin/long-team-name/feature/驱动/uart-125", FontId::new(12.5, FontFamily::Monospace), TEXT());
+            });
+        });
+        assert!(output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(t) => t.galley.text().starts_with("ori") && t.galley.text().contains('…') && t.galley.text().ends_with("uart-125"),
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn scrolling_reaches_last_branch_beyond_five_hundred_refs() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let mut view = GitView::new(GitSettings::default(), ctx.clone());
+        for i in 0..750 {
+            view.branches.push(Branch {
+                kind: RefKind::Remote,
+                name: format!("origin/topic-{i}"),
+                ..Default::default()
+            });
+        }
+        for offset in [None, Some(1_000_000.0), None] {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut area = egui::ScrollArea::vertical().max_height(180.0);
+                    if let Some(offset) = offset {
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                    area.show(ui, |ui| {
+                        view.branch_sections(ui, false);
+                    });
+                });
+            });
+            let visible: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| {
+                    let egui::Shape::Text(t) = &clipped.shape else { return None };
+                    let name = t.galley.text();
+                    (name.starts_with("origin/") && clipped.clip_rect.intersects(t.visual_bounding_rect())).then_some(name)
+                })
+                .collect();
+            assert!(visible.len() < 12);
+            if visible.contains(&"origin/topic-749") {
+                return;
+            }
+        }
+        panic!("Last remote branch was not visible after scrolling to the bottom");
+    }
+
+    #[test]
+    fn wide_and_compact_layouts_expose_local_and_fetched_remote_branches() {
+        for (width, compact, sidebar) in [(1200.0, false, true), (1000.0, true, false), (520.0, false, false)] {
+            let ctx = egui::Context::default();
+            crate::theme::load_fonts(&ctx);
+            let mut view = GitView::new(GitSettings::default(), ctx.clone());
+            view.root = Some(PathBuf::from("branch-layout-test"));
+            for (kind, name) in [(RefKind::Local, "topic-local"), (RefKind::Remote, "origin/topic-remote")] {
+                view.branches.push(Branch {
+                    kind,
+                    name: name.into(),
+                    ..Default::default()
+                });
+            }
+            let mut frame = |events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| view.ui_in(ui, &[], compact));
+                });
+                output
+                    .shapes
+                    .into_iter()
+                    .filter_map(|shape| {
+                        let egui::Shape::Text(text) = shape.shape else { return None };
+                        let rect = text.visual_bounding_rect();
+                        rect.intersects(shape.clip_rect).then(|| (text.galley.text().to_owned(), rect.center()))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut labels = frame(vec![]);
+            if !sidebar {
+                let pos = labels.iter().find(|(s, _)| s == &t("切换分支")).unwrap().1;
+                frame(vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }]);
+                }
+                labels = frame(vec![]);
+            }
+            for name in ["topic-local", "origin/topic-remote"] {
+                assert!(labels.iter().any(|(s, _)| s == name), "{width}px: {name} missing from {labels:?}");
+            }
+        }
+    }
 }

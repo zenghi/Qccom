@@ -253,7 +253,10 @@ mod sys {
     use std::ffi::{c_void, OsString};
     use std::fs::{self, File, OpenOptions};
     use std::io;
-    use winreg::{enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE}, RegKey};
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE},
+        RegKey,
+    };
 
     const PREVIEW: bool = cfg!(feature = "ux-preview");
     const NAME: &str = if PREVIEW { "QCCOMPreview" } else { "QCCOM" };
@@ -384,8 +387,14 @@ mod sys {
         let Ok(exe) = exe() else { return };
         let Ok(classes) = classes() else { return };
         let command = format!("\"{}\" --file \"%1\"", exe.display());
-        let owned = classes.open_subkey(format!(r"{}\command", key(ROOTS[0], ""))).and_then(|k| k.get_value::<String, _>("")).is_ok_and(|s| s == command);
-        let current = classes.open_subkey(key(ROOTS[0], "Compare")).and_then(|k| k.get_value::<u32, _>("MenuVersion")).is_ok_and(|v| v == MENU_VERSION);
+        let owned = classes
+            .open_subkey(format!(r"{}\command", key(ROOTS[0], "")))
+            .and_then(|k| k.get_value::<String, _>(""))
+            .is_ok_and(|s| s == command);
+        let current = classes
+            .open_subkey(key(ROOTS[0], "Compare"))
+            .and_then(|k| k.get_value::<u32, _>("MenuVersion"))
+            .is_ok_and(|v| v == MENU_VERSION);
         if owned && !current {
             let _ = install();
         }

@@ -32,6 +32,7 @@ pub struct BleConfig {
     pub with_resp: bool,
     /// 只显示有名字的设备
     pub named_only: bool,
+    pub min_rssi: Option<i16>,
 }
 
 impl BleConfig {
@@ -44,6 +45,7 @@ impl BleConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct Dev {
     pub id: String,
     pub name: String,
@@ -56,9 +58,10 @@ pub struct Dev {
 }
 
 /// 保持首见顺序；过滤只影响哪些设备可见。
-pub fn visible_devices<'a>(devices: &'a [Dev], query: &'a str, named_only: bool) -> impl Iterator<Item = &'a Dev> {
+pub fn visible_devices<'a>(devices: &'a [Dev], query: &'a str, named_only: bool, min_rssi: Option<i16>) -> impl Iterator<Item = &'a Dev> {
     devices
         .iter()
+        .filter(move |d| min_rssi.is_none_or(|min| d.rssi.is_some_and(|value| value >= min)))
         .filter(move |d| !named_only || !d.name.is_empty())
         .filter(move |d| query.is_empty() || d.name.to_lowercase().contains(query) || d.addr.to_lowercase().contains(query))
 }
@@ -1391,9 +1394,15 @@ mod tests {
         };
         let mut devices = vec![];
         update_devices(&mut devices, vec![dev("A", "", -91, now), dev("B", "Bob", -48, now)]);
-        let visible = |devices: &[Dev], query, named_only| visible_devices(devices, query, named_only).map(|d| d.id.clone()).collect::<Vec<_>>();
+        let visible = |devices: &[Dev], query, named_only| visible_devices(devices, query, named_only, None).map(|d| d.id.clone()).collect::<Vec<_>>();
         assert_eq!(visible(&devices, "", false), ["A", "B"]);
         assert_eq!(visible(&devices, "", true), ["B"]);
+        assert_eq!(visible_devices(&devices, "bob", true, Some(-48)).count(), 1);
+        assert_eq!(visible_devices(&devices, "", false, Some(-47)).count(), 0);
+        let mut unknown = dev("Z", "Unknown", -48, now);
+        unknown.rssi = None;
+        assert_eq!(visible_devices(std::slice::from_ref(&unknown), "", false, None).count(), 1);
+        assert_eq!(visible_devices(&[unknown], "", false, Some(-120)).count(), 0);
 
         let later = now + Duration::from_secs(35);
         update_devices(&mut devices, vec![dev("B", "Bob", -48, later), dev("C", "Cat", -40, later), dev("A", "Ada", -43, later)]);

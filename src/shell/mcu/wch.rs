@@ -23,7 +23,9 @@ impl Project {
         let mut configurations = configurations.filter_map(|node| {
             let config = node.attribute("name")?;
             let builder = node.descendants().find(|child| child.has_tag_name("builder"))?;
-            let dir = builder.attribute("buildPath").and_then(|path| path.strip_prefix("${workspace_loc:/")?.split_once("}/").map(|(_, dir)| dir));
+            let dir = builder
+                .attribute("buildPath")
+                .and_then(|path| path.strip_prefix("${workspace_loc:/")?.split_once("}/").map(|(_, dir)| dir));
             let dir = PathBuf::from(dir.unwrap_or(config));
             dir.components().all(|p| matches!(p, std::path::Component::Normal(_))).then_some((config, dir))
         });

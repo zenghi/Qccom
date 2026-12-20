@@ -47,6 +47,8 @@ pub struct ProjState {
     pub bookmarks: BTreeMap<String, Vec<usize>>,
     /// 全局搜索的包含 / 排除设置
     pub search: crate::cindex::Scope,
+    /// F1 可选的工程范围，不保存查询词或临时的已打开/改动筛选。
+    pub(super) finder_scope: Option<crate::cindex::Scope>,
 }
 
 pub(super) enum PromptKind {
@@ -1165,7 +1167,18 @@ impl CodeView {
         item(ui, Act::GotoDef, t("跳转到定义"));
         item(ui, Act::GotoDecl, t("跳转到声明"));
         item(ui, Act::DefToSide, t("在侧边打开定义"));
+        if self.tabs.get(self.active).is_some_and(|d| d.textual()) && menu_item(ui, t("查看此行的提交差异"), "Git") {
+            self.request_blame(ui.ctx());
+            ui.close_menu();
+        }
+        if self.tabs.get(self.active).is_some_and(|d| d.textual()) && menu_item(ui, t("追踪函数或选区演变"), "Git") {
+            if let Some((path, start, end, text)) = self.evolution_range() {
+                self.events.push(CodeEvt::GitEvolution(path, start, end, text));
+            }
+            ui.close_menu();
+        }
         item(ui, Act::FindRefs, t("查找引用"));
+        self.format_menu(ui, km);
         ui.separator();
         item(ui, Act::HlToggle, t("高亮当前词"));
         if !self.gen.marks.is_empty() {
@@ -1266,6 +1279,7 @@ impl CodeView {
         let mut st = ProjState {
             active: self.active,
             search: self.scope.clone(),
+            finder_scope: self.s.projects.get(&root).and_then(|st| st.finder_scope.clone()),
             ..Default::default()
         };
         for d in self.tabs.iter().filter(|d| !d.virt) {
@@ -1318,7 +1332,7 @@ impl CodeView {
 }
 
 /// 光标所在的函数：(名字, 起始行, 函数体最后一行)
-fn enclosing_func(d: &Doc, l: usize) -> Option<(String, usize, usize)> {
+pub(super) fn enclosing_func(d: &Doc, l: usize) -> Option<(String, usize, usize)> {
     let mut cands: Vec<&Sym> = d.syms.iter().filter(|s| s.kind == Kind::Func && (s.line as usize) <= l).collect();
     cands.sort_by_key(|s| std::cmp::Reverse(s.line));
     for s in cands.into_iter().take(3) {

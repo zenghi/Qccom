@@ -447,7 +447,6 @@ impl Session {
                     WchProgrammer::SerialIsp => self.invoke("wchisp", &["--serial", "--port", needs_port()?, "flash", file])?,
                     WchProgrammer::VendorSerialIsp => self.wch_vendor_flash(file, needs_port()?, true)?,
                     WchProgrammer::VendorUsbIsp => self.wch_vendor_flash(file, self.options.wch_isp_device.trim(), false)?,
-
                 }
             }
             Profile::Pico if action == Flash && target.is_empty() => {
@@ -484,13 +483,30 @@ impl Session {
                 self.invoke("STM32CubeIDE", &args)?
             }
             Profile::Wch if action == Build && !self.make && !self.cmake && self.wch_generated_make_dir().is_none() => {
-                let project = self.wch_project.as_ref().ok_or_else(|| t("工程缺少可用的 Makefile、CMakeLists.txt 或 MounRiver .cproject 构建配置。").to_owned())?;
-                let workspace = project.workspace.as_ref().ok_or_else(|| t("首次编译此 .cproject 需要 MounRiver Studio Community，或使用当前 MRS 导出 CMake 工程。").to_owned())?;
+                let project = self
+                    .wch_project
+                    .as_ref()
+                    .ok_or_else(|| t("工程缺少可用的 Makefile、CMakeLists.txt 或 MounRiver .cproject 构建配置。").to_owned())?;
+                let workspace = project
+                    .workspace
+                    .as_ref()
+                    .ok_or_else(|| t("首次编译此 .cproject 需要 MounRiver Studio Community，或使用当前 MRS 导出 CMake 工程。").to_owned())?;
                 let workspace = workspace.path().to_str().ok_or_else(|| t("工程或工具路径不是 UTF-8").to_owned())?;
                 let root = self.root.to_str().ok_or_else(|| t("工程或工具路径不是 UTF-8").to_owned())?;
                 self.invoke(
                     "MounRiver Studio",
-                    &["-nosplash", "--launcher.suppressErrors", "-application", "org.eclipse.cdt.managedbuilder.core.headlessbuild", "-data", workspace, "-import", root, "-build", &project.selection()],
+                    &[
+                        "-nosplash",
+                        "--launcher.suppressErrors",
+                        "-application",
+                        "org.eclipse.cdt.managedbuilder.core.headlessbuild",
+                        "-data",
+                        workspace,
+                        "-import",
+                        root,
+                        "-build",
+                        &project.selection(),
+                    ],
                 )?
             }
             Profile::Make | Profile::Stm32 | Profile::Wch if self.profile == Profile::Make || !self.cmake || (self.make || self.wch_generated_make_dir().is_some()) && preset.is_empty() => {
@@ -568,7 +584,9 @@ impl Session {
     }
 
     fn wch_vendor_flash(&self, file: &str, port: &str, serial: bool) -> Result<Invocation, String> {
-        let tool = self.wch_official_tool().ok_or_else(|| t("未找到官方 ISP 程序。请安装 WCHISPStudio 或在 MCU 工具链中选择命令行程序。").to_owned())?;
+        let tool = self
+            .wch_official_tool()
+            .ok_or_else(|| t("未找到官方 ISP 程序。请安装 WCHISPStudio 或在 MCU 工具链中选择命令行程序。").to_owned())?;
         let studio = tool == "WCHISPStudio";
         let config_error = || t("请在 MCU 工具链选择 WCHISPStudio 导出的芯片配置 INI。").to_owned();
         let config = self.wch_isp_config_path().ok_or_else(&config_error)?;
@@ -686,7 +704,13 @@ mod tests {
         let hex = root.join("obj").join("board.hex");
         fs::write(&image, "").unwrap();
         fs::write(&hex, "").unwrap();
-        let mut s = Session::discover(root.to_owned(), Options { wch_programmer: WchProgrammer::Link, ..Options::default() });
+        let mut s = Session::discover(
+            root.to_owned(),
+            Options {
+                wch_programmer: WchProgrammer::Link,
+                ..Options::default()
+            },
+        );
         for tool in ["make", "wlink", "wchisp", "WCHISPTool_CMD"] {
             s.tools.insert(tool, root.join(tool));
         }
@@ -699,7 +723,10 @@ mod tests {
         s.options.wch_programmer = WchProgrammer::VendorSerialIsp;
         fs::write(root.join("Config.ini"), "[Public]\nMCUName=CH582\n").unwrap();
         assert!(s.plan(Action::Flash, "").is_err());
-        assert_eq!(s.plan(Action::Flash, "COM31").unwrap()[0].args, ["-p", "COM31", "-b", "115200", "-c", "Config.ini", "-o", "program", "-f", hex.to_str().unwrap()]);
+        assert_eq!(
+            s.plan(Action::Flash, "COM31").unwrap()[0].args,
+            ["-p", "COM31", "-b", "115200", "-c", "Config.ini", "-o", "program", "-f", hex.to_str().unwrap()]
+        );
         let shortcut = s.shortcut("wch-flash").unwrap();
         assert!(s.shortcut_command(Syntax::PowerShell, &shortcut, "COM31").unwrap().unwrap().cmd.contains("-p COM31"));
     }
@@ -715,7 +742,10 @@ mod tests {
         fs::write(&config, "[Public]\nMCUName=CH582\n[CH57x-59xUICfg]\nbDnInterType=1\n").unwrap();
         let mut session = Session::discover(
             root.to_owned(),
-            Options { wch_isp_config: "board.ini".into(), ..Default::default() },
+            Options {
+                wch_isp_config: "board.ini".into(),
+                ..Default::default()
+            },
         );
         let studio = root.join("WCHISPTool_CH57x-59x.exe");
         session.tools.insert("WCHISPStudio", studio.clone());
@@ -768,7 +798,10 @@ mod tests {
         .unwrap();
         let mut session = Session::discover(
             root.to_owned(),
-            Options { configuration: "Release".into(), ..Default::default() },
+            Options {
+                configuration: "Release".into(),
+                ..Default::default()
+            },
         );
         session.wch_project.as_mut().unwrap().workspace = Some(tempfile::tempdir().unwrap());
         let ide = root.join("MounRiver Studio_Community");
@@ -824,7 +857,13 @@ mod tests {
         let nested = dir.path().join("portable/releases/pack-7/host");
         let nested_make = fake_exe(&nested.join("utilities/make/v4.3/host/bin"), "make");
         let nested_gcc = fake_exe(&nested.join("compiler/embedded/15/riscv/bin"), "riscv32-wch-elf-gcc");
-        let wrapped = Session::discover(dir.path().join("CH582M_LOCK"), Options { sdk: dir.path().join("portable"), ..Default::default() });
+        let wrapped = Session::discover(
+            dir.path().join("CH582M_LOCK"),
+            Options {
+                sdk: dir.path().join("portable"),
+                ..Default::default()
+            },
+        );
         assert_eq!(wrapped.tools.get("make"), Some(&nested_make));
         assert_eq!(wrapped.tools.get("riscv32-wch-elf-gcc"), Some(&nested_gcc));
         let mut builder = CommandBuilder::new("powershell");

@@ -529,8 +529,10 @@ impl Perform for Screen {
                 let n = p(0, 1);
                 self.erase(self.y, self.x, self.x + n);
             }
-            'S' => self.scroll_up(p(0, 1)),
-            'T' => self.scroll_down(p(0, 1)),
+            // SU/SD affect at most one scrolling region. A corrupt CSI 65535 S
+            // must not allocate 65k blank lines or evict real scrollback on the UI thread.
+            'S' => self.scroll_up(p(0, 1).min(self.bottom - self.top + 1)),
+            'T' => self.scroll_down(p(0, 1).min(self.bottom - self.top + 1)),
             'm' => self.sgr(params),
             'r' => {
                 let t = p(0, 1) - 1;
@@ -686,6 +688,21 @@ mod tests {
 
     fn text(t: &Term, y: usize) -> String {
         row_text(&t.s.grid[y], 0, t.s.cols)
+    }
+
+    #[test]
+    fn oversized_scroll_preserves_history_and_respects_margins() {
+        let mut t = Term::new(20, 4);
+        t.feed(b"Switch>\r\nshow\r\nversion\r\nend\x1b[65535S");
+        assert_eq!(t.s.scrollback.len(), 4);
+        assert_eq!(t.s.dropped, 0);
+        assert_eq!(t.s.scrollback[0][0].ch, 'S');
+        t.feed(b"\x1b[Htop\r\nmid\r\nmid\r\nend\x1b[2;3r\x1b[65535T");
+        assert_eq!(text(&t, 0), "top");
+        assert_eq!(text(&t, 1), "");
+        assert_eq!(text(&t, 2), "");
+        assert_eq!(text(&t, 3), "end");
+        assert_eq!(t.s.scrollback.len(), 4);
     }
 
     #[test]

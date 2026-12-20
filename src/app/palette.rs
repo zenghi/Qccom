@@ -21,6 +21,7 @@ pub(super) enum Item {
     Side(super::work::Pane),
     /// 布局方案（下标：内置在前）
     Scheme(usize),
+    Tour,
     SaveLayout,
     ResetLayout,
 }
@@ -34,6 +35,7 @@ pub struct Palette {
 
 impl App {
     pub(super) fn open_palette(&mut self) {
+        self.code.close_finder();
         self.palette = Some(Palette { focus: true, ..Default::default() });
     }
 
@@ -46,12 +48,7 @@ impl App {
             }
             Item::Theme(m) => (
                 t("界面主题").to_string(),
-                match m {
-                    "dark" => t("深色"),
-                    "light" => t("浅色"),
-                    _ => t("跟随系统"),
-                }
-                .to_string(),
+                crate::theme::choices().into_iter().find(|(mode, _)| *mode == m).map_or(m, |(_, name)| name).to_string(),
                 String::new(),
             ),
             Item::Lang(i) => (t("语言").to_string(), i18n::LANGS[i].1.to_string(), String::new()),
@@ -64,6 +61,7 @@ impl App {
             }
             Item::Side(p) => (t("并排").to_string(), p.label(), String::new()),
             Item::Scheme(i) => (t("布局").to_string(), self.all_schemes().get(i).map(|s| s.name.clone()).unwrap_or_default(), String::new()),
+            Item::Tour => (t("帮助").to_string(), t("功能导览").to_string(), String::new()),
             Item::SaveLayout => (t("布局").to_string(), t("保存当前布局").to_string(), String::new()),
             Item::ResetLayout => (t("布局").to_string(), t("重置布局（回到单页）").to_string(), String::new()),
         }
@@ -76,7 +74,7 @@ impl App {
             .filter(|d| d.act != Act::Palette && !matches!(d.act, Act::Macro(i) if i as usize >= n_macros))
             .map(|d| Item::Act(d.act))
             .collect();
-        v.extend(["dark", "light", "system"].map(Item::Theme));
+        v.extend(crate::theme::choices().map(|(mode, _)| Item::Theme(mode)));
         v.push(Item::LangAuto);
         v.extend((0..i18n::LANGS.len()).map(Item::Lang));
         v.extend(prefs::Cat::ALL.iter().map(|c| Item::Prefs(*c)));
@@ -92,6 +90,7 @@ impl App {
                 .map(Item::Side),
         );
         v.extend((0..self.all_schemes().len()).map(Item::Scheme));
+        v.push(Item::Tour);
         v.push(Item::SaveLayout);
         v.push(Item::ResetLayout);
         v
@@ -154,7 +153,7 @@ impl App {
                         color: shade(200),
                     })
                     .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
+                    .surface(ui, false, |ui| {
                         ui.set_width(w);
                         let te = ui.add_sized(
                             vec2(w, 34.0),
@@ -262,6 +261,7 @@ impl App {
                     self.apply_scheme(&name);
                 }
             }
+            Item::Tour => self.open_tour(),
             Item::SaveLayout => {
                 let n = self.s.work.schemes.len() + 1;
                 let name = tf("我的布局 {}", &[&n]);
@@ -283,6 +283,7 @@ fn item_key(it: Item) -> String {
         Item::Host(i) => format!("host.{i}"),
         Item::Side(p) => format!("side.{p:?}"),
         Item::Scheme(i) => format!("scheme.{i}"),
+        Item::Tour => "guide.open".into(),
         Item::SaveLayout => "layout.save".into(),
         Item::ResetLayout => "layout.reset".into(),
     }

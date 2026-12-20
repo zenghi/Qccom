@@ -144,8 +144,14 @@ pub fn check_netlist(c: &Circuit, nl: &Netlist) -> Vec<Issue> {
             if let Some(v) = voltage {
                 let &(other, previous): &(u32, f64) = supply_nets.entry(n).or_insert((p.id, v));
                 if (v - previous).abs() > 0.25 {
-                    push(Level::Err, vec![(other, 0), (p.id, 0)],
-                        tf("{}（{} V）与 {}（{} V）接在同一电源网上，请检查供电来源", &[&label(other), &format!("{previous:.2}"), &label(p.id), &format!("{v:.2}")]));
+                    push(
+                        Level::Err,
+                        vec![(other, 0), (p.id, 0)],
+                        tf(
+                            "{}（{} V）与 {}（{} V）接在同一电源网上，请检查供电来源",
+                            &[&label(other), &format!("{previous:.2}"), &label(p.id), &format!("{v:.2}")],
+                        ),
+                    );
                 }
             }
         }
@@ -212,10 +218,16 @@ pub fn check_netlist(c: &Circuit, nl: &Netlist) -> Vec<Issue> {
                 let v = net(vp).and_then(|n| rails.get(&n)).copied();
                 let g = net(gp).and_then(|n| rails.get(&n)).copied();
                 match (v, g) {
-                    (Some(v), Some(g)) if v - g > hi + 0.3 => push(Level::Err, vec![(p.id, vp), (p.id, gp)], tf("{} 最高只能接 {}V，现在接的是 {}V，会烧坏", &[&label(p.id), &hi, &format!("{:.1}", v - g)])),
-                    (Some(v), Some(g)) if v - g < lo - 0.2 && v - g > 0.5 => {
-                        push(Level::Warn, vec![(p.id, vp), (p.id, gp)], tf("{} 至少要 {}V 才能正常工作，现在只有 {}V", &[&label(p.id), &lo, &format!("{:.1}", v - g)]))
-                    }
+                    (Some(v), Some(g)) if v - g > hi + 0.3 => push(
+                        Level::Err,
+                        vec![(p.id, vp), (p.id, gp)],
+                        tf("{} 最高只能接 {}V，现在接的是 {}V，会烧坏", &[&label(p.id), &hi, &format!("{:.1}", v - g)]),
+                    ),
+                    (Some(v), Some(g)) if v - g < lo - 0.2 && v - g > 0.5 => push(
+                        Level::Warn,
+                        vec![(p.id, vp), (p.id, gp)],
+                        tf("{} 至少要 {}V 才能正常工作，现在只有 {}V", &[&label(p.id), &lo, &format!("{:.1}", v - g)]),
+                    ),
                     (Some(_), None) if net(gp).is_none_or(|n| members(n).len() <= 1) => push(Level::Warn, vec![(p.id, gp)], tf("{} 的 GND 没接，模块不工作", &[&label(p.id)])),
                     _ => {}
                 }
@@ -231,8 +243,11 @@ pub fn check_netlist(c: &Circuit, nl: &Netlist) -> Vec<Issue> {
                 if out_mode(&pc.mode) {
                     let &(other, other_pin): &(u32, usize) = drivers.entry(n).or_insert((p.id, k));
                     if (p.id, k) != (other, other_pin) {
-                        push(Level::Warn, vec![(other, other_pin), (p.id, k)],
-                            tf("{} 与 {} 都配置为输出，检查它们是否会同时驱动同一网络", &[&label(other), &label(p.id)]));
+                        push(
+                            Level::Warn,
+                            vec![(other, other_pin), (p.id, k)],
+                            tf("{} 与 {} 都配置为输出，检查它们是否会同时驱动同一网络", &[&label(other), &label(p.id)]),
+                        );
                     }
                     if let Some(v) = rails.get(&n) {
                         push(
@@ -243,7 +258,11 @@ pub fn check_netlist(c: &Circuit, nl: &Netlist) -> Vec<Issue> {
                     }
                 }
                 if matches!(pc.mode, PinMode::InFloat) && members(n).iter().any(|(id, _)| c.part(*id).is_some_and(|q| q.kind == "button")) {
-                    push(Level::Warn, vec![(p.id, k)], tf("{} 的 {} 接了按键但设成浮空输入，没按时读数乱跳；改成上拉输入", &[&label(p.id), &pc.pin]));
+                    push(
+                        Level::Warn,
+                        vec![(p.id, k)],
+                        tf("{} 的 {} 接了按键但设成浮空输入，没按时读数乱跳；改成上拉输入", &[&label(p.id), &pc.pin]),
+                    );
                 }
             }
             // 5V 信号进 3.3V 板子（不耐 5V 的脚）

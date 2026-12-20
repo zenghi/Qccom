@@ -86,6 +86,7 @@ impl App {
             ui.menu_button("⋯", |ui| {
                 if ui.add_enabled(lab.stream.is_none() && lab.job.is_none(), egui::Button::new(t("停止采集"))).clicked() {
                     lab.active = false;
+                    lab.hide_samples = false;
                     lab.visible = false;
                     lab.reset_decoder();
                     lab.rec = Recording::Idle;
@@ -102,12 +103,13 @@ impl App {
                     ui.selectable_value(&mut lab.cfg.protocol, kind, name);
                 }
                 if old != lab.cfg.protocol {
+                    lab.hide_samples = false;
                     lab.decoder = Default::default();
                     persist = true;
                 }
                 persist |= ui.checkbox(&mut lab.cfg.can, "SLCAN").changed();
                 if lab.cfg.protocol == Protocol::FireWater {
-                    persist |= ui.checkbox(&mut lab.cfg.filter_samples, t("隐藏采样行")).changed();
+                    ui.checkbox(&mut lab.hide_samples, t("仅在文本视图隐藏采样行"));
                 }
                 if !lab.serial.is_empty() {
                     let Some(i) = lab.serial.iter().position(|&id| id == lab.selected) else { return };
@@ -379,7 +381,7 @@ impl App {
             }
         }
         if commands {
-            self.s.cmd_panel = true;
+            self.s.show_commands(true);
             self.s.dock_tab = 0;
             self.debug_drawer = Some(DebugDrawer::Commands);
         }

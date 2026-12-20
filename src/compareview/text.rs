@@ -179,6 +179,14 @@ impl TextCmp {
         self.d[0].dirty || self.d[1].dirty
     }
 
+    pub(super) fn unsaved_paths(&self, paths: &mut Vec<std::path::PathBuf>) {
+        for i in 0..2 {
+            if self.d[i].dirty && !self.side(i).readonly {
+                paths.push(self.side(i).path.clone());
+            }
+        }
+    }
+
     pub fn save_all(&mut self) -> Result<(), String> {
         for i in 0..2 {
             if self.d[i].dirty && !self.side(i).readonly {

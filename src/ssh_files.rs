@@ -26,7 +26,9 @@ use crate::{
     remote::{self, Host, Proto},
 };
 
+mod folders;
 mod scp;
+pub use folders::{FolderMode, FolderReport};
 pub use scp::ScpTransfer;
 
 const START_TIMEOUT: u64 = 420;
@@ -51,6 +53,8 @@ pub struct FileEntry {
 
 pub enum FileCommand {
     List(String),
+    UploadDirectory { local: PathBuf, directory: String, mode: FolderMode },
+    DownloadDirectory { remote: String, directory: PathBuf, mode: FolderMode },
     Upload { local: PathBuf, directory: String },
     Download { remote: String, local: PathBuf },
     Cancel,
@@ -61,6 +65,7 @@ pub enum FileEvent {
     Ready,
     Entries { path: String, items: Vec<FileEntry> },
     Progress { name: String, done: u64, total: Option<u64> },
+    FolderReport(FolderReport),
     Transferred,
     Error(String),
     Closed,
@@ -257,6 +262,8 @@ async fn interrupt<T>(cancel: &mut watch::Receiver<()>, operation: impl Future<O
 
 async fn execute(session: &SftpSession, command: FileCommand, cancel: &mut watch::Receiver<()>, events: &Events) -> Outcome<FileEvent> {
     match command {
+        FileCommand::UploadDirectory { local, directory, mode } => folders::upload_directory(session, &local, directory, mode, cancel, events).await,
+        FileCommand::DownloadDirectory { remote, directory, mode } => interrupt(cancel, folders::download_directory(session, &remote, &directory, mode, events)).await,
         FileCommand::List(path) => interrupt(cancel, list(session, path)).await,
         FileCommand::Download { remote, local } => interrupt(cancel, download(session, &remote, &local, events)).await,
         FileCommand::Upload { local, directory } => {

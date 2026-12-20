@@ -1,12 +1,14 @@
 //! 可复用的终端视图：串口的终端模式和内置命令行终端共用。
 //! 负责画屏幕、回滚、拖选复制、键盘输入转字节；数据从哪来、发到哪去由调用方决定。
 
+mod snapshot;
+
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, epaint, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Shape, TextStyle};
 
-use crate::app::{hgrad_line, hud_corners};
-use crate::i18n::t;
+use crate::app::{draw_icon, Icon};
+use crate::i18n::{t, tf};
 use crate::term::{self, Term};
 use crate::theme::*;
 
@@ -27,6 +29,12 @@ pub struct QuickPaste<'a> {
     pub accepts_input: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SerialBackspace {
+    Bs,
+    Del,
+}
+
 pub struct TermView {
     pub term: Term,
     /// 往回翻了多少行（0 = 最新）
@@ -35,6 +43,7 @@ pub struct TermView {
     wheel: f32,
     pub blink_at: f64,
     pub focus_req: bool,
+    pub serial_backspace: Option<SerialBackspace>,
     id: egui::Id,
     /// 用哪一处的背景图
     pub bg: crate::bgimg::Slot,
@@ -52,6 +61,8 @@ pub struct TermView {
     /// 最后一次收到输出的时间
     pub fed_at: Option<Instant>,
     find: Option<Find>,
+    snapshot: Option<Box<snapshot::Snapshot>>,
+    target_color: Option<Color32>,
 }
 
 #[derive(Default)]
@@ -61,10 +72,39 @@ struct Find {
     /// (稳定行号, 起始列, 占几列)
     hits: Vec<(u64, usize, usize)>,
     cur: usize,
-    key: (String, u64, usize),
+    case_sensitive: bool,
+    key: (String, bool, Option<Instant>, usize, usize),
     at: Option<Instant>,
     /// 下一帧要滚到当前命中
     jump: bool,
+}
+
+/// Bound painted labels to a single row, leaving room for tab controls.
+pub(crate) fn session_label(ui: &egui::Ui, text: String, font: FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    ui.fonts(|fonts| fonts.layout_job(job))
+}
+
+pub(crate) fn active_after_close(active: usize, closed: usize, remaining: usize) -> usize {
+    active.saturating_sub(usize::from(closed < active)).min(remaining.saturating_sub(1))
+}
+
+// Recover a low-contrast ANSI foreground on the theme canvas. Leave
+// application-specified background/foreground pairs and VT data untouched.
+fn terminal_ink(fg: Color32, canvas: Color32) -> Color32 {
+    let surface = luminance(canvas);
+    if contrast(surface, luminance(fg)) >= 4.5 {
+        return fg;
+    }
+    let towards = if contrast(surface, 0.0) > contrast(surface, 1.0) { Color32::BLACK } else { Color32::WHITE };
+    for n in 1..10 {
+        let candidate = fg.lerp_to_gamma(towards, n as f32 * 0.1);
+        if contrast(surface, luminance(candidate)) >= 4.5 {
+            return candidate;
+        }
+    }
+    towards
 }
 
 fn paste_text(text: &str) -> String {
@@ -80,6 +120,7 @@ impl TermView {
             wheel: 0.0,
             blink_at: 0.0,
             focus_req: false,
+            serial_backspace: None,
             id: egui::Id::new(id),
             bg: crate::bgimg::Slot::Serial,
             zoom: 1.0,
@@ -90,6 +131,8 @@ impl TermView {
             last_out: None,
             fed_at: None,
             find: None,
+            snapshot: None,
+            target_color: None,
         }
     }
 
@@ -189,27 +232,42 @@ impl TermView {
         out.join("\n")
     }
 
-    fn refresh_find(&mut self) {
+    fn refresh_find(&mut self, ctx: &egui::Context) {
         let Some(f) = self.find.as_mut() else { return };
         let s = &self.term.s;
-        let key = (f.q.clone(), s.dropped, s.scrollback.len());
-        if key == f.key && f.at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
-            return;
+        let first = f.key.0 != f.q || f.key.1 != f.case_sensitive;
+        if !first {
+            if f.key.2 == self.fed_at && (f.key.3, f.key.4) == (s.cols, s.rows) {
+                return;
+            }
+            // Coalesce updates during a burst without delaying a new query.
+            if let Some(wait) = f.at.and_then(|at| Duration::from_millis(180).checked_sub(at.elapsed())) {
+                ctx.request_repaint_after(wait);
+                return;
+            }
         }
-        let first = f.key.0 != f.q;
-        f.key = key;
+        f.key = (f.q.clone(), f.case_sensitive, self.fed_at, s.cols, s.rows);
         f.at = Some(Instant::now());
-        let q: Vec<char> = f.q.to_lowercase().chars().collect();
+        let q: Vec<char> = if f.case_sensitive { f.q.chars().collect() } else { f.q.to_lowercase().chars().collect() };
         let mut hits = vec![];
         if !q.is_empty() {
+            let mut text = Vec::with_capacity(s.cols);
+            let mut cols = Vec::with_capacity(s.cols);
             for (abs, row) in s.scrollback.iter().chain(s.grid.iter()).enumerate() {
-                let mut text = Vec::with_capacity(row.len());
-                let mut cols = Vec::with_capacity(row.len());
+                text.clear();
+                cols.clear();
                 for (c, cell) in row.iter().enumerate() {
                     if !cell.wide_tail {
                         for ch in cell.chars() {
-                            text.extend(ch.to_lowercase().next());
-                            cols.push(c);
+                            if f.case_sensitive {
+                                text.push(ch);
+                                cols.push(c);
+                            } else {
+                                for lower in ch.to_lowercase() {
+                                    text.push(lower);
+                                    cols.push(c);
+                                }
+                            }
                         }
                     }
                 }
@@ -234,9 +292,14 @@ impl TermView {
             f.cur = hits.len().saturating_sub(1);
             f.jump = !hits.is_empty();
         } else {
-            f.cur = f.cur.min(hits.len().saturating_sub(1));
+            let current = f.hits.get(f.cur).copied();
+            f.cur = current.map_or(0, |needle| hits.partition_point(|&hit| hit < needle)).min(hits.len().saturating_sub(1));
         }
         f.hits = hits;
+    }
+
+    pub(crate) fn finding(&self) -> bool {
+        self.find.is_some() && !self.snapshot_open()
     }
 
     pub fn open_find(&mut self) {
@@ -246,6 +309,10 @@ impl TermView {
             let f = self.find.as_mut().unwrap();
             f.q = sel;
         }
+    }
+
+    pub(crate) fn set_target_color(&mut self, color: Option<Color32>) {
+        self.target_color = color;
     }
 
     pub fn id(&self) -> egui::Id {
@@ -258,16 +325,41 @@ impl TermView {
         if self.cmd_at.is_some() {
             self.last_out = Some(Instant::now());
         }
-        let before = self.term.s.scrollback.len();
+        let before = self.history_position();
         self.term.feed(d);
-        if self.scroll > 0 {
-            let grown = self.term.s.scrollback.len().saturating_sub(before);
-            self.scroll = (self.scroll + grown).min(self.term.s.scrollback.len());
-        }
+        self.preserve_history(before);
         std::mem::take(&mut self.term.s.reply)
     }
 
+    // Scroll offsets are relative to the live screen. A full ring can evict
+    // rows while its length remains unchanged, even during a window resize.
+    fn history_position(&self) -> (u64, u64) {
+        (self.term.s.dropped, self.stable(self.term.s.scrollback.len()))
+    }
+
+    fn preserve_history(&mut self, (oldest, live): (u64, u64)) {
+        let (new_oldest, new_live) = self.history_position();
+        if new_oldest < oldest || new_live < live {
+            self.scroll = 0;
+            self.sel = None;
+            return;
+        }
+        if self.scroll > 0 {
+            self.scroll = self.scroll.saturating_add((new_live - live) as usize).min(self.term.s.scrollback.len());
+        }
+        let lost = (new_oldest - oldest) as usize;
+        if lost != 0 {
+            self.sel = self.sel.and_then(|((a, x), (b, y))| Some(((a.checked_sub(lost)?, x), (b.checked_sub(lost)?, y))));
+        }
+    }
+
+    pub fn cancel_preedit(&mut self) {
+        self.ime.preedit.clear();
+    }
+
     pub fn reset(&mut self) {
+        self.cancel_preedit();
+        self.snapshot = None;
         self.term.reset();
         self.scroll = 0;
         self.sel = None;
@@ -329,6 +421,12 @@ impl TermView {
                             _ => {}
                         }
                     }
+                    if let (egui::Key::Backspace, Some(mode)) = (key, self.serial_backspace) {
+                        // Never send both bytes: on devices accepting both that would erase twice.
+                        let alternate = modifiers.ctrl && !modifiers.alt;
+                        out.push(if (mode == SerialBackspace::Bs) ^ alternate { 0x08 } else { 0x7f });
+                        continue;
+                    }
                     if let Some(b) = term::key_bytes(key, modifiers, app_cursor) {
                         out.extend(b);
                     }
@@ -380,8 +478,21 @@ impl TermView {
         let mut o = TermOut::default();
         let card_rect = ui.max_rect();
         let id = self.id;
+        if let Some(snapshot) = self.snapshot.as_mut() {
+            // Input belongs to the read-only viewer, never echo its filter text
+            // to a connected device. The normal feed path continues unchanged.
+            ui.memory_mut(|m| m.surrender_focus(id));
+            self.focus_req = false;
+            if snapshot.show(ui, id, self.zoom, &mut o) {
+                self.snapshot = None;
+                self.focus_req = true;
+                ui.ctx().request_repaint();
+            }
+            return o;
+        }
         let resp = ui.interact(card_rect, id, Sense::click_and_drag());
         if self.focus_req {
+            self.cancel_preedit();
             resp.request_focus();
             self.focus_req = false;
         }
@@ -389,9 +500,13 @@ impl TermView {
             resp.request_focus();
         }
         let focused = resp.has_focus();
-        let quick_paste = resp.secondary_clicked()
-            && paste_option.as_ref().is_some_and(|option| *option.enabled && option.accepts_input)
-            && ui.input(|i| i.focused && !i.modifiers.any());
+        if resp.gained_focus() {
+            self.blink_at = ui.input(|i| i.time);
+        }
+        if !focused || resp.gained_focus() {
+            self.cancel_preedit();
+        }
+        let quick_paste = resp.secondary_clicked() && paste_option.as_ref().is_some_and(|option| *option.enabled && option.accepts_input) && ui.input(|i| i.focused && !i.modifiers.any());
         if focused {
             crate::keymap::mark_command_input(ui.ctx(), id, egui::Modifiers::NONE);
             // Tab、方向键、Esc 也交给终端，不用来切换焦点
@@ -413,15 +528,12 @@ impl TermView {
         }
 
         let painter = ui.painter_at(card_rect);
-        painter.rect(
-            card_rect,
-            R_CARD,
-            BG0(),
-            st(1.0, if focused { ACCENT().gamma_multiply(0.35) } else { LINE() }),
-            egui::StrokeKind::Inside,
-        );
+        let accent = self.target_color.unwrap_or_else(ACCENT);
+        painter.rect(card_rect, R_CARD, BG0(), st(1.0, if resp.hovered() { LINE_HI() } else { LINE() }), egui::StrokeKind::Inside);
         crate::bgimg::paint(&painter, card_rect.shrink(1.0), self.bg);
-        hgrad_line(&painter, card_rect.top() + 0.5, card_rect.x_range(), ACCENT().gamma_multiply(if focused { 0.8 } else { 0.4 }));
+        if focused {
+            focus_ring(ui, card_rect, R_CARD.nw as f32, accent);
+        }
 
         // 按可用空间算出行列数
         if resp.hovered() {
@@ -440,7 +552,9 @@ impl TermView {
         let cols = ((inner.width() - 10.0) / cw).floor().max(0.0) as usize;
         let rows = (inner.height() / rh).floor().max(0.0) as usize;
         if cols >= 10 && rows >= 3 && (cols, rows) != (self.term.s.cols, self.term.s.rows) {
+            let before = self.history_position();
             self.term.s.resize(cols, rows);
+            self.preserve_history(before);
         }
 
         // 滚轮翻看历史
@@ -454,6 +568,44 @@ impl TermView {
             }
         }
         self.scroll = self.scroll.min(sbl);
+        let bar = if sbl > 0 && inner.height() >= 32.0 && inner.width() > 0.0 {
+            let rail = Rect::from_min_max(pos2(card_rect.right() - 13.0, inner.top()), pos2(card_rect.right() - 1.0, inner.bottom()));
+            let rows = self.term.s.rows as f32;
+            let h = (rail.height() * rows / (sbl as f32 + rows)).clamp(18.0, rail.height() - 1.0);
+            let range = rail.height() - h;
+            let bar_id = id.with("history");
+            let bar = ui.interact(rail, bar_id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let dragging = bar.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+            let finished = bar.clicked() || bar.drag_stopped_by(egui::PointerButton::Primary);
+            if dragging || finished {
+                let top = rail.top() + range * (1.0 - self.scroll as f32 / sbl as f32);
+                let grab = ui.data_mut(|d| {
+                    *d.get_temp_mut_or_insert_with(bar_id, || {
+                        let dy = bar.interact_pointer_pos().map_or(h * 0.5, |p| p.y - top);
+                        if (0.0..=h).contains(&dy) {
+                            dy
+                        } else {
+                            h * 0.5
+                        }
+                    })
+                });
+                if let Some(pos) = bar.interact_pointer_pos() {
+                    let progress = ((pos.y - rail.top() - grab) / range).clamp(0.0, 1.0);
+                    self.scroll = ((1.0 - progress) * sbl as f32).round() as usize;
+                    self.wheel = 0.0;
+                }
+            }
+            if !dragging {
+                ui.data_mut(|d| d.remove::<f32>(bar_id));
+            }
+            let active = bar.hovered() || dragging;
+            if finished {
+                self.focus_req = true;
+            }
+            Some((rail, h, active))
+        } else {
+            None
+        };
         let top_abs = sbl - self.scroll;
         let (tcols, trows) = (self.term.s.cols, self.term.s.rows);
         let origin = inner.min;
@@ -526,6 +678,8 @@ impl TermView {
         let mut reset = false;
         let mut find_open = false;
         let mut save = false;
+        let mut save_selection = false;
+        let mut pin = false;
         if !quick_paste {
             resp.context_menu(|ui| {
                 if self.sel.is_some() && ui.button(t("复制选中")).clicked() {
@@ -539,9 +693,7 @@ impl TermView {
                     ui.close_menu();
                 }
                 if let Some(option) = paste_option {
-                    let checkbox = ui
-                        .checkbox(option.enabled, t("终端右键快速粘贴"))
-                        .on_hover_text(t("在底部命令行终端右键粘贴，Shift + 右键打开菜单。"));
+                    let checkbox = ui.checkbox(option.enabled, t("终端右键快速粘贴")).on_hover_text(t("在底部命令行终端右键粘贴，Shift + 右键打开菜单。"));
                     if checkbox.changed() {
                         self.focus_req = true;
                         ui.close_menu();
@@ -555,7 +707,15 @@ impl TermView {
                     find_open = true;
                     ui.close_menu();
                 }
-                if ui.button(t("保存输出…")).clicked() {
+                if ui.button(t("固定当前内容")).on_hover_text(t("固定选区或当前缓冲区的显示文本，终端继续接收数据")).clicked() {
+                    pin = true;
+                    ui.close_menu();
+                }
+                if self.sel.is_some() && ui.button(t("保存选区文本…")).clicked() {
+                    save_selection = true;
+                    ui.close_menu();
+                }
+                if ui.button(t("保存显示文本…")).clicked() {
                     save = true;
                     ui.close_menu();
                 }
@@ -580,16 +740,15 @@ impl TermView {
         if find_open {
             self.open_find();
         }
-        if save {
-            let name = chrono::Local::now().format("terminal-%Y%m%d-%H%M%S.txt").to_string();
-            if let Some(p) = crate::diagnostics::file_dialog().set_file_name(&name).save_file() {
-                o.toast = Some(match std::fs::write(&p, self.all_text()) {
-                    Ok(_) => t("已保存"),
-                    Err(_) => t("保存失败"),
-                });
-            }
+        if pin {
+            self.pin_snapshot();
+            ui.ctx().request_repaint();
+        } else if save_selection {
+            o.toast = self.sel_text().and_then(|s| snapshot::save_text(&s));
+        } else if save {
+            o.toast = snapshot::save_text(&self.all_text());
         }
-        self.refresh_find();
+        self.refresh_find(ui.ctx());
         if let Some(f) = self.find.as_mut() {
             if f.jump {
                 f.jump = false;
@@ -610,7 +769,12 @@ impl TermView {
 
         // 画屏幕
         let sel = self.sel.map(|(a, b)| (a.min(b), a.max(b)));
-        let sel_bg = ACCENT().gamma_multiply(0.28);
+        let canvas = BG0();
+        let normal = LOG_TEXT();
+        let strong = TEXT();
+        let sel_bg = BG2().lerp_to_gamma(ACCENT(), if focused { 0.32 } else { 0.21 });
+        let sel_fg = terminal_ink(strong, sel_bg);
+        let mut ansi = None;
         let mut blank = sbl == 0;
         let mut mark_rows: Vec<(u64, Rect)> = vec![];
         for r in 0..trows {
@@ -618,16 +782,10 @@ impl TermView {
             let Some(row) = self.row(abs) else { continue };
             let y = origin.y + r as f32 * rh;
             let stable = self.term.s.dropped + abs as u64;
-            if let Some(f) = &self.find {
-                let i0 = f.hits.partition_point(|h| h.0 < stable);
-                for (k, h) in f.hits.iter().enumerate().skip(i0).take_while(|(_, h)| h.0 == stable) {
-                    let hr = Rect::from_min_size(pos2(origin.x + h.1 as f32 * cw, y + 1.0), vec2(h.2 as f32 * cw, rh - 2.0));
-                    let cur = k == f.cur;
-                    painter.rect_filled(hr, 2.0, if cur { WARN().gamma_multiply(0.55) } else { WARN().gamma_multiply(0.22) });
-                    if cur {
-                        painter.rect_stroke(hr, 2.0, st(1.0, WARN()), egui::StrokeKind::Outside);
-                    }
-                }
+            let mut hit = self.find.as_ref().map_or(0, |f| f.hits.partition_point(|h| h.0 < stable));
+            if focused && self.scroll == 0 && self.term.s.cursor_visible && !self.term.s.in_alt() && self.term.s.y == r {
+                let line = Rect::from_min_size(pos2(origin.x - 3.0, y), vec2(tcols as f32 * cw + 6.0, rh));
+                painter.rect_filled(line, 2.0, ACCENT().gamma_multiply(0.045));
             }
             // 命令块：每条命令上方一道细线，左边一个小标记
             if self.blocks && self.marks.binary_search(&stable).is_ok() {
@@ -655,20 +813,47 @@ impl TermView {
                 let wide = term::is_wide(cell.ch);
                 let w = if wide { 2.0 } else { 1.0 };
                 let st_ = cell.style;
-                let (mut fg, mut bg) = (st_.fg.unwrap_or(if st_.bold { TEXT() } else { LOG_TEXT() }), st_.bg);
+                let (mut fg, mut bg) = (st_.fg.unwrap_or(if st_.bold { strong } else { normal }), st_.bg);
                 if st_.inverse {
                     (fg, bg) = (bg.unwrap_or(BG0()), Some(fg));
                 }
-                if bg.is_none() {
-                    fg = ink(fg);
+                if bg.is_none() && st_.fg.is_some() {
+                    fg = match ansi {
+                        Some((key, color)) if key == fg => color,
+                        _ => {
+                            let readable = terminal_ink(fg, canvas);
+                            ansi = Some((fg, readable));
+                            readable
+                        }
+                    };
                 }
                 let in_sel = sel.is_some_and(|(a, b)| (abs, c) >= a && (abs, c) <= b);
                 let cell_rect = Rect::from_min_size(pos2(origin.x + c as f32 * cw, y), vec2(cw * w, rh));
                 if let Some(b) = bg {
                     painter.rect_filled(cell_rect, 0.0, b);
                 }
+                if let Some(f) = &self.find {
+                    while let Some(&(line, start, len)) = f.hits.get(hit) {
+                        if line != stable || start > c {
+                            break;
+                        }
+                        if start + len <= c {
+                            hit += 1;
+                            continue;
+                        }
+                        if hit == f.cur {
+                            painter.rect_filled(cell_rect, 0.0, pal().find_bg);
+                            fg = pal().find_fg;
+                        } else {
+                            painter.rect_filled(cell_rect, 0.0, WARN().gamma_multiply(0.23));
+                            painter.hline(cell_rect.x_range(), cell_rect.bottom() - 1.0, st(1.0, WARN()));
+                        }
+                        break;
+                    }
+                }
                 if in_sel {
                     painter.rect_filled(cell_rect, 0.0, sel_bg);
+                    fg = sel_fg;
                 }
                 if cell.ch != ' ' {
                     blank = false;
@@ -712,10 +897,12 @@ impl TermView {
                 let t = ui.input(|i| i.time) - self.blink_at;
                 let phase = t % 1.06;
                 if phase < 0.6 {
-                    painter.rect_filled(cr, 1.0, ACCENT().gamma_multiply(0.85));
+                    painter.rect_filled(cr, 1.0, ACCENT());
                     if let Some(c) = s.grid.get(s.y).and_then(|r| r.get(s.x)).filter(|c| c.ch != ' ') {
                         painter.text(cr.center(), Align2::CENTER_CENTER, c.chars().collect::<String>(), font.clone(), ON_ACCENT());
                     }
+                } else {
+                    painter.hline(cr.x_range(), cr.bottom() - 1.0, st(1.5, ACCENT().gamma_multiply(0.8)));
                 }
                 let next = if phase < 0.6 { 0.6 - phase } else { 1.06 - phase };
                 ui.ctx().request_repaint_after(Duration::from_secs_f64(next.max(0.02)));
@@ -732,40 +919,60 @@ impl TermView {
             painter.text(c + vec2(0.0, 14.0), Align2::CENTER_CENTER, t2, FontId::proportional(12.5), TEXT3());
         }
 
-        // 回滚条
-        if sbl > 0 {
-            let total = (sbl + trows) as f32;
-            let track = Rect::from_min_max(pos2(card_rect.right() - 7.0, inner.top()), pos2(card_rect.right() - 4.0, inner.bottom()));
-            let h = (trows as f32 / total * track.height()).max(16.0);
-            let top = track.top() + top_abs as f32 / sbl as f32 * (track.height() - h);
-            let thumb = Rect::from_min_size(pos2(track.left(), top), vec2(track.width(), h));
-            painter.rect_filled(thumb, 1.5, if self.scroll > 0 { ACCENT().gamma_multiply(0.6) } else { LINE_HI() });
+        if let Some((rail, h, active)) = bar {
+            let top = rail.top() + top_abs as f32 / sbl as f32 * (rail.height() - h);
+            let w = if active { 7.0 } else { 4.0 };
+            let thumb = Rect::from_center_size(pos2(rail.center().x, top + h * 0.5), vec2(w, h));
+            let color = if active {
+                ACCENT()
+            } else if self.scroll > 0 {
+                ACCENT().gamma_multiply(0.64)
+            } else {
+                LINE_HI()
+            };
+            painter.rect_filled(thumb, w * 0.5, color);
         }
-        if self.scroll > 0 {
-            let r = Rect::from_center_size(pos2(card_rect.center().x, card_rect.bottom() - 26.0), vec2(116.0, 30.0));
-            let jr = ui.interact(r, id.with("jump"), Sense::click());
-            let p = ui.painter();
-            p.add(
+        if self.scroll > 0 && card_rect.height() > 52.0 && card_rect.width() >= 88.0 {
+            let font = FontId::new(12.0, bold());
+            let label = t("回到最新");
+            let full = tf("回滚 {} 行", &[&self.scroll]);
+            let detail = format!("{}   ·   {}", label, self.scroll);
+            let available = card_rect.width() - 40.0;
+            let mut text = ui.fonts(|f| f.layout_no_wrap(detail, font.clone(), TEXT()));
+            if text.size().x + 38.0 > available {
+                text = ui.fonts(|f| f.layout_no_wrap(label.into(), font, TEXT()));
+            }
+            let show_text = text.size().x + 38.0 <= available;
+            let w = if show_text { text.size().x + 38.0 } else { 30.0 };
+            let r = Rect::from_center_size(pos2(card_rect.center().x, card_rect.bottom() - 26.0), vec2(w, 28.0));
+            let jr = ui
+                .interact(r, id.with("jump"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{full} · {label}"));
+            painter.add(
                 epaint::Shadow {
-                    offset: [0, 6],
-                    blur: 18,
+                    offset: [0, 3],
+                    blur: 10,
                     spread: 0,
-                    color: shade(170),
+                    color: shade(75),
                 }
-                .as_shape(r, CornerRadius::same(15)),
+                .as_shape(r, CornerRadius::same(14)),
             );
-            p.rect(
+            painter.rect(
                 r,
-                CornerRadius::same(15),
+                CornerRadius::same(14),
                 if jr.hovered() { BG3() } else { BG2() },
-                st(1.0, ACCENT().gamma_multiply(0.5)),
+                st(1.0, ACCENT().gamma_multiply(if jr.hovered() { 0.9 } else { 0.45 })),
                 egui::StrokeKind::Inside,
             );
-            let a = pos2(r.left() + 20.0, r.center().y);
-            p.add(Shape::line(vec![a + vec2(-4.0, -2.0), a + vec2(0.0, 2.5), a + vec2(4.0, -2.0)], st(1.5, ACCENT())));
-            p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, t("回到最新"), FontId::new(12.5, bold()), TEXT());
+            let a = pos2(r.left() + 15.0, r.center().y);
+            painter.add(Shape::line(vec![a + vec2(-4.0, -2.0), a + vec2(0.0, 2.5), a + vec2(4.0, -2.0)], st(1.5, ACCENT())));
+            if show_text {
+                painter.galley(pos2(r.left() + 26.0, r.center().y - text.size().y * 0.5), text, TEXT());
+            }
             if jr.clicked() {
                 self.scroll = 0;
+                self.wheel = 0.0;
                 self.focus_req = true;
             }
         }
@@ -783,7 +990,6 @@ impl TermView {
             }
         }
         self.find_bar(ui, card_rect);
-        hud_corners(&painter, card_rect.shrink(5.0), ACCENT().gamma_multiply(0.35));
         o.focused = focused;
         o
     }
@@ -791,7 +997,8 @@ impl TermView {
     /// 查找栏（右上角）：回车上一个、Shift+回车下一个、Esc 关闭
     fn find_bar(&mut self, ui: &mut egui::Ui, card: Rect) {
         let Some(f) = self.find.as_mut() else { return };
-        let r = Rect::from_min_size(pos2(card.right() - 336.0, card.top() + 8.0), vec2(324.0, 32.0));
+        let width = (card.width() - 24.0).clamp(0.0, 410.0);
+        let r = Rect::from_min_size(pos2(card.right() - width - 12.0, card.top() + 8.0), vec2(width, 32.0));
         let p = ui.painter();
         p.add(
             epaint::Shadow {
@@ -802,13 +1009,32 @@ impl TermView {
             }
             .as_shape(r, CornerRadius::same(7)),
         );
-        p.rect(r, CornerRadius::same(7), BG2(), st(1.0, ACCENT().gamma_multiply(0.45)), egui::StrokeKind::Inside);
+        glass_surface(p, r, 7.0, BG2(), true);
         let mut close = false;
         let mut step: i32 = 0;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let ui = &mut child;
         ui.spacing_mut().item_spacing.x = 4.0;
-        let te = ui.add(egui::TextEdit::singleline(&mut f.q).hint_text(t("查找")).desired_width(170.0).frame(false));
+        let show_arrows = width >= 195.0;
+        let show_count = width >= 288.0;
+        let show_case = width >= 240.0;
+        if width >= 340. {
+            let (icon, _) = ui.allocate_exact_size(vec2(15., 15.), Sense::hover());
+            draw_icon(ui.painter(), icon, Icon::Search, ACCENT());
+        }
+        let reserved = if show_count {
+            188.0
+        } else if show_arrows {
+            106.0
+        } else {
+            40.0
+        };
+        let available = ui.available_width() - reserved - if show_case { 32.0 } else { 0.0 };
+        let te = ui.add(egui::TextEdit::singleline(&mut f.q).hint_text(t("查找")).desired_width(available.max(16.0)).frame(false));
+        if show_case && ui.selectable_label(f.case_sensitive, egui::RichText::new("Aa").size(12.0)).on_hover_text(t("区分大小写")).clicked() {
+            f.case_sensitive = !f.case_sensitive;
+            te.request_focus();
+        }
         if f.focus {
             te.request_focus();
             f.focus = false;
@@ -830,20 +1056,27 @@ impl TermView {
         } else {
             format!("{}/{}", f.cur + 1, n)
         };
-        ui.label(egui::RichText::new(label).size(11.5).color(if n == 0 && !f.q.is_empty() { ERR() } else { TEXT3() }));
+        if show_count {
+            ui.add_sized(
+                vec2(68.0, 22.0),
+                egui::Label::new(egui::RichText::new(&label).size(11.5).color(if n == 0 && !f.q.is_empty() { ERR() } else { TEXT2() })).truncate(),
+            )
+            .on_hover_text(&label);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let b = |ui: &mut egui::Ui, s: &str, tip: &str| ui.add(egui::Button::new(egui::RichText::new(s).size(13.0)).frame(false)).on_hover_text(tip).clicked();
             if b(ui, "✕", "Esc") {
                 close = true;
             }
-            if b(ui, "↓", t("下一个  Shift+Enter")) {
+            if show_arrows && b(ui, "↓", t("下一个  Shift+Enter")) {
                 step = 1;
             }
-            if b(ui, "↑", t("上一个  Enter")) {
+            if show_arrows && b(ui, "↑", t("上一个  Enter")) {
                 step = -1;
             }
         });
         if step != 0 && n > 0 {
+            te.request_focus();
             f.cur = ((f.cur as i64 + step as i64).rem_euclid(n as i64)) as usize;
             f.jump = true;
             ui.ctx().request_repaint();
@@ -1028,6 +1261,73 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_filter_does_not_send_text_or_commands_to_the_device() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let mut tv = TermView::new("pinned", 30, 3);
+        tv.focus_req = true;
+        frame(&ctx, &mut tv, 0.0, vec![]);
+        tv.feed(b"OK");
+        tv.pin_snapshot();
+        frame(&ctx, &mut tv, 0.1, vec![]);
+        let out = frame(&ctx, &mut tv, 0.2, vec![Event::Text("test".into()), key_event(Key::Enter, Modifiers::NONE)]);
+        assert!(out.input.is_empty());
+        assert!(out.enter_line.is_none());
+    }
+
+    #[test]
+    fn terminal_search_respects_case_and_wide_column_positions() {
+        let ctx = egui::Context::default();
+        let mut tv = TermView::new("find", 30, 3);
+        tv.feed("中ERR err".as_bytes());
+        tv.open_find();
+        tv.find.as_mut().unwrap().q = "err".into();
+        tv.refresh_find(&ctx);
+        assert_eq!(tv.find.as_ref().unwrap().hits, [(0, 2, 3), (0, 6, 3)]);
+        tv.find.as_mut().unwrap().case_sensitive = true;
+        tv.refresh_find(&ctx);
+        assert_eq!(tv.find.as_ref().unwrap().hits, [(0, 6, 3)]);
+    }
+
+    #[test]
+    fn ansi_contrast_preserves_readable_colors_and_lifts_dim_ink() {
+        use egui::Color32;
+        let blue = Color32::from_rgb(0, 0, 96);
+        for bg in [Color32::WHITE, Color32::BLACK] {
+            let result = super::terminal_ink(blue, bg);
+            assert!(crate::theme::contrast(crate::theme::luminance(bg), crate::theme::luminance(result)) >= 4.5);
+        }
+        assert_eq!(super::terminal_ink(blue, Color32::WHITE), blue);
+    }
+
+    #[test]
+    fn closing_an_earlier_tab_keeps_the_active_shell() {
+        assert_eq!(super::active_after_close(2, 1, 3), 1);
+        assert_eq!(super::active_after_close(1, 2, 3), 1);
+        assert_eq!(super::active_after_close(1, 1, 3), 1);
+        assert_eq!(super::active_after_close(2, 2, 2), 1);
+        assert_eq!(super::active_after_close(0, 0, 0), 0);
+    }
+
+    #[test]
+    fn scrollback_and_selection_stay_on_the_same_text_when_history_is_full() {
+        let mut tv = TermView::new("ring", 30, 3);
+        tv.term.s.max_scrollback = 4;
+        tv.feed(b"A\r\nB\r\nC\r\nD\r\nE\r\nF\r\nG");
+        tv.scroll = 2;
+        tv.sel = Some(((2, 0), (2, 0)));
+        tv.feed(b"\r\nH");
+        assert_eq!(tv.scroll, 3);
+        assert_eq!(tv.sel_text().as_deref(), Some("C"));
+        tv.feed(b"\r\nI\r\nJ");
+        assert_eq!(tv.scroll, 4);
+        assert!(tv.sel.is_none());
+        tv.scroll = 0;
+        tv.feed(b"\r\nK");
+        assert_eq!(tv.scroll, 0);
+    }
+
+    #[test]
     fn terminal_uses_updated_shared_font_size_and_preserves_zoom() {
         use eframe::egui::{FontId, Shape, TextStyle};
 
@@ -1085,6 +1385,53 @@ mod tests {
         frame(&ctx, &mut tv, 1.0, vec![button(true)]);
         frame(&ctx, &mut tv, 1.05, vec![button(false)]);
         assert_eq!(tv.sel_text(), None);
+    }
+
+    fn key_event(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn serial_backspace_sends_one_byte_per_press_with_a_temporary_override() {
+        use super::SerialBackspace::{Bs, Del};
+        let ctx = egui::Context::default();
+        let mut tv = TermView::new("backspace", 30, 3);
+        tv.focus_req = true;
+        frame(&ctx, &mut tv, 0.0, vec![]);
+        let bs = key_event(Key::Backspace, Modifiers::NONE);
+        let alt = key_event(Key::Backspace, Modifiers::CTRL);
+        let ctrl_h = key_event(Key::H, Modifiers::CTRL);
+        assert_eq!(frame(&ctx, &mut tv, 0.1, vec![bs.clone()]).input, [0x7f]);
+        tv.serial_backspace = Some(Bs);
+        assert_eq!(frame(&ctx, &mut tv, 0.2, vec![bs.clone(), bs.clone(), alt.clone(), ctrl_h.clone()]).input, [8, 8, 127, 8]);
+        tv.serial_backspace = Some(Del);
+        assert_eq!(frame(&ctx, &mut tv, 0.3, vec![bs.clone(), alt, ctrl_h, bs]).input, [127, 8, 8, 127]);
+    }
+
+    #[test]
+    fn stale_composition_does_not_swallow_backspace_after_focus_loss_or_reset() {
+        let ctx = egui::Context::default();
+        let mut tv = TermView::new("ime-backspace", 30, 3);
+        tv.focus_req = true;
+        tv.serial_backspace = Some(super::SerialBackspace::Bs);
+        frame(&ctx, &mut tv, 0.0, vec![]);
+        let bs = key_event(Key::Backspace, Modifiers::NONE);
+        let composing = Event::Ime(egui::ImeEvent::Preedit("ni".into()));
+        assert!(frame(&ctx, &mut tv, 0.1, vec![composing.clone(), bs.clone()]).input.is_empty());
+        ctx.memory_mut(|m| m.surrender_focus(tv.id()));
+        assert!(frame(&ctx, &mut tv, 0.2, vec![bs.clone()]).input.is_empty());
+        assert!(tv.ime.preedit.is_empty());
+        tv.focus_req = true;
+        assert_eq!(frame(&ctx, &mut tv, 0.3, vec![bs.clone()]).input, [8]);
+        frame(&ctx, &mut tv, 0.4, vec![composing]);
+        tv.reset();
+        assert_eq!(frame(&ctx, &mut tv, 0.5, vec![bs]).input, [8]);
     }
 
     #[test]

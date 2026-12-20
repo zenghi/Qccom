@@ -6,6 +6,8 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub(crate) mod auto;
+
 pub(crate) const DEFAULT_SPLIT_MIB: u32 = 64;
 
 #[derive(Clone, Copy, Default)]

@@ -55,6 +55,10 @@ pub fn lang_id(l: Lang) -> &'static str {
         Lang::Xml => "xml",
         Lang::Ini => "ini",
         Lang::Markdown => "markdown",
+        Lang::Lua => "lua",
+        Lang::Rhai => "rhai",
+        Lang::Verilog => "verilog",
+        Lang::Vhdl => "vhdl",
         Lang::Plain => "text",
     }
 }

@@ -6,15 +6,41 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    git_with_input(root, args, None)
+}
+
+pub(crate) fn git_with_input(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
     let mut c = Command::new("git");
     c.env("GIT_TERMINAL_PROMPT", "0"); // 需要密码时直接失败，不要卡住等输入
+    if args.first() == Some(&"status") {
+        c.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     c.arg("-C").arg(root).args(["-c", "core.quotepath=off", "-c", "color.ui=never"]).args(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不弹黑框
     }
-    let out = c.output().map_err(|e| {
+    let out = if let Some(input) = input {
+        use std::io::Write;
+        use std::process::Stdio;
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().and_then(|mut child| {
+            // Read Git's output while writing the editor snapshot: neither pipe can block the other.
+            let mut pipe = child.stdin.take().unwrap();
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(move || pipe.write_all(input));
+                let out = child.wait_with_output()?;
+                let written = writer.join().unwrap();
+                if out.status.success() {
+                    written?;
+                }
+                Ok(out)
+            })
+        })
+    } else {
+        c.output()
+    }
+    .map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             t("没有找到 git 命令。请先安装 Git（https://git-scm.com），安装后重启本程序").to_string()
         } else {
@@ -44,6 +70,7 @@ pub struct Branch {
     pub hash: String,
     pub upstream: String,
     pub upstream_ref: String,
+    pub worktree: String,
     pub ahead: u32,
     pub behind: u32,
     pub gone: bool,
@@ -60,8 +87,28 @@ pub enum RefKind {
 }
 
 pub fn branches(root: &Path) -> Result<Vec<Branch>, String> {
-    let fmt = "%(refname)%00%(symref)%00%(HEAD)%00%(objectname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)%00%(contents:subject)%00%(upstream)";
-    let out = git(root, &["for-each-ref", &format!("--format={fmt}"), "--sort=-committerdate", "refs/heads", "refs/remotes", "refs/tags"])?;
+    let fmt = "--format=%(refname)%00%(symref)%00%(HEAD)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:raw)%00%(contents:subject)%00%(upstream)";
+    let list = |format: &str| git(root, &["for-each-ref", format, "--sort=-committerdate", "refs/heads", "refs/remotes", "refs/tags"]);
+    let mut occupied = std::collections::HashMap::new();
+    let out = match list(&format!("{fmt}%00%(worktreepath)")) {
+        Ok(out) => out,
+        Err(_) => {
+            // Git before 2.23 lacks the worktreepath atom.
+            let out = list(fmt)?;
+            // Refs remain usable if this Git lacks porcelain worktree listing.
+            // Checkout itself enforces worktree ownership.
+            let trees = git(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+            for record in trees.split("\n\n") {
+                let mut lines = record.lines();
+                if let Some(path) = lines.next().and_then(|s| s.strip_prefix("worktree ")) {
+                    if let Some(branch) = lines.find_map(|s| s.strip_prefix("branch ")) {
+                        occupied.insert(branch.to_owned(), path.to_owned());
+                    }
+                }
+            }
+            out
+        }
+    };
     let mut v = vec![];
     for l in out.lines() {
         let f: Vec<&str> = l.split('\0').collect();
@@ -86,29 +133,49 @@ pub fn branches(root: &Path) -> Result<Vec<Branch>, String> {
             hash: f[3].into(),
             upstream: f[4].into(),
             upstream_ref: f[8].into(),
+            worktree: f.get(9).map(|s| s.to_string()).or_else(|| occupied.remove(f[0])).unwrap_or_default(),
             ahead,
             behind,
             gone,
-            time: f[6].parse().unwrap_or(0),
+            time: f[6].split_whitespace().next().and_then(|seconds| seconds.parse().ok()).unwrap_or(0),
             subject: f[7].into(),
         });
     }
     Ok(v)
 }
 
+pub fn detach_args(revision: &str) -> Vec<String> {
+    // The revision expression cannot also name a local branch. Classic checkout
+    // otherwise prefers refs/heads/<argument> even when --detach is explicit.
+    vec!["checkout".into(), "--no-overwrite-ignore".into(), "--detach".into(), format!("{revision}^{{commit}}"), "--".into()]
+}
+
 pub fn switch_args(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
-    let local_switch = |name: &str| (vec!["switch".into(), "--no-guess".into(), "--".into(), name.into()], name.into());
+    branch_checkout_args(b, branches, false)
+}
+
+pub fn switch_args_at_tip(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
+    branch_checkout_args(b, branches, true)
+}
+
+fn branch_checkout_args(b: &Branch, branches: &[Branch], require_tip: bool) -> (Vec<String>, String) {
+    let local_switch = |name: &str| (vec!["checkout".into(), "--no-overwrite-ignore".into(), "--no-guess".into(), name.into(), "--".into()], name.into());
     match b.kind {
         RefKind::Local => local_switch(&b.name),
-        RefKind::Tag => (vec!["switch".into(), "--detach".into(), "--".into(), b.refname.clone()], b.name.clone()),
+        RefKind::Tag => (detach_args(&b.refname), b.name.clone()),
         RefKind::Remote => {
             let local = b.name.split_once('/').map_or(b.name.as_str(), |(_, branch)| branch);
             let locals = || branches.iter().filter(|x| x.kind == RefKind::Local);
-            if let Some(tracker) = locals().filter(|x| x.upstream_ref == b.refname).min_by_key(|x| x.name != local) {
+            if let Some(tracker) = locals()
+                .filter(|x| x.upstream_ref == b.refname && (!require_tip || x.hash == b.hash))
+                .min_by_key(|x| (!x.head && !x.worktree.is_empty(), !x.head, x.name != local))
+            {
                 return local_switch(&tracker.name);
             }
             let available = |name: &str| {
                 !name.starts_with('-')
+                    && name != "@"
+                    && name != "HEAD"
                     && !locals().any(|x| x.name == name || x.name.strip_prefix(name).is_some_and(|s| s.starts_with('/')) || name.strip_prefix(x.name.as_str()).is_some_and(|s| s.starts_with('/')))
             };
             let target = if available(local) {
@@ -116,11 +183,82 @@ pub fn switch_args(b: &Branch, branches: &[Branch]) -> (Vec<String>, String) {
             } else {
                 // A same-name local branch may track another remote. Don't switch to it or reset it.
                 let base = b.name.replace('/', "-");
+                let base = if base.starts_with('-') { format!("remote{base}") } else { base };
                 (1..).map(|i| if i == 1 { base.clone() } else { format!("{base}-{i}") }).find(|n| available(n)).unwrap()
             };
-            (vec!["switch".into(), "-c".into(), target.clone(), "--track".into(), "--".into(), b.refname.clone()], target)
+            (
+                vec![
+                    "checkout".into(),
+                    "--no-overwrite-ignore".into(),
+                    "-b".into(),
+                    target.clone(),
+                    "--track".into(),
+                    b.refname.clone(),
+                    "--".into(),
+                ],
+                target,
+            )
         }
     }
+}
+
+/// Git protects worktree changes, but cannot see unsaved editor buffers.
+pub fn switch(root: &Path, args: &[&str], unsaved: &[PathBuf]) -> Result<String, String> {
+    checkout(root, args, unsaved, None)
+}
+
+pub fn switch_at_tip(root: &Path, args: &[&str], unsaved: &[PathBuf], expected_tip: &str) -> Result<String, String> {
+    checkout(root, args, unsaved, Some(expected_tip))
+}
+
+fn checkout(root: &Path, args: &[&str], unsaved: &[PathBuf], expected_tip: Option<&str>) -> Result<String, String> {
+    let target = match args {
+        ["checkout", "--no-overwrite-ignore", "--no-guess", name, "--"] => {
+            if name.starts_with('-') || matches!(*name, "@" | "HEAD") {
+                return Err(tf("无法安全切换到分支 {}", &[name]));
+            }
+            let full = format!("refs/heads/{name}");
+            git(root, &["show-ref", "--verify", "--quiet", &full])?;
+            full
+        }
+        ["checkout", "--no-overwrite-ignore", "--detach", revision, "--"] if !revision.starts_with('-') => revision.to_string(),
+        ["checkout", "--no-overwrite-ignore", "-b", _, "--track", remote, "--"] if remote.starts_with("refs/remotes/") => {
+            let shadow = format!("refs/heads/{remote}");
+            if git(root, &["for-each-ref", "--count=1", "--format=%(refname)", &shadow])?.trim_end() == shadow {
+                return Err(tf("无法安全切换到分支 {}", &[remote]));
+            }
+            remote.to_string()
+        }
+        _ => return Err(t("缺少目标分支").to_string()),
+    };
+    // Classic checkout can clear a resolved but unfinished merge or interrupt a
+    // rebase. These markers are per worktree, including for linked worktrees.
+    let git_dir = git(root, &["rev-parse", "--git-dir"])?;
+    let git_dir = root.join(git_dir.trim_end_matches(['\r', '\n']));
+    for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "rebase-merge", "rebase-apply", "BISECT_LOG"] {
+        if git_dir.join(marker).try_exists().map_err(|err| err.to_string())? {
+            return Err(tf("请先完成或中止当前 Git 操作（{}）", &[&marker]));
+        }
+    }
+    let paths: Vec<_> = unsaved.iter().filter_map(|p| p.strip_prefix(root).ok()).collect();
+    if !paths.is_empty() {
+        let mut diff = vec!["--literal-pathspecs", "diff", "--cached", "--no-renames", "--name-only", "-z", &target, "--"];
+        for path in &paths {
+            diff.push(path.to_str().ok_or_else(|| t("请先保存未保存的文件"))?);
+        }
+        let changed = git(root, &diff)?;
+        if !changed.is_empty() {
+            let files = changed.trim_end_matches('\0').replace('\0', ", ");
+            return Err(format!("{}\n{}", tf("目标版本会更改尚未保存的文件：{}", &[&files]), t("请先保存未保存的文件")));
+        }
+    }
+    if let Some(expected) = expected_tip {
+        let actual = git(root, &["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
+        if actual.trim_end() != expected {
+            return Err(t("分支位置已更改，请刷新后重试").to_owned());
+        }
+    }
+    git(root, args)
 }
 
 /// "[ahead 2, behind 1]" / "[gone]"
@@ -144,14 +282,25 @@ pub struct Commit {
 pub fn log(root: &Path, scope: Option<&str>, limit: usize, grep: &str) -> Result<Vec<Commit>, String> {
     let n = format!("-n{limit}");
     let mut args = vec!["log", "--date-order", "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%D%x00%s", n.as_str()];
-    let g;
-    if !grep.trim().is_empty() {
-        g = format!("--grep={}", grep.trim());
-        args.extend(["-i", g.as_str()]);
+    let query = grep.trim();
+    let path = query.strip_prefix("path:").map(str::trim).filter(|p| !p.is_empty());
+    let pattern;
+    if let Some(author) = query.strip_prefix("author:").map(str::trim).filter(|a| !a.is_empty()) {
+        pattern = format!("--author={author}");
+        args.extend(["-i", "--fixed-strings", pattern.as_str()]);
+    } else if path.is_none() && !query.is_empty() {
+        pattern = format!("--grep={query}");
+        args.extend(["-i", pattern.as_str()]);
     }
     match scope {
         Some(s) => args.push(s),
         None => args.extend(["--branches", "--remotes", "--tags", "HEAD"]),
+    }
+    // Match the repository path literally, including spaces, leading dashes and brackets.
+    let spec;
+    if let Some(path) = path {
+        spec = format!(":(literal){}", path.replace('\\', "/"));
+        args.extend(["--", spec.as_str()]);
     }
     let out = git(root, &args)?;
     Ok(out
@@ -244,7 +393,7 @@ pub fn graph(commits: &[Commit]) -> Vec<GraphRow> {
 
 // ---------------------------------------------------------------- 提交详情 / 差异
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileChange {
     pub status: char,
     pub path: String,
@@ -300,8 +449,79 @@ pub fn commit_info(root: &Path, hash: &str) -> Result<CommitInfo, String> {
     Ok(CommitInfo { body: body.trim().into(), files })
 }
 
+/// Net changes between two immutable snapshots. Binary files have no line counts.
+#[derive(Debug, Default, PartialEq)]
+pub struct ComparedFiles {
+    pub files: Vec<FileChange>,
+    pub adds: u64,
+    pub dels: u64,
+}
+
+pub fn compare_commits(root: &Path, from: &str, to: &str) -> Result<(String, ComparedFiles), String> {
+    // Resolve the shortcut just once. Later file opens must use this same tree,
+    // even when a checkout happens in a different application.
+    let target = if to == "HEAD" {
+        git(root, &["rev-parse", "--verify", "HEAD^{commit}"])?.trim().to_owned()
+    } else {
+        to.to_owned()
+    };
+    let raw = git(root, &["diff", "--no-ext-diff", "--no-textconv", "--raw", "--numstat", "-z", "-M", from, &target, "--"])?;
+    let result = parse_comparison(&raw).ok_or_else(|| t("无法解析 Git 提交差异").to_owned())?;
+    Ok((target, result))
+}
+
+// --raw --numstat -z emits the status records first and the statistics in
+// matching order. Keep tab/newline in paths and check both names on renames.
+fn parse_comparison(raw: &str) -> Option<ComparedFiles> {
+    let mut fields = raw.split_terminator('\0').peekable();
+    let mut result = ComparedFiles::default();
+    while fields.peek().is_some_and(|s| s.starts_with(':')) {
+        let status = fields.next()?.split_ascii_whitespace().last()?.chars().next()?;
+        let old_path = if matches!(status, 'R' | 'C') { Some(fields.next()?.to_owned()) } else { None };
+        let path = fields.next()?.to_owned();
+        result.files.push(FileChange {
+            status,
+            old_path,
+            path,
+            ..Default::default()
+        });
+    }
+    for file in &mut result.files {
+        let mut record = fields.next()?.splitn(3, '\t');
+        let (adds, dels, path) = (record.next()?, record.next()?, record.next()?);
+        let path = if path.is_empty() {
+            if Some(fields.next()?) != file.old_path.as_deref() {
+                return None;
+            }
+            fields.next()?
+        } else {
+            path
+        };
+        if path != file.path {
+            return None;
+        }
+        if (adds, dels) != ("-", "-") {
+            let (a, d) = (adds.parse::<u32>().ok()?, dels.parse::<u32>().ok()?);
+            file.adds = Some(a);
+            file.dels = Some(d);
+            result.adds += u64::from(a);
+            result.dels += u64::from(d);
+        }
+    }
+    fields.next().is_none().then_some(result)
+}
+
+pub fn comparison_diff(root: &Path, from: &str, to: &str, file: &FileChange) -> Result<String, String> {
+    let mut args = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "-M", "-U3", from, to, "--"];
+    if let Some(old) = &file.old_path {
+        args.push(old);
+    }
+    args.push(&file.path);
+    git(root, &args)
+}
+
 pub fn commit_diff(root: &Path, hash: &str, path: &str) -> Result<String, String> {
-    git(root, &["show", "--format=", "-M", "--first-parent", "-m", "-U3", hash, "--", path])
+    git(root, &["--literal-pathspecs", "show", "--root", "--format=", "-M", "--first-parent", "-m", "-U3", hash, "--", path])
 }
 
 #[derive(Clone, Debug, Default)]
@@ -319,20 +539,29 @@ pub struct StatusFile {
 }
 
 pub fn status(root: &Path) -> Result<Status, String> {
-    let out = git(root, &["--no-optional-locks", "status", "--porcelain=v1", "-b", "-uall"])?;
+    let out = git(root, &["status", "--porcelain", "-z", "-b", "-uall"])?;
+    Ok(parse_status(&out))
+}
+
+fn parse_status(out: &str) -> Status {
     let mut s = Status::default();
-    for l in out.lines() {
+    let mut entries = out.split_terminator('\0');
+    while let Some(l) = entries.next() {
         if let Some(b) = l.strip_prefix("## ") {
             s.branch = b.into();
             continue;
         }
         let mut ch = l.chars();
         let (Some(x), Some(y)) = (ch.next(), ch.next()) else { continue };
-        let p = l.get(3..).unwrap_or("");
-        let p = p.rsplit(" -> ").next().unwrap_or(p).trim_matches('"');
+        let Some(p) = l.get(3..) else { continue };
+        // In -z mode rename/copy destinations come first. Names are literal
+        // even when they contain quotes, newlines or the text " -> ".
+        if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            entries.next();
+        }
         s.files.push(StatusFile { x, y, path: p.into() });
     }
-    Ok(s)
+    s
 }
 
 pub fn worktree_diff(root: &Path, f: &StatusFile) -> Result<(String, usize), String> {
@@ -347,8 +576,8 @@ pub fn worktree_diff(root: &Path, f: &StatusFile) -> Result<(String, usize), Str
         }
         return Ok((d, 0));
     }
-    let staged = git(root, &["diff", "--cached", "-M", "--", &f.path])?;
-    let work = git(root, &["diff", "-M", "--", &f.path])?;
+    let staged = git(root, &["--literal-pathspecs", "diff", "--cached", "-M", "--", &f.path])?;
+    let work = git(root, &["--literal-pathspecs", "diff", "-M", "--", &f.path])?;
     let staged_hunks = staged.lines().filter(|line| line.starts_with("@@")).count();
     Ok((format!("{staged}{work}"), staged_hunks))
 }
@@ -373,8 +602,13 @@ pub struct DiffLine {
 pub fn parse_diff(d: &str) -> Vec<DiffLine> {
     let mut v = vec![];
     let (mut o, mut n) = (0u32, 0u32);
+    let mut in_hunk = false;
     for l in d.lines() {
+        if l.starts_with("diff --git") {
+            in_hunk = false;
+        }
         if l.starts_with("@@") {
+            in_hunk = true;
             // @@ -12,7 +12,8 @@ fn foo
             let num = |pfx: char| {
                 l.split_whitespace()
@@ -392,8 +626,7 @@ pub fn parse_diff(d: &str) -> Vec<DiffLine> {
             });
         } else if l.starts_with("diff --git")
             || l.starts_with("index ")
-            || l.starts_with("--- ")
-            || l.starts_with("+++ ")
+            || (!in_hunk && (l.starts_with("--- ") || l.starts_with("+++ ")))
             || l.starts_with("new file")
             || l.starts_with("deleted file")
             || l.starts_with("similarity")
@@ -460,6 +693,16 @@ pub fn parse_diff(d: &str) -> Vec<DiffLine> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn status_tracks_literal_new_names_after_external_renames() {
+        let s = parse_status("## main\0R  serial -> driver[1].c\0before.c\0?? a\nb.c\0 M other.c\0");
+        assert_eq!(s.branch, "main");
+        assert_eq!(s.files.len(), 3);
+        assert_eq!(s.files[0].path, "serial -> driver[1].c");
+        assert_eq!(s.files[1].path, "a\nb.c");
+        assert_eq!(s.files[2].path, "other.c");
+    }
+
     fn c(h: &str, p: &[&str]) -> Commit {
         Commit {
             hash: h.into(),
@@ -491,11 +734,214 @@ mod tests {
     }
 
     #[test]
+    fn blame_traces_renamed_files_and_unsaved_lines_without_writing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Tester"]);
+        run(&["config", "user.email", "tester@example.invalid"]);
+        run(&["config", "core.autocrlf", "false"]);
+        let old = "src/uart [0].c";
+        let current = "src/uart driver.c";
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join(old), "first\nsecond\n").unwrap();
+        std::fs::write(root.join("src/uart 0.c"), "not this file\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "initial"]);
+        let first = run(&["rev-parse", "HEAD"]);
+        run(&["mv", old, current]);
+        run(&["commit", "-qm", "rename"]);
+        let file = root.join(current);
+        std::fs::write(&file, "first\nsecond\nstaged\n").unwrap();
+        run(&["add", "."]);
+        std::fs::write(&file, "first\nsecond\nworking\n").unwrap();
+        let snapshot = || (run(&["rev-parse", "HEAD"]), run(&["diff", "--cached"]), run(&["diff"]));
+        let before = snapshot();
+        let contents = b"unsaved\nfirst\nsecond\nworking\n";
+        let target = trace_blame(&file, 2, contents).unwrap();
+        assert_eq!(target.root.canonicalize().unwrap(), root.canonicalize().unwrap());
+        assert_eq!(target.commit.hash, first.trim());
+        assert_eq!(target.path, old);
+        assert_eq!(target.current_path, file);
+        assert_eq!((target.line, target.current_line), (2, 2));
+        let patch = commit_diff(&target.root, &target.commit.hash, &target.path).unwrap();
+        assert!(patch.contains("+second") && !patch.contains("not this file"));
+        assert_eq!(trace_blame(&file, 0, contents).unwrap_err(), t("此行尚未提交，暂无可追溯的提交"));
+        assert_eq!(snapshot(), before);
+    }
+
+    #[test]
+    fn history_filters_support_author_and_literal_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Demo Engineer"]);
+        run(&["config", "user.email", "demo@example.invalid"]);
+        for file in ["uart[0].c", "uart0.c"] {
+            std::fs::write(root.join(file), "new\n").unwrap();
+            run(&["add", "."]);
+            run(&["commit", "-qm", file]);
+        }
+        let search = |q: &str| log(root, Some("HEAD"), 50, q).unwrap();
+        assert_eq!(search("author:demo engineer").len(), 2);
+        assert!(search("author:Tester").is_empty());
+        assert_eq!(search("path:uart[0].c").len(), 1);
+        assert_eq!(search("path:uart[0].c")[0].subject, "uart[0].c");
+        assert_eq!(search("uart0").len(), 1);
+    }
+
+    #[test]
+    fn comparison_preserves_control_characters_and_rejects_mismatched_stats() {
+        let raw = ":100644 100644 abc def R090\0src/x\t1\0new/x\n1\x002\t1\t\0src/x\t1\0new/x\n1\0";
+        let result = parse_comparison(raw).unwrap();
+        assert_eq!(result.files[0].old_path.as_deref(), Some("src/x\t1"));
+        assert_eq!(result.files[0].path, "new/x\n1");
+        assert_eq!((result.adds, result.dels), (2, 1));
+        assert!(parse_comparison(":100644 100644 abc def M\0a\x001\t0\tb\0").is_none());
+    }
+
+    #[test]
+    fn comparing_snapshots_is_read_only_and_uses_fixed_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Tester"]);
+        run(&["config", "user.email", "tester@example.invalid"]);
+        run(&["config", "core.autocrlf", "false"]);
+        let write = |path: &str, text: &str| std::fs::write(root.join(path), text).unwrap();
+        write("old.c", "before\n");
+        write("renamed.c", "unchanged\n");
+        write("uart[0].c", "base\n");
+        write("uart0.c", "separate\n");
+        run(&["add", "."]);
+        run(&["commit", "-qm", "base"]);
+        let a = run(&["rev-parse", "HEAD"]).trim().to_owned();
+        run(&["mv", "renamed.c", "new name.c"]);
+        run(&["rm", "old.c"]);
+        write("new.c", "new\n");
+        write("uart[0].c", "second\n");
+        write("uart0.c", "unrelated\n");
+        write("binary.dat", "\0\u{1}");
+        run(&["add", "."]);
+        run(&["commit", "-qm", "target"]);
+        let b = run(&["rev-parse", "HEAD"]).trim().to_owned();
+        write("uart[0].c", "staged\n");
+        run(&["add", "uart*"]);
+        write("uart[0].c", "working copy\n");
+        let before = run(&["status", "--porcelain", "-b"]);
+        let (resolved, changes) = compare_commits(root, &a, "HEAD").unwrap();
+        assert_eq!(resolved, b);
+        assert_eq!((changes.files.len(), changes.adds, changes.dels), (6, 3, 3));
+        let file = |name: &str| changes.files.iter().find(|f| f.path == name).unwrap();
+        assert_eq!(file("binary.dat").adds, None);
+        assert_eq!(file("new name.c").old_path.as_deref(), Some("renamed.c"));
+        let diff = |name: &str| comparison_diff(root, &a, &resolved, file(name)).unwrap();
+        assert!(diff("new name.c").contains("rename from renamed.c"));
+        assert!(diff("old.c").contains("-before"));
+        assert!(diff("new.c").contains("+new"));
+        assert_eq!(compare_commits(root, &b, &b).unwrap().1, ComparedFiles::default());
+        assert_eq!(run(&["status", "--porcelain", "-b"]), before);
+        assert_eq!(run(&["show", ":uart[0].c"]), "staged\n");
+        assert_eq!(std::fs::read_to_string(root.join("uart[0].c")).unwrap(), "working copy\n");
+        run(&["commit", "-qm", "move HEAD"]);
+        let patch = diff("uart[0].c");
+        assert!(patch.contains("+second") && !patch.contains("unrelated") && !patch.contains("staged"));
+    }
+
+    #[test]
     fn diff_numbers() {
+        let markers = parse_diff("@@ -1 +1 @@\n--- old\n+++ new\n");
+        assert!(markers[1].kind == DiffKind::Del && markers[2].kind == DiffKind::Add);
         let d = parse_diff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -10,3 +10,4 @@ fn\n ctx\n-old\n+new\n+more\n ctx2\n");
         let add: Vec<_> = d.iter().filter(|l| l.kind == DiffKind::Add).map(|l| l.new.unwrap()).collect();
         assert_eq!(add, vec![11, 12]);
         assert_eq!(d.iter().find(|l| l.kind == DiffKind::Del).unwrap().old, Some(11));
+    }
+
+    #[test]
+    fn switch_protects_ignored_files_buffers_and_other_worktrees() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        run(&["config", "user.name", "Tester"]);
+        run(&["config", "user.email", "tester@example.invalid"]);
+        std::fs::write(root.join(".gitignore"), "board.local\n").unwrap();
+        std::fs::write(root.join("main.c"), "base").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "base"]);
+        run(&["checkout", "-qb", "topic"]);
+        std::fs::write(root.join("main.c"), "topic").unwrap();
+        std::fs::write(root.join("board.local"), "tracked").unwrap();
+        run(&["add", "-f", "board.local"]);
+        run(&["commit", "-qam", "topic"]);
+        run(&["checkout", "-q", "main"]);
+        let refs = branches(root).unwrap();
+        let topic = refs.iter().find(|b| b.name == "topic").unwrap();
+        let (args, _) = switch_args(topic, &refs);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        assert!(switch(root, &args, &[root.join("main.c")]).unwrap_err().contains("main.c"));
+        assert_eq!(run(&["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        std::fs::write(root.join("board.local"), "local settings").unwrap();
+        assert!(switch(root, &args, &[]).is_err());
+        assert_eq!(std::fs::read(root.join("board.local")).unwrap(), b"local settings");
+        std::fs::remove_file(root.join("board.local")).unwrap();
+        std::fs::write(root.join("main.c"), "on disk changes").unwrap();
+        assert!(switch(root, &args, &[]).is_err());
+        assert_eq!(std::fs::read(root.join("main.c")).unwrap(), b"on disk changes");
+        std::fs::write(root.join("main.c"), "base").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        run(&["worktree", "add", other.path().to_str().unwrap(), "topic"]);
+        assert!(switch(root, &args, &[]).is_err());
+        run(&["remote", "add", "origin", "."]);
+        run(&["update-ref", "refs/remotes/origin/topic", "refs/heads/topic"]);
+        run(&["branch", "--set-upstream-to=origin/topic", "topic"]);
+        run(&["branch", "--track", "available", "origin/topic"]);
+        let refs = branches(root).unwrap();
+        let remote = refs.iter().find(|b| b.name == "origin/topic").unwrap();
+        let (args, target) = switch_args(remote, &refs);
+        assert_eq!(target, "available");
+        std::fs::write(root.join(".gitignore"), "board.local\nlocal.log\n").unwrap();
+        switch(root, &args.iter().map(String::as_str).collect::<Vec<_>>(), &[root.join(".gitignore")]).unwrap();
+        assert_eq!(run(&["symbolic-ref", "--short", "HEAD"]).trim(), "available");
+        assert_eq!(std::fs::read_to_string(root.join(".gitignore")).unwrap(), "board.local\nlocal.log\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkout_without_switch_or_worktree_atom() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let shim = bin.path().join("git");
+        std::fs::write(
+            &shim,
+            r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    switch|*'%(worktreepath)'*) echo "unsupported by old Git: $arg" >&2; exit 1 ;;
+  esac
+done
+PATH="$QCCOM_TEST_REAL_PATH" exec git "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let real_path = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths(std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&real_path))).unwrap();
+        for test in ["real_repo", "switch_protects_ignored_files_buffers_and_other_worktrees"] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("git::tests::{test}"), "--nocapture"])
+                .env("PATH", &path)
+                .env("QCCOM_TEST_REAL_PATH", &real_path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
     }
 
     #[test]
@@ -505,9 +951,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let run = |a: &[&str]| git(&dir, a).unwrap();
-        if git(&dir, &["init", "-q", "-b", "main"]).is_err() {
+        if git(&dir, &["init", "-q"]).is_err() {
             return; // 没装 git 的环境跳过
         }
+        run(&["symbolic-ref", "HEAD", "refs/heads/main"]);
         run(&["config", "user.email", "t@t"]);
         run(&["config", "user.name", "tester"]);
         std::fs::write(dir.join("a.c"), "int a;\n").unwrap();
@@ -528,7 +975,9 @@ mod tests {
         let st = status(&dir).unwrap();
         assert!(st.files.iter().any(|f| f.path == "new.txt" && f.x == '?'));
 
+        assert_eq!(bs.iter().find(|b| b.head).unwrap().time, l[0].time);
         run(&["tag", "dev", "main"]);
+        run(&["branch", "refs/tags/dev", "refs/heads/dev"]);
         run(&["branch", "feature/HEAD", "main"]);
         run(&["remote", "add", "origin", "."]);
         run(&["update-ref", "refs/remotes/origin/dev", "main"]);
@@ -537,7 +986,7 @@ mod tests {
             let branches = branches(&dir).unwrap();
             let b = branches.iter().find(|b| b.kind == kind && b.name == name).unwrap();
             let (args, target) = switch_args(b, &branches);
-            run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            switch(&dir, &args.iter().map(String::as_str).collect::<Vec<_>>(), &[]).unwrap();
             target
         };
         assert_eq!(checkout(RefKind::Tag, "dev"), "dev");
@@ -552,6 +1001,27 @@ mod tests {
         checkout(RefKind::Local, "main");
         assert_eq!(checkout(RefKind::Remote, "origin/dev"), "origin-dev");
         assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "x\n");
+        // History checkout must land on the selected commit even if a tracker diverged.
+        run(&["update-ref", "refs/remotes/origin/dev", "refs/heads/dev"]);
+        let refs = branches(&dir).unwrap();
+        let remote = refs.iter().find(|b| b.name == "origin/dev").unwrap();
+        let (args, target) = switch_args_at_tip(remote, &refs);
+        assert_eq!(target, "origin-dev-2");
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        assert!(switch_at_tip(&dir, &args, &[], l[1].hash.as_str()).is_err());
+        assert_eq!(run(&["symbolic-ref", "HEAD"]).trim(), "refs/heads/origin-dev");
+        switch_at_tip(&dir, &args, &[], &remote.hash).unwrap();
+        assert_eq!(run(&["rev-parse", "HEAD"]).trim(), remote.hash);
+        let args = detach_args(&l[1].hash);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let marker = dir.join(".git/MERGE_HEAD");
+        std::fs::write(&marker, &l[1].hash).unwrap();
+        assert!(switch(&dir, &args, &[]).is_err());
+        assert!(marker.is_file());
+        std::fs::remove_file(marker).unwrap();
+        switch(&dir, &args, &[]).unwrap();
+        assert!(git(&dir, &["symbolic-ref", "-q", "HEAD"]).is_err());
+        assert_eq!(run(&["rev-parse", "HEAD"]).trim(), l[1].hash);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -668,12 +1138,59 @@ pub fn diff_hunks(a: &[u64], b: &[u64]) -> Vec<(usize, usize, usize, usize)> {
     hunks
 }
 
+fn is_commit_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[derive(Debug)]
+pub struct BlameTarget {
+    pub root: PathBuf,
+    pub commit: Commit,
+    /// Repository-relative path and 1-based line as of the originating commit.
+    pub path: String,
+    pub line: u32,
+    /// The editor may have moved the line or renamed the file since then.
+    pub current_path: PathBuf,
+    pub current_line: usize,
+}
+
+/// Resolve against the exact editor snapshot without saving, staging or switching branches.
+pub fn trace_blame(file: &Path, line: usize, contents: &[u8]) -> Result<BlameTarget, String> {
+    let missing = t("无法定位此行的 Git 提交");
+    let dir = file.parent().ok_or(missing)?;
+    let name = file.file_name().and_then(|n| n.to_str()).ok_or(missing)?;
+    let root = find_root(dir)?;
+    let range = format!("{0},{0}", line + 1);
+    let out = git_with_input(dir, &["blame", "--line-porcelain", "-L", &range, "--contents", "-", "--", name], Some(contents))?;
+    let mut lines = out.lines();
+    let mut header = lines.next().ok_or(missing)?.split_whitespace();
+    let hash = header.next().filter(|h| is_commit_id(h)).ok_or(missing)?;
+    if hash.bytes().all(|b| b == b'0') {
+        return Err(t("此行尚未提交，暂无可追溯的提交").into());
+    }
+    let original = header.next().and_then(|n| n.parse::<u32>().ok()).filter(|&n| n > 0).ok_or(missing)?;
+    let path = lines.find_map(|s| s.strip_prefix("filename ")).ok_or(missing)?;
+    let path = if path.starts_with('"') {
+        serde_json::from_str(path).map_err(|_| missing)?
+    } else {
+        path.to_string()
+    };
+    let commit = log(&root, Some(hash), 1, "")?.into_iter().next().filter(|c| c.hash == hash).ok_or(missing)?;
+    Ok(BlameTarget {
+        root,
+        commit,
+        path,
+        line: original,
+        current_path: file.to_owned(),
+        current_line: line,
+    })
+}
+
 #[derive(Clone)]
 pub struct BlameLine {
     pub author: String,
     pub time: i64,
     pub summary: String,
-    #[allow(dead_code)] // 以后点 blame 跳到对应提交用
     pub hash: String,
 }
 
@@ -690,13 +1207,13 @@ pub fn blame(file: &Path) -> Result<Vec<Option<std::sync::Arc<BlameLine>>>, Stri
             let _ = rest;
             if let Some((h, b)) = cur.take() {
                 let e = info.entry(h.clone()).or_insert_with(|| std::sync::Arc::new(b)).clone();
-                lines.push((!h.starts_with("0000000")).then_some(e));
+                lines.push((!h.bytes().all(|b| b == b'0')).then_some(e));
             }
             continue;
         }
         let mut it = l.splitn(2, ' ');
         let (k, v) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
-        if k.len() == 40 && k.bytes().all(|c| c.is_ascii_hexdigit()) {
+        if is_commit_id(k) {
             let known = info.get(k).map(|b| (**b).clone());
             cur = Some((
                 k.to_string(),

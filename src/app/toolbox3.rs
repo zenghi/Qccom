@@ -1,6 +1,9 @@
 //! 工具箱 v1.6：固件处理（转换合并、打包头、体积对比、栈分析、向量表）。
 //! 芯片 / 工程、硬件计算和数据工具在 toolbox4.rs、toolbox5.rs；三个文件共用这里的设置和状态。
 
+#[path = "faultview.rs"]
+mod faultview;
+
 use crate::toolbox::{fw, sizediff, stack};
 
 use super::logx::small_chip;
@@ -70,6 +73,7 @@ pub struct Ui3 {
     st_filter: String,
     /// 拖入文件后自动重新分析
     st_auto: bool,
+    fault: faultview::FaultUi,
     vt_key: String,
     vt: Option<Result<fw::VecTable, String>>,
     vt_default_only: bool,
@@ -85,6 +89,7 @@ pub(super) fn tool_text3(tool: Tool) -> (&'static str, &'static str) {
         Tool::FwPack => (t("升级包打包"), t("给固件加自定义包头（魔数、版本、长度、CRC32、时间），或者在指定地址写入 CRC")),
         Tool::SizeDiff => (t("体积对比"), t("比较两次编译的 .map 或 .elf：哪些函数、变量、文件变大了")),
         Tool::Stack => (t("栈用量分析"), t("读 GCC -fstack-usage 的 .su 文件和调用关系，算出每个任务和中断的最大栈深度")),
+        Tool::Fault => (t("崩溃地址定位"), t("用固件 ELF 把 Cortex-M HardFault 日志的 PC、LR 对应到函数和源码行")),
         Tool::Vectors => (t("中断向量表"), t("从 ELF 读出向量表，列出每个中断的处理函数，标出还指向默认处理函数的")),
         other => super::toolbox4::tool_text4(other),
     }
@@ -226,6 +231,7 @@ impl App {
             Tool::FwPack => self.tb_fwpack(ui),
             Tool::SizeDiff => self.tb_sizediff(ui),
             Tool::Stack => self.tb_stack(ui),
+            Tool::Fault => self.tb_fault(ui),
             Tool::Vectors => self.tb_vectors(ui),
             other => self.tb_v16b(ui, other),
         }
@@ -271,6 +277,9 @@ impl App {
                 } else {
                     c.st_elf = s;
                 }
+            }
+            Tool::Fault => {
+                self.tb.z.fault.set_path(s);
             }
             Tool::Vectors => c.vt_elf = s,
             other => self.tool_drop4(other, p),

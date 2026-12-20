@@ -1,5 +1,10 @@
 //! 快捷命令面板：多组自定义命令，一键发送，可整组依次发送。
 
+mod import;
+mod llcom;
+mod sscom;
+mod xcom;
+
 use crate::i18n::{t, tf};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Rect, RichText, Sense, Shape};
 use serde::{Deserialize, Serialize};
@@ -16,6 +21,9 @@ pub struct QuickCmd {
     pub hex: bool,
     /// None = 跟随命令栏的换行设置
     pub ending: Option<LineEnding>,
+    /// Optional per-command text encoding and post-send delay for grouped sends.
+    pub encoding: Option<Encoding>,
+    pub interval_ms: Option<u32>,
     /// 发到哪个连接（会话槽位：0 串口、1 TCP、2 UDP、3 MQTT、4 BLE、5 WebSocket）；None = 当前显示的连接
     pub target: Option<u8>,
 }
@@ -38,6 +46,8 @@ impl Default for QuickCmd {
             payload: String::new(),
             hex: false,
             ending: None,
+            encoding: None,
+            interval_ms: None,
             target: None,
         }
     }
@@ -68,6 +78,8 @@ fn cmd(name: &str, payload: &str, hex: bool) -> QuickCmd {
         payload: payload.into(),
         hex,
         ending: None,
+        encoding: None,
+        interval_ms: None,
         target: None,
     }
 }
@@ -104,7 +116,7 @@ impl QuickCmd {
         if self.hex {
             parse_hex(&self.payload)
         } else {
-            let mut d = enc.encode(&self.payload);
+            let mut d = self.encoding.unwrap_or(enc).encode(&self.payload);
             d.extend_from_slice(self.ending.unwrap_or(global).bytes());
             Ok(d)
         }
@@ -116,35 +128,127 @@ pub enum CmdAction {
     SendAll(usize),
 }
 
+enum ImportSource {
+    Native { filename: String, bytes: Vec<u8>, sscom: bool },
+    Table(xcom::TableImport),
+}
+
+impl ImportSource {
+    fn preview(&self, existing: &[QuickCmd]) -> Result<import::Preview, String> {
+        match self {
+            Self::Native { filename, bytes, sscom: true } => sscom::parse(filename, bytes, existing),
+            Self::Native { filename, bytes, sscom: false } => llcom::parse(filename, bytes, existing),
+            Self::Table(table) => Ok(table.preview(existing)),
+        }
+    }
+}
+
+pub(crate) struct RenameEdit {
+    draft: String,
+    first_frame: bool,
+}
+
+impl RenameEdit {
+    pub(crate) fn new(name: &str) -> Self {
+        Self {
+            draft: name.to_owned(),
+            first_frame: true,
+        }
+    }
+
+    /// Commit on Enter or focus loss. Requesting focus on every frame masks both.
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, name: &mut String, width: f32) -> bool {
+        let mut edit = egui::TextEdit::singleline(&mut self.draft).id_salt("rename").desired_width(width).margin(vec2(6.0, 3.0)).show(ui);
+        let r = &edit.response;
+        if std::mem::take(&mut self.first_frame) {
+            use egui::text::{CCursor, CCursorRange};
+            r.request_focus();
+            edit.state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(self.draft.chars().count()))));
+            edit.state.store(ui.ctx(), r.id);
+            return false;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            r.surrender_focus();
+            return true;
+        }
+        if r.lost_focus() || r.clicked_elsewhere() {
+            r.surrender_focus();
+            let trimmed = self.draft.trim();
+            if !trimmed.is_empty() {
+                *name = trimmed.to_owned();
+            }
+            return true;
+        }
+        false
+    }
+}
+
 #[derive(Default)]
 pub struct CmdPanel {
     /// 正在编辑：(组, 命令下标；None 表示新建, 草稿)
     editing: Option<(usize, Option<usize>, QuickCmd)>,
-    renaming: Option<(usize, String)>,
+    renaming: Option<(usize, RenameEdit)>,
+    import: Option<(ImportSource, import::Preview, usize)>,
+    table: Option<xcom::TableImport>,
+    import_error: Option<String>,
 }
 
 impl CmdPanel {
-    pub fn ui(&mut self, ui: &mut egui::Ui, groups: &mut Vec<CmdGroup>, cur: &mut usize, connected: bool, sending_seq: Option<(usize, usize)>) -> Option<CmdAction> {
+    pub fn ui(&mut self, ui: &mut egui::Ui, groups: &mut Vec<CmdGroup>, cur: &mut usize, online: impl Fn(Option<u8>) -> bool, sending_seq: Option<(usize, usize)>) -> Option<CmdAction> {
         let mut action = None;
         if groups.is_empty() {
             groups.push(CmdGroup::default());
         }
         *cur = (*cur).min(groups.len() - 1);
 
+        if let Some(table) = &mut self.table {
+            if let Some(proceed) = table.ui(ui) {
+                if let Some(table) = self.table.take() {
+                    if proceed {
+                        let preview = table.preview(&groups[*cur].cmds);
+                        self.import = Some((ImportSource::Table(table), preview, *cur));
+                    }
+                }
+            }
+            return None;
+        }
+        if let Some((source, preview, destination)) = &mut self.import {
+            *destination = (*destination).min(groups.len() - 1);
+            let before = *destination;
+            egui::ComboBox::from_label(t("目标分组")).selected_text(&groups[*destination].name).show_ui(ui, |ui| {
+                for (i, group) in groups.iter().enumerate() {
+                    ui.selectable_value(destination, i, &group.name);
+                }
+            });
+            if *destination != before {
+                match source.preview(&groups[*destination].cmds) {
+                    Ok(updated) => *preview = updated,
+                    Err(err) => {
+                        self.import_error = Some(err);
+                        self.import = None;
+                        return None;
+                    }
+                }
+            }
+            if let Some(append) = preview.ui(ui, &groups[*destination].name) {
+                if let Some((_, preview, destination)) = self.import.take() {
+                    if append {
+                        preview.append(&mut groups[destination]);
+                        *cur = destination;
+                    }
+                }
+            }
+            return None;
+        }
         // 标题
         // 分组标签
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             let mut remove: Option<usize> = None;
             for i in 0..groups.len() {
-                if let Some((ri, name)) = &mut self.renaming {
+                if let Some((ri, edit)) = &mut self.renaming {
                     if *ri == i {
-                        let r = ui.add(egui::TextEdit::singleline(name).desired_width(90.0).margin(vec2(6.0, 3.0)));
-                        r.request_focus();
-                        if r.lost_focus() {
-                            if !name.trim().is_empty() {
-                                groups[i].name = name.trim().to_string();
-                            }
+                        if ui.push_id(("group", i), |ui| edit.show(ui, &mut groups[i].name, 110.0)).inner {
                             self.renaming = None;
                         }
                         continue;
@@ -157,11 +261,11 @@ impl CmdPanel {
                     self.editing = None;
                 }
                 if r.double_clicked() {
-                    self.renaming = Some((i, groups[i].name.clone()));
+                    self.renaming = Some((i, RenameEdit::new(&groups[i].name)));
                 }
                 r.context_menu(|ui| {
                     if ui.button(t("重命名")).clicked() {
-                        self.renaming = Some((i, groups[i].name.clone()));
+                        self.renaming = Some((i, RenameEdit::new(&groups[i].name)));
                         ui.close_menu();
                     }
                     if ui.button(t("复制此分组")).clicked() {
@@ -191,10 +295,44 @@ impl CmdPanel {
             if r.on_hover_text(t("新建分组")).clicked() {
                 groups.push(CmdGroup::default());
                 *cur = groups.len() - 1;
-                self.renaming = Some((*cur, groups[*cur].name.clone()));
+                self.renaming = Some((*cur, RenameEdit::new(&groups[*cur].name)));
             }
         });
-        ui.label(RichText::new(t("双击分组名可重命名，右键更多操作")).small().color(TEXT3()));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(t("双击分组名可重命名，右键更多操作")).small().color(TEXT3()));
+            if ui.small_button(t("导入命令表")).clicked() {
+                if let Some(path) = crate::diagnostics::file_dialog().add_filter("LLCOM / SSCOM / XCOM", &["lclst", "ini", "csv", "tsv"]).pick_file() {
+                    self.import_error = None;
+                    if path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("csv") || s.eq_ignore_ascii_case("tsv"))
+                    {
+                        match xcom::TableImport::open(&path) {
+                            Ok(table) => self.table = Some(table),
+                            Err(err) => self.import_error = Some(err),
+                        }
+                        return;
+                    }
+                    let result = import::read_file(&path).and_then(|bytes| {
+                        let source = ImportSource::Native {
+                            filename: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                            bytes,
+                            sscom: path.extension().is_some_and(|s| s.eq_ignore_ascii_case("ini")),
+                        };
+                        let preview = source.preview(&groups[*cur].cmds)?;
+                        Ok((source, preview, *cur))
+                    });
+                    match result {
+                        Ok(import) => self.import = Some(import),
+                        Err(err) => self.import_error = Some(err),
+                    }
+                }
+            }
+        });
+        if let Some(err) = &self.import_error {
+            ui.colored_label(ERR(), err);
+        }
         ui.add_space(8.0);
 
         let gi = *cur;
@@ -210,7 +348,11 @@ impl CmdPanel {
                 .stroke(st(1.0, VIOLET().gamma_multiply(0.35)))
                 .corner_radius(CornerRadius::same(6))
                 .min_size(vec2(0.0, 26.0));
-            if ui.add_enabled(connected && !groups[gi].cmds.is_empty(), b).on_hover_text(t("按顺序发送本组全部命令")).clicked() {
+            if ui
+                .add_enabled(!groups[gi].cmds.is_empty() && groups[gi].cmds.iter().all(|cmd| online(cmd.target)), b)
+                .on_hover_text(t("按顺序发送本组全部命令"))
+                .clicked()
+            {
                 action = Some(CmdAction::SendAll(gi));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -237,7 +379,8 @@ impl CmdPanel {
                     continue;
                 }
                 let c = &groups[gi].cmds[ci];
-                let r = cmd_card(ui, c, Some(ci), connected, t("连接串口后可发送；右键编辑"));
+                let connected = online(c.target);
+                let r = cmd_card(ui, c, Some(ci), connected, t("目标连接未就绪；右键编辑"));
                 if r.clicked() {
                     if connected {
                         action = Some(CmdAction::Send(c.clone()));
@@ -315,6 +458,26 @@ impl CmdPanel {
                         })
                         .response
                         .on_hover_text(t("发到哪个连接：串口和网络同时连着时，命令可以固定发给其中一个"));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(!draft.hex, |ui| {
+                        ui.label(t("编码"));
+                        egui::ComboBox::from_id_salt("qc_encoding")
+                            .selected_text(draft.encoding.map_or(t("跟随命令栏"), Encoding::name))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut draft.encoding, None, t("跟随命令栏"));
+                                for enc in Encoding::ALL {
+                                    ui.selectable_value(&mut draft.encoding, Some(enc), enc.name());
+                                }
+                            });
+                    });
+                    let mut custom_gap = draft.interval_ms.is_some();
+                    if ui.checkbox(&mut custom_gap, t("逐条间隔")).changed() {
+                        draft.interval_ms = custom_gap.then_some(groups[*gi].interval_ms);
+                    }
+                    if let Some(ms) = &mut draft.interval_ms {
+                        ui.add(egui::DragValue::new(ms).suffix(" ms"));
+                    }
                 });
                 let err = if draft.hex && !draft.payload.trim().is_empty() { parse_hex(&draft.payload).err() } else { None };
                 if let Some(e) = &err {
@@ -490,4 +653,58 @@ fn clip(ui: &egui::Ui, s: &str, font: FontId, maxw: f32) -> String {
         }
     }
     chars[..lo].iter().collect::<String>() + "…"
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+    use egui::{Event, Key, RawInput};
+
+    fn rename(input: &str, key: Option<Key>) -> String {
+        let ctx = egui::Context::default();
+        let mut name = String::from("旧分组");
+        let mut editor = RenameEdit::new(&name);
+        let mut frame = |events| {
+            let mut done = false;
+            let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    done = editor.show(ui, &mut name, 110.);
+                });
+            });
+            done
+        };
+        assert!(!frame(vec![]));
+        assert!(!frame(vec![Event::Text(input.into())]));
+        if let Some(key) = key {
+            assert!(frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default()
+            }]));
+        } else {
+            let pos = pos2(320., 180.);
+            let click = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            assert!(frame(vec![Event::PointerMoved(pos), click(true), click(false)]));
+        }
+        name
+    }
+
+    #[test]
+    fn enter_and_click_outside_commit_the_selected_name() {
+        assert_eq!(rename("  模组 AT  ", Some(Key::Enter)), "模组 AT");
+        assert_eq!(rename("BLE", None), "BLE");
+    }
+
+    #[test]
+    fn escape_and_blank_keep_the_original_name() {
+        assert_eq!(rename("BLE", Some(Key::Escape)), "旧分组");
+        assert_eq!(rename("    ", Some(Key::Enter)), "旧分组");
+    }
 }

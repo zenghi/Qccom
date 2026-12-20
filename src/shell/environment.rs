@@ -315,7 +315,18 @@ fn project_fields(ui: &mut egui::Ui, project: &mut mcu::Options, profile: mcu::P
             });
         }
         if project.wch_programmer == VendorUsbIsp {
-            field(ui, t("USB ISP 设备"), &mut project.wch_isp_device, if cfg!(target_os = "macos") { "0x02131000" } else if cfg!(windows) { "USB1" } else { "/dev/ch37x0" });
+            field(
+                ui,
+                t("USB ISP 设备"),
+                &mut project.wch_isp_device,
+                if cfg!(target_os = "macos") {
+                    "0x02131000"
+                } else if cfg!(windows) {
+                    "USB1"
+                } else {
+                    "/dev/ch37x0"
+                },
+            );
         }
         if !cmake && cwd.join(".cproject").is_file() {
             field(ui, t("MounRiver 构建配置"), &mut project.configuration, t("使用工程的第一个配置"));

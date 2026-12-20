@@ -25,8 +25,6 @@ sudo pacman -S base-devel pkgconf systemd-libs
 
 macOS is not a supported target yet. The code is mostly portable, so a pull request that adds it is welcome.
 
-The portable Windows build and standalone Rust relay use current stable Rust. [Portable build and server instructions](../deploy/remote-com/README.md)
-
 ## Native build
 
 ```bash

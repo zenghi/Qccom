@@ -7,7 +7,13 @@ use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use std::{ops::Range, sync::OnceLock};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+mod embedded;
+mod identifiers;
+pub mod keywords;
+
+pub mod samples;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Lang {
     C,
     Rust,
@@ -25,12 +31,21 @@ pub enum Lang {
     Kconfig,
     Dts,
     Ld,
+    Lua,
+    Rhai,
+    Verilog,
+    Vhdl,
     Plain,
 }
 
 // Shared by language detection and the optional desktop file associations.
 pub const EMBEDDED_TYPES: &[(Lang, &[&str])] = &[
-    (Lang::C, &["c", "h", "cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp", "tcc", "txx", "cppm", "ixx", "cu", "cuh", "ino", "pde"]),
+    (
+        Lang::C,
+        &[
+            "c", "h", "cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp", "tcc", "txx", "cppm", "ixx", "cu", "cuh", "ino", "pde",
+        ],
+    ),
     (Lang::Rust, &["rs"]),
     (Lang::Json, &["json", "jsonc", "json5", "code-workspace"]),
     (Lang::Asm, &["s", "asm", "inc", "a51", "s51", "pio"]),
@@ -69,6 +84,10 @@ impl Lang {
             "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" => Lang::Java,
             "bash" | "zsh" => Lang::Shell,
             "properties" | "env" => Lang::Ini,
+            "lua" => Lang::Lua,
+            "rhai" => Lang::Rhai,
+            "v" | "vh" | "sv" | "svh" => Lang::Verilog,
+            "vhd" | "vhdl" => Lang::Vhdl,
             _ => Lang::Plain,
         }
     }
@@ -91,13 +110,18 @@ impl Lang {
             Lang::Kconfig => "Kconfig",
             Lang::Dts => "Device Tree",
             Lang::Ld => t("链接脚本"),
+            Lang::Lua => "Lua",
+            Lang::Rhai => "Rhai",
+            Lang::Verilog => "Verilog / SystemVerilog",
+            Lang::Vhdl => "VHDL",
             Lang::Plain => t("纯文本"),
         }
     }
 
     pub fn completion_words(self) -> impl Iterator<Item = &'static str> {
         let spec = self.spec();
-        spec.kw.iter().chain(spec.ty).chain(spec.consts).copied()
+        let functions = if self == Lang::Rhai { embedded::RHAI_API } else { &[] };
+        spec.kw.iter().chain(spec.ty).chain(spec.consts).chain(functions).copied()
     }
 
     fn spec(self) -> Spec {
@@ -229,6 +253,34 @@ impl Lang {
                 ty: &[],
                 consts: &[],
                 strings: &['"'],
+                ..c_like
+            },
+            Lang::Lua => Spec {
+                line: &["--"],
+                block: Some(("--[[", "]]")),
+                kw: embedded::LUA_KW,
+                consts: &["true", "false", "nil"],
+                ..c_like
+            },
+            Lang::Rhai => Spec {
+                kw: embedded::RHAI_KW,
+                strings: &['"', '\'', '`'],
+                consts: &["true", "false", "this"],
+                ..c_like
+            },
+            Lang::Verilog => Spec {
+                kw: embedded::VERILOG_KW,
+                ty: embedded::VERILOG_TY,
+                strings: &['"'],
+                consts: &["null", "this", "super"],
+                ..c_like
+            },
+            Lang::Vhdl => Spec {
+                line: &["--"],
+                kw: embedded::VHDL_KW,
+                ty: embedded::VHDL_TY,
+                strings: &['"'],
+                consts: &["true", "false", "null"],
                 ..c_like
             },
             Lang::Markdown | Lang::Plain => Spec {
@@ -673,36 +725,244 @@ const MAKE_KW: &[&str] = &[
 
 /// 高亮配色：深色接近 VS Code Dark+，浅色接近 Light+，都和本程序的主题色协调
 pub mod pal {
+    use super::Lang;
     use eframe::egui::Color32;
-    macro_rules! syn {
-        ($($name:ident: $d:expr, $l:expr;)*) => {
+    use serde::{Deserialize, Serialize};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::BTreeMap,
+    };
+
+    macro_rules! palette {
+        ($($name:ident: $label:literal, $dark:expr, $light:expr;)*) => {
+            #[allow(non_camel_case_types)]
+            #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+            pub enum Role { $($name),* }
+
+            impl Role {
+                pub const ALL: &'static [Self] = &[$(Self::$name),*];
+                pub fn label(self) -> &'static str {
+                    match self { $(Self::$name => crate::i18n::t($label)),* }
+                }
+                pub fn color(self) -> Color32 {
+                    match self { $(Self::$name => $name()),* }
+                }
+                pub fn default_rgb(self, light: bool) -> [u8; 3] {
+                    let theme = crate::theme::pal();
+                    if theme.light == light {
+                        return self.for_palette(theme);
+                    }
+                    self.base_rgb(light)
+                }
+                fn base_rgb(self, light: bool) -> [u8; 3] {
+                    match self { $(Self::$name => if light { $light } else { $dark }),* }
+                }
+            }
+
+            type Resolved = [[u8; 3]; Role::ALL.len()];
+            thread_local! {
+                static ACTIVE: Cell<[Resolved; 2]> = const { Cell::new([[$($dark),*], [$($light),*]]) };
+            }
             $(
                 #[allow(non_snake_case)]
                 pub fn $name() -> Color32 {
-                    let (d, l): ((u8, u8, u8), (u8, u8, u8)) = ($d, $l);
-                    let c = if crate::theme::is_light() { l } else { d };
-                    Color32::from_rgb(c.0, c.1, c.2)
+                    let [r, g, b] = ACTIVE.with(|p| p.get()[crate::theme::is_light() as usize][Role::$name as usize]);
+                    Color32::from_rgb(r, g, b)
                 }
             )*
-        };
+        }
     }
-    syn! {
-        TEXT: (0xd4, 0xd8, 0xe0), (0x1f, 0x23, 0x28);
-        KW: (0xc5, 0x86, 0xc0), (0xaf, 0x00, 0xdb);
-        TY: (0x4e, 0xc9, 0xb0), (0x26, 0x7f, 0x99);
-        FUNC: (0xdc, 0xdc, 0xaa), (0x79, 0x5e, 0x26);
-        STR: (0xce, 0x91, 0x78), (0xa3, 0x15, 0x15);
-        NUM: (0xb5, 0xce, 0xa8), (0x09, 0x86, 0x58);
-        COMMENT: (0x6a, 0x99, 0x55), (0x00, 0x80, 0x00);
-        PRE: (0xc5, 0x86, 0xc0), (0xaf, 0x00, 0xdb);
-        MACRO: (0x4f, 0xc1, 0xff), (0x00, 0x70, 0xc1);
-        CONST: (0x56, 0x9c, 0xd6), (0x00, 0x00, 0xff);
-        PUNCT: (0x9d, 0xa5, 0xb4), (0x5a, 0x63, 0x70);
-        HEAD: (0x2d, 0xe2, 0xe6), (0x08, 0x7f, 0x8c);
-        VAR: (0x9c, 0xdc, 0xfe), (0x00, 0x10, 0x80);
-        GUIDE: (0x40, 0x46, 0x52), (0xd3, 0xd7, 0xde);
-        GUIDE_ON: (0x70, 0x78, 0x86), (0x93, 0x9a, 0xa6);
-        BRACKET: (0x88, 0x90, 0x9c), (0xb4, 0xb9, 0xc2);
+
+    const fn rgb(color: Color32) -> [u8; 3] {
+        [color.r(), color.g(), color.b()]
+    }
+
+    palette! {
+        CANVAS: "编辑器背景", rgb(crate::theme::DARK.bg0), rgb(crate::theme::LIGHT.bg0);
+        TEXT: "普通文本", [0xd4, 0xd8, 0xe0], [0x1f, 0x23, 0x28];
+        KW: "关键字", [0xc5, 0x86, 0xc0], [0xaf, 0x00, 0xdb];
+        TY: "类型", [0x4e, 0xc9, 0xb0], [0x26, 0x7f, 0x99];
+        FUNC: "函数调用", [0xdc, 0xdc, 0xaa], [0x79, 0x5e, 0x26];
+        DEFINITION: "函数定义", [0x95, 0xe6, 0xb4], [0x08, 0x66, 0x48];
+        METHOD: "方法调用", [0xd4, 0xad, 0xff], [0x73, 0x3f, 0xa2];
+        VARIABLE: "普通变量", [0xc4, 0xd7, 0xef], [0x2b, 0x42, 0x63];
+        PARAM: "函数参数", [0xff, 0xb3, 0x97], [0x9d, 0x40, 0x23];
+        FIELD: "成员字段", [0x7f, 0xd4, 0xfa], [0x00, 0x5c, 0x92];
+        STR: "字符串", [0xce, 0x91, 0x78], [0xa3, 0x15, 0x15];
+        NUM: "数值", [0xb5, 0xce, 0xa8], [0x09, 0x86, 0x58];
+        COMMENT: "注释", [0x6a, 0x99, 0x55], [0x00, 0x80, 0x00];
+        PRE: "预处理指令", [0xc5, 0x86, 0xc0], [0xaf, 0x00, 0xdb];
+        MACRO: "宏", [0x4f, 0xc1, 0xff], [0x00, 0x70, 0xc1];
+        CONST: "常量", [0x56, 0x9c, 0xd6], [0x00, 0x00, 0xff];
+        PUNCT: "标点符号", [0x9d, 0xa5, 0xb4], [0x5a, 0x63, 0x70];
+        HEAD: "标题", [0x2d, 0xe2, 0xe6], [0x08, 0x7f, 0x8c];
+        VAR: "属性（JSON / XML）", [0x9c, 0xdc, 0xfe], [0x00, 0x10, 0x80];
+        GUIDE: "缩进参考线", [0x40, 0x46, 0x52], [0xd3, 0xd7, 0xde];
+        GUIDE_ON: "当前缩进参考线", [0x70, 0x78, 0x86], [0x93, 0x9a, 0xa6];
+        BRACKET: "匹配括号", [0x88, 0x90, 0x9c], [0xb4, 0xb9, 0xc2];
+    }
+
+    impl Role {
+        // Keep classic Light/Dark exactly as they were. Resolve the other defaults once
+        // when switching palettes, before applying the user's per-role overrides.
+        fn for_palette(self, p: &crate::theme::Palette) -> [u8; 3] {
+            let base = self.base_rgb(p.light);
+            if p.bg0 == crate::theme::DARK.bg0 || p.bg0 == crate::theme::LIGHT.bg0 {
+                return base;
+            }
+            rgb(match self {
+                Self::CANVAS => p.bg0,
+                Self::TEXT => p.log_text,
+                Self::KW | Self::PRE => p.violet,
+                Self::TY | Self::HEAD => p.accent,
+                Self::FUNC => p.warn,
+                Self::NUM => p.ok,
+                Self::COMMENT => p.text3,
+                Self::CONST | Self::MACRO => p.debug,
+                Self::GUIDE => p.line,
+                Self::GUIDE_ON => p.line_hi.lerp_to_gamma(p.accent, 0.38),
+                Self::PUNCT => p.text2,
+                _ => return base,
+            })
+        }
+    }
+
+    pub type Overrides = BTreeMap<Role, [u8; 3]>;
+
+    #[derive(Clone, Default, Serialize, Deserialize)]
+    #[serde(default)]
+    struct LanguageColors {
+        dark: Overrides,
+        light: Overrides,
+    }
+
+    #[derive(Clone, Default, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct CodeColors {
+        pub dark: Overrides,
+        pub light: Overrides,
+        #[serde(skip_serializing_if = "super::keywords::Keywords::is_empty")]
+        pub keywords: super::keywords::Keywords,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        languages: BTreeMap<Lang, LanguageColors>,
+    }
+
+    // Resolve overrides once per palette change. Views take a small snapshot
+    // so split editors with different languages never share a mutable mode.
+    #[derive(Clone, Copy)]
+    pub struct Syntax(Resolved);
+
+    thread_local! {
+        static BY_LANGUAGE: RefCell<BTreeMap<Lang, [Resolved; 2]>> = const { RefCell::new(BTreeMap::new()) };
+    }
+
+    impl Role {
+        pub fn syntax(self) -> bool {
+            !matches!(self, Self::CANVAS | Self::GUIDE | Self::GUIDE_ON | Self::BRACKET)
+        }
+    }
+
+    impl Syntax {
+        pub fn current(lang: Option<Lang>) -> Self {
+            let mode = crate::theme::is_light() as usize;
+            let local = lang.and_then(|lang| BY_LANGUAGE.with(|p| p.borrow().get(&lang).map(|v| v[mode])));
+            Self(local.unwrap_or_else(|| ACTIVE.with(|p| p.get()[mode])))
+        }
+
+        pub fn get(&self, role: Role) -> Color32 {
+            let [r, g, b] = self.0[role as usize];
+            Color32::from_rgb(r, g, b)
+        }
+
+        pub fn color(&self, tok: super::Tok) -> Color32 {
+            self.get(super::role(tok))
+        }
+    }
+
+    #[test]
+    fn themed_syntax_follows_canvas_and_keeps_classic_defaults() {
+        for (mode, _) in crate::theme::choices() {
+            let Some(p) = crate::theme::sample(mode) else { continue };
+            assert_eq!(Role::CANVAS.for_palette(p), rgb(p.bg0));
+            if matches!(mode, "dark" | "light") {
+                for &role in Role::ALL {
+                    assert_eq!(role.for_palette(p), role.base_rgb(p.light));
+                }
+            } else {
+                for role in [
+                    Role::TEXT,
+                    Role::KW,
+                    Role::TY,
+                    Role::NUM,
+                    Role::COMMENT,
+                    Role::FUNC,
+                    Role::DEFINITION,
+                    Role::METHOD,
+                    Role::PARAM,
+                    Role::VARIABLE,
+                    Role::FIELD,
+                ] {
+                    let [r, g, b] = role.for_palette(p);
+                    assert!(
+                        crate::theme::contrast(crate::theme::luminance(Color32::from_rgb(r, g, b)), crate::theme::luminance(p.bg0)) >= 4.5,
+                        "{mode} {}",
+                        role.label()
+                    );
+                }
+            }
+        }
+    }
+
+    impl CodeColors {
+        pub fn overrides(&self, lang: Option<Lang>, light: bool) -> Option<&Overrides> {
+            match lang {
+                None => Some(if light { &self.light } else { &self.dark }),
+                Some(lang) => self.languages.get(&lang).map(|v| if light { &v.light } else { &v.dark }),
+            }
+        }
+
+        pub fn update(&mut self, lang: Option<Lang>, light: bool, change: impl FnOnce(&mut Overrides)) {
+            if let Some(lang) = lang {
+                let entry = self.languages.entry(lang).or_default();
+                change(if light { &mut entry.light } else { &mut entry.dark });
+                if entry.dark.is_empty() && entry.light.is_empty() {
+                    self.languages.remove(&lang);
+                }
+            } else {
+                change(if light { &mut self.light } else { &mut self.dark });
+            }
+        }
+
+        pub fn inherited(&self, lang: Option<Lang>, light: bool, role: Role) -> [u8; 3] {
+            lang.and_then(|_| self.overrides(None, light)?.get(&role).copied()).unwrap_or_else(|| role.default_rgb(light))
+        }
+
+        pub fn apply(&self) {
+            self.keywords.apply();
+            let resolved = std::array::from_fn(|mode| {
+                let overrides = if mode == 1 { &self.light } else { &self.dark };
+                std::array::from_fn(|i| {
+                    let role = Role::ALL[i];
+                    overrides.get(&role).copied().unwrap_or_else(|| role.default_rgb(mode == 1))
+                })
+            });
+            ACTIVE.with(|p| p.set(resolved));
+            BY_LANGUAGE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                cache.clear();
+                for (&lang, overrides) in &self.languages {
+                    let mut colors = resolved;
+                    for (mode, entries) in [&overrides.dark, &overrides.light].into_iter().enumerate() {
+                        for (&role, &rgb) in entries {
+                            if role.syntax() {
+                                colors[mode][role as usize] = rgb;
+                            }
+                        }
+                    }
+                    cache.insert(lang, colors);
+                }
+            });
+        }
     }
 }
 
@@ -712,6 +972,11 @@ pub enum Tok {
     Kw,
     Ty,
     Func,
+    Definition,
+    Method,
+    Variable,
+    Param,
+    Field,
     Str,
     Property,
     Num,
@@ -723,21 +988,44 @@ pub enum Tok {
     Head,
 }
 
-pub fn color(t: Tok) -> Color32 {
+pub fn role(t: Tok) -> pal::Role {
     match t {
-        Tok::Text => pal::TEXT(),
-        Tok::Kw => pal::KW(),
-        Tok::Ty => pal::TY(),
-        Tok::Func => pal::FUNC(),
-        Tok::Str => pal::STR(),
-        Tok::Property => pal::VAR(),
-        Tok::Num => pal::NUM(),
-        Tok::Comment => pal::COMMENT(),
-        Tok::Pre => pal::PRE(),
-        Tok::Macro => pal::MACRO(),
-        Tok::Const => pal::CONST(),
-        Tok::Punct => pal::PUNCT(),
-        Tok::Head => pal::HEAD(),
+        Tok::Text => pal::Role::TEXT,
+        Tok::Kw => pal::Role::KW,
+        Tok::Ty => pal::Role::TY,
+        Tok::Func => pal::Role::FUNC,
+        Tok::Definition => pal::Role::DEFINITION,
+        Tok::Method => pal::Role::METHOD,
+        Tok::Variable => pal::Role::VARIABLE,
+        Tok::Param => pal::Role::PARAM,
+        Tok::Field => pal::Role::FIELD,
+        Tok::Str => pal::Role::STR,
+        Tok::Property => pal::Role::VAR,
+        Tok::Num => pal::Role::NUM,
+        Tok::Comment => pal::Role::COMMENT,
+        Tok::Pre => pal::Role::PRE,
+        Tok::Macro => pal::Role::MACRO,
+        Tok::Const => pal::Role::CONST,
+        Tok::Punct => pal::Role::PUNCT,
+        Tok::Head => pal::Role::HEAD,
+    }
+}
+
+pub fn color(t: Tok) -> Color32 {
+    role(t).color()
+}
+
+pub fn minimap_color(syntax: &pal::Syntax, t: Tok) -> Color32 {
+    let role = role(t);
+    let color = syntax.get(role);
+    let [r, g, b] = role.default_rgb(crate::theme::is_light());
+    if color != Color32::from_rgb(r, g, b) {
+        return color;
+    }
+    match t {
+        Tok::Comment | Tok::Pre | Tok::Kw => color,
+        Tok::Ty => syntax.get(pal::Role::KW),
+        _ => crate::theme::TEXT3(),
     }
 }
 
@@ -778,7 +1066,9 @@ impl LogPreset {
                 return;
             }
         };
-        for (start, end, token) in tokenize(text, lang) {
+        // A log fragment is not a translation unit. Keep its lightweight
+        // lexical highlighting independent of identifier and scope analysis.
+        for (start, end, token) in lex(text, lang, false) {
             if token == Tok::Text {
                 continue;
             }
@@ -849,13 +1139,22 @@ pub fn is_ident(c: char) -> bool {
 
 /// 把整份文本切成 (字节范围, 记号类型)
 pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
+    let classify = matches!(lang, Lang::C | Lang::Rust | Lang::Python | Lang::Js | Lang::Go | Lang::Java | Lang::Lua | Lang::Rhai);
+    let mut tokens = lex(text, lang, classify);
+    if classify {
+        identifiers::classify(text, lang, &mut tokens);
+    }
+    tokens
+}
+
+fn lex(text: &str, lang: Lang, classify: bool) -> Vec<(usize, usize, Tok)> {
     let sp = lang.spec();
     let b = text.as_bytes();
     let mut out: Vec<(usize, usize, Tok)> = Vec::with_capacity(text.len() / 4);
     let mut push = |s: usize, e: usize, t: Tok| {
         if e > s {
             if let Some(last) = out.last_mut() {
-                if last.2 == t && last.1 == s {
+                if last.2 == t && last.1 == s && !(classify && t == Tok::Punct && (identifiers::delimiter(b[s]) || identifiers::delimiter(b[s - 1]))) {
                     last.1 = e;
                     return;
                 }
@@ -906,6 +1205,13 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
             let end = rest.find('\n').map_or(n, |k| i + k);
             push(i, end, Tok::Head);
             i = end;
+            continue;
+        }
+        // 语言专有的记号优先，例如 Lua 的 --[[...]]、Verilog 的 8'hFF。
+        if let Some((len, kind)) = embedded::special(lang, rest) {
+            push(i, i + len, kind);
+            i += len;
+            line_start = false;
             continue;
         }
         // 块注释
@@ -967,7 +1273,7 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
             let triple = lang == Lang::Python && rest.len() >= 3 && rest.as_bytes()[1] == q && rest.as_bytes()[2] == q;
             let mut j = i + if triple { 3 } else { 1 };
             while j < n {
-                if b[j] == b'\\' {
+                if b[j] == b'\\' && lang != Lang::Vhdl {
                     j += 2;
                     continue;
                 }
@@ -991,9 +1297,13 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
             continue;
         }
         // 数字
-        if c.is_ascii_digit() || (c == b'.' && i + 1 < n && b[i + 1].is_ascii_digit()) {
+        let range_dots = matches!(lang, Lang::Lua | Lang::Rhai);
+        if c.is_ascii_digit() || (c == b'.' && i + 1 < n && b[i + 1].is_ascii_digit() && !(range_dots && i > 0 && b[i - 1] == b'.')) {
             let mut j = i + 1;
             while j < n && (b[j].is_ascii_alphanumeric() || b[j] == b'.' || b[j] == b'_' || ((b[j] == b'+' || b[j] == b'-') && matches!(b[j - 1], b'e' | b'E'))) {
+                if range_dots && b[j] == b'.' && b.get(j + 1) == Some(&b'.') {
+                    break;
+                }
                 j += 1;
             }
             push(i, j, Tok::Num);
@@ -1011,6 +1321,13 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
                 k += 1;
             }
             let call = k < n && b[k] == b'(';
+            let in_list = |words: &[&str]| {
+                if lang == Lang::Vhdl {
+                    words.iter().any(|word| w.eq_ignore_ascii_case(word))
+                } else {
+                    words.contains(&w)
+                }
+            };
             let t = if lang == Lang::Xml && (text[..i].ends_with('<') || text[..i].ends_with("</")) {
                 Tok::Ty
             } else if lang == Lang::Xml && b.get(k) == Some(&b'=') {
@@ -1021,15 +1338,15 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
                 } else {
                     Tok::Macro
                 }
-            } else if sp.kw.contains(&w) {
+            } else if in_list(sp.kw) {
                 Tok::Kw
-            } else if sp.ty.contains(&w) || (lang == Lang::C && w.ends_with("_t") && w.len() > 2) {
+            } else if in_list(sp.ty) || (lang == Lang::C && w.ends_with("_t") && w.len() > 2) {
                 Tok::Ty
-            } else if sp.consts.contains(&w) {
+            } else if in_list(sp.consts) {
                 Tok::Const
             } else if lang == Lang::Rust && k < n && b[k] == b'!' {
                 Tok::Macro
-            } else if lang.is_code() && w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && w.chars().any(|c| c.is_ascii_uppercase()) {
+            } else if lang != Lang::Vhdl && lang.is_code() && w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && w.chars().any(|c| c.is_ascii_uppercase()) {
                 Tok::Macro
             } else if call {
                 Tok::Func
@@ -1037,6 +1354,8 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
                 Tok::Ty
             } else if (lang == Lang::Rust || lang == Lang::Go || lang == Lang::Java || lang == Lang::Js) && ch.is_uppercase() {
                 Tok::Ty
+            } else if classify {
+                Tok::Variable
             } else {
                 Tok::Text
             };
@@ -1070,23 +1389,38 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(usize, usize, Tok)> {
 }
 
 pub fn layout(text: &str, lang: Lang, font: FontId) -> LayoutJob {
+    layout_with(text, lang, font, pal::Syntax::current(Some(lang)))
+}
+
+pub fn layout_with(text: &str, lang: Lang, font: FontId, syntax: pal::Syntax) -> LayoutJob {
+    layout_tokens(text, lang, font, syntax, &tokenize(text, lang))
+}
+
+pub fn layout_tokens(text: &str, lang: Lang, font: FontId, syntax: pal::Syntax, tokens: &[(usize, usize, Tok)]) -> LayoutJob {
     let mut job = LayoutJob {
         text: text.to_string(),
         ..Default::default()
     };
     job.wrap.max_width = f32::INFINITY;
-    for (s, e, t) in tokenize(text, lang) {
-        let fmt = TextFormat {
-            font_id: font.clone(),
-            color: color(t),
-            italics: t == Tok::Comment,
-            ..Default::default()
+    let mut keywords = keywords::Paint::current(lang);
+    for &(s, e, t) in tokens {
+        let mut add = |start, end, color| {
+            job.sections.push(eframe::egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: start..end,
+                format: TextFormat {
+                    font_id: font.clone(),
+                    color,
+                    italics: t == Tok::Comment,
+                    ..Default::default()
+                },
+            });
         };
-        job.sections.push(eframe::egui::text::LayoutSection {
-            leading_space: 0.0,
-            byte_range: s..e,
-            format: fmt,
-        });
+        if let Some(paint) = keywords.as_mut() {
+            paint.sections(text, (s, e, t), syntax.color(t), add);
+        } else {
+            add(s, e, syntax.color(t));
+        }
     }
     if job.sections.is_empty() {
         job.sections.push(eframe::egui::text::LayoutSection {
@@ -1094,7 +1428,7 @@ pub fn layout(text: &str, lang: Lang, font: FontId) -> LayoutJob {
             byte_range: 0..text.len(),
             format: TextFormat {
                 font_id: font,
-                color: pal::TEXT(),
+                color: syntax.get(pal::Role::TEXT),
                 ..Default::default()
             },
         });
@@ -1105,6 +1439,54 @@ pub fn layout(text: &str, lang: Lang, font: FontId) -> LayoutJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_colors_inherit_themes_without_leaking_across_panes_or_logs() {
+        use pal::{CodeColors, Role, Syntax};
+        let mut colors: CodeColors = serde_json::from_str(r#"{"dark":{"KW":[1,2,3]},"light":{"KW":[1,2,3]}}"#).unwrap();
+        for light in [true, false] {
+            colors.update(Some(Lang::Python), light, |map| {
+                map.insert(Role::KW, [92, 166, 205]);
+            });
+        }
+        let saved = serde_json::to_string(&colors).unwrap();
+        let mut loaded: CodeColors = serde_json::from_str(&saved).unwrap();
+        loaded.apply();
+        let py = Syntax::current(Some(Lang::Python));
+        let shared = Color32::from_rgb(1, 2, 3);
+        let custom = Color32::from_rgb(92, 166, 205);
+        assert_eq!(Syntax::current(Some(Lang::C)).color(Tok::Kw), shared);
+        assert_eq!(color(Tok::Kw), shared);
+        assert_eq!(py.color(Tok::Kw), custom);
+        assert_eq!(py.color(Tok::Str), color(Tok::Str));
+        assert_eq!(minimap_color(&py, Tok::Kw), custom);
+        assert_eq!(layout("def read():", Lang::Python, FontId::monospace(13.)).sections[0].format.color, custom);
+        loaded.update(Some(Lang::Python), crate::theme::is_light(), |map| map.clear());
+        loaded.apply();
+        assert_eq!(Syntax::current(Some(Lang::Python)).color(Tok::Kw), shared);
+        assert!(!loaded.overrides(Some(Lang::Python), !crate::theme::is_light()).unwrap().is_empty());
+        CodeColors::default().apply();
+    }
+
+    #[test]
+    fn custom_code_colors_update_cached_tokens_and_layout() {
+        let settings: crate::codeview::CodeSettings = serde_json::from_str("{}").unwrap();
+        let mut colors = settings.colors;
+        let source = "return 8;";
+        let cached = tokenize(source, Lang::C);
+        let keyword = pal::Role::KW;
+        assert!(colors.dark.is_empty() && colors.light.is_empty());
+        let original = color(cached[0].2);
+        colors.dark.insert(keyword, [31, 75, 99]);
+        colors.light.insert(keyword, [31, 75, 99]);
+        let saved = serde_json::to_string(&colors).unwrap();
+        serde_json::from_str::<pal::CodeColors>(&saved).unwrap().apply();
+        let expected = Color32::from_rgb(31, 75, 99);
+        assert_eq!(color(cached[0].2), expected);
+        assert_eq!(layout(source, Lang::C, FontId::monospace(14.0)).sections[0].format.color, expected);
+        pal::CodeColors::default().apply();
+        assert_eq!(color(cached[0].2), original);
+    }
 
     fn preset_spans(preset: LogPreset, text: &str) -> Vec<(&str, Color32)> {
         let mut spans = Vec::new();
@@ -1161,7 +1543,7 @@ mod tests {
         let k = kinds("#define LED_PIN 13\nstatic int foo(void) { return 0x1F; } // hi\n/* a */ char *s = \"x\\\"y\";", Lang::C);
         assert!(k.contains(&("#define".into(), Tok::Pre)));
         assert!(k.contains(&("LED_PIN".into(), Tok::Macro)));
-        assert!(k.contains(&("foo".into(), Tok::Func)));
+        assert!(k.contains(&("foo".into(), Tok::Definition)));
         assert!(k.contains(&("0x1F".into(), Tok::Num)));
         assert!(k.contains(&("// hi".into(), Tok::Comment)));
         assert!(k.contains(&("\"x\\\"y\"".into(), Tok::Str)));

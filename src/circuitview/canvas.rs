@@ -173,24 +173,40 @@ impl CircuitView {
 
     /// 开始拖动选中的东西（面包板带着插在上面的元件和导线一起走）
     fn begin_move(&mut self, w: (f32, f32)) {
-        let mut parts: std::collections::HashSet<_> = self.sel.iter().filter_map(|s| match s {
-            Sel::Part(id) => Some(*id),
-            _ => None,
-        }).collect();
-        let mut wires: std::collections::HashSet<_> = self.sel.iter().filter_map(|s| match s {
-            Sel::Wire(id) => Some(*id),
-            _ => None,
-        }).collect();
-        let notes = self.sel.iter().filter_map(|s| match s {
-            Sel::Note(id) => Some(*id),
-            _ => None,
-        }).collect();
+        let mut parts: std::collections::HashSet<_> = self
+            .sel
+            .iter()
+            .filter_map(|s| match s {
+                Sel::Part(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let mut wires: std::collections::HashSet<_> = self
+            .sel
+            .iter()
+            .filter_map(|s| match s {
+                Sel::Wire(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let notes = self
+            .sel
+            .iter()
+            .filter_map(|s| match s {
+                Sel::Note(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
         for board in self.c.parts.iter().filter(|p| is_bb(p) && self.sel.contains(&Sel::Part(p.id))) {
             let holes: std::collections::HashSet<_> = board.pins().into_iter().collect();
             parts.extend(self.c.parts.iter().filter(|p| !is_bb(p) && p.pins().iter().any(|pin| holes.contains(pin))).map(|p| p.id));
-            wires.extend(self.c.wires.iter().filter(|w| {
-                w.pts.first().is_some_and(|q| holes.contains(q)) && w.pts.last().is_some_and(|q| holes.contains(q))
-            }).map(|w| w.id));
+            wires.extend(
+                self.c
+                    .wires
+                    .iter()
+                    .filter(|w| w.pts.first().is_some_and(|q| holes.contains(q)) && w.pts.last().is_some_and(|q| holes.contains(q)))
+                    .map(|w| w.id),
+            );
         }
         self.drag = Drag::Move {
             start: w,
@@ -226,8 +242,7 @@ impl CircuitView {
 
     fn probe_at(&mut self, target: routing::Snap) {
         let Some(contact) = target.contact else { return };
-        let Some(channel) = (1..=8).map(|n| n.to_string())
-            .find(|ch| !self.c.parts.iter().any(|p| p.kind == "probe" && p.prop("ch") == ch)) else {
+        let Some(channel) = (1..=8).map(|n| n.to_string()).find(|ch| !self.c.parts.iter().any(|p| p.kind == "probe" && p.prop("ch") == ch)) else {
             self.toast(t("八个测量通道已用完"), WARN());
             return;
         };
@@ -238,8 +253,12 @@ impl CircuitView {
                 if wire.pts.first() != Some(&target.at) && wire.pts.last() != Some(&target.at) {
                     if let Some(k) = wire.pts.windows(2).position(|s| on_segment(target.at, s[0], s[1])) {
                         let mut tail = wire.pts.split_off(k + 1);
-                        if wire.pts.last() != Some(&target.at) { wire.pts.push(target.at); }
-                        if tail.first() != Some(&target.at) { tail.insert(0, target.at); }
+                        if wire.pts.last() != Some(&target.at) {
+                            wire.pts.push(target.at);
+                        }
+                        if tail.first() != Some(&target.at) {
+                            tail.insert(0, target.at);
+                        }
                         let color = wire.color;
                         self.c.add_wire(tail, color);
                     }
@@ -432,7 +451,9 @@ impl CircuitView {
                     self.extend_draft(target);
                 }
             } else if self.tool == Tool::Probe {
-                if let Some(target) = target { self.probe_at(target); }
+                if let Some(target) = target {
+                    self.probe_at(target);
+                }
             } else if self.tool == Tool::Wire {
                 if let Some(target) = target.filter(|target| target.contact.is_some()) {
                     self.start_wire(target);
@@ -448,7 +469,12 @@ impl CircuitView {
                     match h {
                         Hit::WirePt(id, k) if self.sel.contains(&Sel::Wire(id)) => {
                             if let Some(wire) = self.c.wires.iter().find(|w| w.id == id) {
-                                self.drag = Drag::WirePt { id, k, original: wire.pts.clone(), moved: false };
+                                self.drag = Drag::WirePt {
+                                    id,
+                                    k,
+                                    original: wire.pts.clone(),
+                                    moved: false,
+                                };
                             }
                         }
                         Hit::Pin(id, i) if self.sel.contains(&Sel::Part(id)) && i == 1 && lib::def(&self.c.part(id).unwrap().kind).is_some_and(|d| d.stretch) => {
@@ -497,7 +523,14 @@ impl CircuitView {
             if let Some(w) = input.pointer.hover_pos().map(|p| self.view.s2w(p)) {
                 let at = snap(w);
                 match &mut self.drag {
-                    Drag::Move { start, original, parts, wires, notes, delta } => {
+                    Drag::Move {
+                        start,
+                        original,
+                        parts,
+                        wires,
+                        notes,
+                        delta,
+                    } => {
                         let next = snap((w.0 - start.0, w.1 - start.1));
                         if next != *delta {
                             *delta = next;
@@ -519,7 +552,9 @@ impl CircuitView {
                         let (id, k) = (*id, *k);
                         let at = if k == 0 || k + 1 == original.len() {
                             routing::snap(&self.c, w, self.view.s, self.schematic, Some(id)).at
-                        } else { at };
+                        } else {
+                            at
+                        };
                         if let Some(points) = routing::reshape_wire(&self.c, id, original, k, at, self.schematic) {
                             if self.c.wires.iter().any(|wire| wire.id == id && wire.pts != points) {
                                 if !*moved {
@@ -612,7 +647,9 @@ impl CircuitView {
                     let first = self.draft.as_ref().unwrap().pts[0];
                     if target.contact.is_some() && target.at != first {
                         self.finish_draft(Some(target));
-                        if let Some(d) = &mut self.draft { d.dragging = false; }
+                        if let Some(d) = &mut self.draft {
+                            d.dragging = false;
+                        }
                     } else if let Some(d) = &mut self.draft {
                         d.dragging = false;
                     }
@@ -675,7 +712,12 @@ impl CircuitView {
         self.focus_points.clear();
         self.paused = self.powered();
         if let Some(start) = target.contact {
-            self.draft = Some(Draft { start, pts: vec![target.at], marks: vec![], dragging: true });
+            self.draft = Some(Draft {
+                start,
+                pts: vec![target.at],
+                marks: vec![],
+                dragging: true,
+            });
         }
     }
 
@@ -777,7 +819,13 @@ impl CircuitView {
         let v = self.view;
         p.rect_filled(rect, 0.0, super::workbench::canvas_color());
         let (a, b) = (v.s2w(rect.min), v.s2w(rect.max));
-        let step = if v.s >= 19.0 { 1 } else if v.s >= 9.0 { 2 } else { 5 };
+        let step = if v.s >= 19.0 {
+            1
+        } else if v.s >= 9.0 {
+            2
+        } else {
+            5
+        };
         let dot = if is_light() { Color32::from_rgb(208, 217, 229) } else { Color32::from_rgb(40, 53, 69) };
         let major = if is_light() { Color32::from_rgb(176, 192, 211) } else { Color32::from_rgb(61, 81, 103) };
         let mut x = (a.0.floor() as i32).div_euclid(step) * step;
@@ -973,7 +1021,7 @@ impl CircuitView {
             let points: Vec<_> = preview.iter().map(|&(x, y)| v.w2s(x as f32, y as f32)).collect();
             if points.len() >= 2 {
                 p.extend(Shape::dashed_line(&points, Stroke::new(2.4, VIOLET()), 5.0, 4.0));
-                for at in [points[0], points[points.len()-1]] {
+                for at in [points[0], points[points.len() - 1]] {
                     p.circle(at, 5.5, BG0(), Stroke::new(1.5, VIOLET()));
                 }
             }
@@ -1000,8 +1048,7 @@ impl CircuitView {
                     let a = draft.start.net(&self.netlist);
                     let b = contact.net(&self.netlist);
                     if let (Some(a), Some(b)) = (a, b) {
-                        if a != b && self.netlist.members.get(a).is_some_and(|n| n.len() > 1)
-                            && self.netlist.members.get(b).is_some_and(|n| n.len() > 1) {
+                        if a != b && self.netlist.members.get(a).is_some_and(|n| n.len() > 1) && self.netlist.members.get(b).is_some_and(|n| n.len() > 1) {
                             lines.push(t("将合并两个网络").into());
                         }
                     }
@@ -1102,7 +1149,12 @@ impl CircuitView {
             let at = v.w2s(q.0 as f32, q.1 as f32);
             if rect.contains(at) {
                 let traced = active_net.is_some() && active_net == self.netlist.point.get(&q).copied();
-                p.circle(at, (v.s * 0.14).clamp(2.2, 4.3), if traced { ACCENT() } else { TEXT2() }, Stroke::new(1.0, super::workbench::canvas_color()));
+                p.circle(
+                    at,
+                    (v.s * 0.14).clamp(2.2, 4.3),
+                    if traced { ACCENT() } else { TEXT2() },
+                    Stroke::new(1.0, super::workbench::canvas_color()),
+                );
             }
         }
     }

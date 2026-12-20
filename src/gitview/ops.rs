@@ -11,6 +11,7 @@ pub(super) struct Ops {
     /// 提交前检查的结果：(问题, 提交后推送)
     pub issues: Option<(Vec<Issue>, bool)>,
     pub checking: bool,
+    extra_gen: u64,
     pub subs: Vec<(char, String, String)>,
     pub open_subs: bool,
     pub sizes: Vec<SizePoint>,
@@ -19,33 +20,47 @@ pub(super) struct Ops {
 }
 
 pub(super) enum OpMsg {
-    Checks(Vec<Issue>, bool),
-    Subs(Vec<(char, String, String)>),
-    Sizes(Vec<SizePoint>),
-    Draft(String),
+    Checks(Vec<Issue>, bool, bool),
+    Subs(u64, Vec<(char, String, String)>),
+    Sizes(u64, Vec<SizePoint>),
+    SizeRecorded(Result<(), String>),
+    Draft(String, bool),
     /// 提交完成：成功时清空提交框
     Committed(String, Result<String, String>),
 }
 
 impl GitView {
-    pub(super) fn load_extra(&self) {
-        self.spawn(|r| Msg::Ops(OpMsg::Subs(gitops::submodules(&r))));
-        self.spawn(|r| Msg::Ops(OpMsg::Sizes(gitops::load_sizes(&r))));
+    pub(super) fn load_extra(&mut self) {
+        self.ops.extra_gen += 1;
+        let g = self.ops.extra_gen;
+        self.spawn(move |r| Msg::Ops(OpMsg::Subs(g, gitops::submodules(&r))));
+        self.spawn(move |r| Msg::Ops(OpMsg::Sizes(g, gitops::load_sizes(&r))));
     }
 
     pub(super) fn on_ops(&mut self, m: OpMsg) {
         match m {
-            OpMsg::Checks(issues, push) => {
+            OpMsg::Checks(issues, push, stage_all) => {
                 self.ops.checking = false;
                 if issues.iter().all(|i| i.level == 0) && issues.is_empty() {
                     self.do_commit(push);
                 } else {
+                    if stage_all {
+                        self.events.push(GitEvt::WorkspaceChanged);
+                        self.load_status();
+                    }
                     self.ops.issues = Some((issues, push));
                 }
             }
-            OpMsg::Subs(s) => self.ops.subs = s,
-            OpMsg::Sizes(s) => self.ops.sizes = s,
-            OpMsg::Draft(d) => {
+            OpMsg::Subs(g, s) if g == self.ops.extra_gen => self.ops.subs = s,
+            OpMsg::Sizes(g, s) if g == self.ops.extra_gen => self.ops.sizes = s,
+            OpMsg::Subs(..) | OpMsg::Sizes(..) => {}
+            OpMsg::SizeRecorded(Ok(())) => self.load_extra(),
+            OpMsg::SizeRecorded(Err(e)) => self.toast(tf("{} 失败：{}", &[&t("记录固件体积"), &friendly_err(&e)]), ERR()),
+            OpMsg::Draft(d, stage_all) => {
+                self.ops.checking = false;
+                if stage_all {
+                    self.events.push(GitEvt::WorkspaceChanged);
+                }
                 self.load_status();
                 if d.is_empty() {
                     self.toast(t("先暂存要提交的文件"), WARN());
@@ -62,7 +77,7 @@ impl GitView {
                     }
                     Err(e) => self.toast(tf("{} 失败：{}", &[&label, &friendly_err(&e)]), ERR()),
                 }
-                self.refresh();
+                self.finish_write();
             }
         }
     }
@@ -85,7 +100,7 @@ impl GitView {
             if stage_all {
                 let _ = git::git(&r, &["add", "-A"]);
             }
-            Msg::Ops(OpMsg::Checks(gitops::precommit(&r, &unsaved, &sens), push))
+            Msg::Ops(OpMsg::Checks(gitops::precommit(&r, &unsaved, &sens), push, stage_all))
         });
     }
 
@@ -129,40 +144,58 @@ impl GitView {
                 let te = ui.add(
                     egui::TextEdit::multiline(&mut self.ops.msg)
                         .hint_text(t("提交说明（Ctrl+Enter 提交）"))
+                        .margin(egui::Margin::symmetric(8, 6))
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
                 let ctrl_enter = te.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
                 ui.add_space(4.0);
                 let busy = self.busy.is_some() || self.ops.checking;
-                ui.horizontal(|ui| {
-                    let label = if staged == 0 { tf("提交全部 {} 处", &[&n]) } else { tf("提交 {} 个文件", &[&staged]) };
-                    let go = ui.add_enabled(!busy && n > 0, egui::Button::new(RichText::new(label).color(ON_ACCENT()).strong()).fill(VIOLET()));
-                    let go = go.on_hover_text(if staged == 0 {
-                        t("没有暂存的文件时，提交全部更改")
-                    } else {
-                        t("只提交已暂存的文件")
-                    });
+                let stage_all = staged == 0;
+                let scope = if stage_all {
+                    t("没有暂存的文件时，提交全部更改")
+                } else {
+                    t("只提交已暂存的文件")
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                    let label = if stage_all { tf("提交全部 {} 处", &[&n]) } else { tf("提交 {} 个文件", &[&staged]) };
+                    let primary = egui::Button::new(RichText::new(label).color(ON_ACCENT()).strong())
+                        .fill(ACCENT())
+                        .corner_radius(R_WIDGET)
+                        .min_size(vec2(0.0, 26.0));
+                    let go = ui.add_enabled(!busy && n > 0, primary).on_hover_text(&scope);
                     if go.clicked() || (ctrl_enter && !busy && n > 0) {
                         self.start_commit(false);
                     }
-                    if ui.add_enabled(!busy && n > 0, egui::Button::new(t("提交并推送"))).clicked() {
+                    if ui
+                        .add_enabled(!busy && n > 0, egui::Button::new(t("提交并推送")).min_size(vec2(0.0, 26.0)))
+                        .on_hover_text(&scope)
+                        .clicked()
+                    {
                         self.start_commit(true);
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(t("生成")).on_hover_text(t("根据暂存的文件写一句提交说明")).clicked() {
-                            let stage_all = staged == 0;
-                            self.spawn(move |r| {
-                                if stage_all {
-                                    let _ = git::git(&r, &["add", "-A"]);
-                                }
-                                Msg::Ops(OpMsg::Draft(gitops::draft_message(&r)))
-                            });
-                        }
-                        if self.ops.checking {
-                            ui.spinner();
-                        }
-                    });
+                    // The draft action also stages all files when the index is empty.
+                    let draft = if stage_all { format!("{} + {}", t("全部暂存"), t("生成")) } else { t("生成") };
+                    if ui
+                        .add_enabled(!busy, egui::Button::new(RichText::new(draft).size(12.0)).min_size(vec2(0.0, 26.0)))
+                        .on_hover_text(t("根据暂存的文件写一句提交说明"))
+                        .clicked()
+                    {
+                        self.ops.checking = true;
+                        self.spawn(move |r| {
+                            if stage_all {
+                                let _ = git::git(&r, &["add", "-A"]);
+                            }
+                            Msg::Ops(OpMsg::Draft(gitops::draft_message(&r), stage_all))
+                        });
+                    }
+                    if !busy && n > 0 && icon_button(ui, Icon::Split, tr("拆分提交"), false).clicked() {
+                        self.open_tool(Tool::Split, None);
+                    }
+                    if self.ops.checking {
+                        ui.spinner();
+                    }
                 });
                 // 提交前检查发现的问题
                 let mut act = None;
@@ -230,6 +263,8 @@ impl GitView {
                 vec!["restore".into(), "--source=HEAD".into(), "--staged".into(), "--worktree".into(), "--".into(), f.path.clone()]
             };
             self.confirm = Some(Confirm {
+                input_armed: false,
+                history_tip: None,
                 title: t("放弃修改"),
                 body: tf("{} 会恢复成上次提交的样子，修改的内容在本地历史里还能找回。", &[&f.path]),
                 ok: t("放弃"),
@@ -284,6 +319,8 @@ impl GitView {
                     body.push_str(&t("注意：这个提交已经推送到远程，撤销后再推送需要强制推送，会影响别人。"));
                 }
                 self.confirm = Some(Confirm {
+                    input_armed: false,
+                    history_tip: None,
                     title: t("撤销上次提交"),
                     body,
                     ok: t("撤销"),
@@ -296,8 +333,20 @@ impl GitView {
                 self.run_op(t("暂存修改"), vec!["stash".into(), "push".into(), "-u".into(), "-m".into(), "QCCOM".into()]);
                 ui.close_menu();
             }
-            if ui.button(t("恢复暂存的修改")).clicked() {
-                self.run_op(t("恢复暂存的修改"), vec!["stash".into(), "pop".into()]);
+            if ui.button(tr("浏览储藏")).clicked() {
+                self.open_tool(Tool::Stash, None);
+                ui.close_menu();
+            }
+            if ui.button(format!("{} (pop)…", t("恢复暂存的修改"))).clicked() {
+                self.confirm = Some(Confirm {
+                    input_armed: false,
+                    history_tip: None,
+                    title: t("恢复暂存的修改"),
+                    body: t("将恢复最新储藏的全部修改，成功后移除该储藏。只想恢复单个文件时，请使用「浏览储藏」。"),
+                    ok: t("恢复暂存的修改"),
+                    args: vec!["stash".into(), "pop".into()],
+                    label: t("恢复暂存的修改"),
+                });
                 ui.close_menu();
             }
             ui.separator();
@@ -312,10 +361,7 @@ impl GitView {
                 .on_hover_text(t("用工程里最新的 .map / .elf 给当前提交记一笔 ROM / RAM，提交时也会自动记"))
                 .clicked()
             {
-                self.spawn(|r| match gitops::record_size(&r) {
-                    Ok(_) => Msg::Ops(OpMsg::Sizes(gitops::load_sizes(&r))),
-                    Err(e) => Msg::Op(t("记录固件体积"), Err(e)),
-                });
+                self.spawn(|r| Msg::Ops(OpMsg::SizeRecorded(gitops::record_size(&r).map(|_| ()))));
                 ui.close_menu();
             }
             if !self.ops.subs.is_empty() && ui.button(t("更新子模块")).clicked() {

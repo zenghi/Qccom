@@ -15,6 +15,7 @@ pub struct PlotCfg {
     pub regex: String,
     /// 横轴显示最近多少秒
     pub window_s: f32,
+    pub record_s: u32,
 }
 
 impl Default for PlotCfg {
@@ -24,11 +25,206 @@ impl Default for PlotCfg {
             height: 220.0,
             regex: String::new(),
             window_s: 30.0,
+            record_s: 0,
         }
     }
 }
 
-const MAX_POINTS: usize = 20_000;
+use crate::capture::{self, stream::Stream, Capture, Channel};
+const MAX_POINTS: usize = capture::HISTORY;
+const MAX_SECONDS: f32 = 86400.;
+
+struct PlotFile {
+    writer: Stream,
+    channels: BTreeMap<String, usize>,
+    since: Instant,
+    seconds: u32,
+    flush: Instant,
+    port: String,
+}
+impl PlotFile {
+    fn start(path: &std::path::Path, port: String, seconds: u32) -> std::io::Result<Self> {
+        let writer = Stream::create(
+            path,
+            &Capture {
+                port: port.clone(),
+                ..Default::default()
+            },
+        )?;
+        Ok(Self {
+            writer,
+            channels: Default::default(),
+            since: Instant::now(),
+            seconds,
+            flush: Instant::now(),
+            port,
+        })
+    }
+    fn sample(&mut self, name: &str, value: f64) {
+        let id = if let Some(id) = self.channels.get(name) {
+            *id
+        } else {
+            let id = self.channels.len();
+            self.writer.channel(id, name, "");
+            self.channels.insert(name.to_owned(), id);
+            id
+        };
+        self.writer.sample(self.since.elapsed().as_secs_f64(), id, value);
+    }
+    fn expired(&self) -> bool {
+        self.seconds > 0 && self.since.elapsed() >= Duration::from_secs(self.seconds as u64)
+    }
+}
+
+impl Plot {
+    pub(super) fn recording(&self) -> bool {
+        self.record.is_some()
+    }
+    fn snapshot(&self, port: String, span: f64) -> Capture {
+        let end = self.frozen.unwrap_or_else(|| self.t0.elapsed().as_secs_f64());
+        let start = (end - span).max(0.);
+        let mut c = Capture { port, ..Default::default() };
+        for (name, series) in &self.series {
+            let (a, b) = capture::range(&series.pts, start, end);
+            if a == b {
+                continue;
+            }
+            c.channels.push(Channel {
+                name: name.clone(),
+                points: series.pts.range(a..b).map(|(x, y)| (x - start, *y)).collect(),
+                ..Default::default()
+            });
+            c.frames = c.frames.max((b - a) as u64);
+        }
+        c
+    }
+}
+impl App {
+    fn wave_port(&self) -> String {
+        if self.s.transport == Transport::Serial {
+            self.s.port.clone()
+        } else {
+            self.s.net.label(self.s.transport)
+        }
+    }
+    fn wave_result(&mut self, job: impl FnOnce() -> std::io::Result<()> + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        self.plot.job = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint();
+        });
+    }
+    fn finish_wave(&mut self) {
+        if let Some(rec) = self.plot.record.take() {
+            self.wave_result(move || rec.writer.finish());
+        }
+    }
+    pub(super) fn tick_wave(&mut self) {
+        if let Some(rx) = &self.plot.job {
+            let result = match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(_) => Some(Err(std::io::Error::other("Recorder disconnected"))),
+            };
+            if let Some(result) = result {
+                self.plot.job = None;
+                match result {
+                    Ok(()) => self.toast(t("波形已保存"), OK()),
+                    Err(e) => self.toast(tf("录制写入失败：{}", &[&e]), ERR()),
+                }
+            }
+        }
+        if let Some(rec) = &self.plot.record {
+            if rec.expired() || rec.port != self.wave_port() {
+                self.finish_wave();
+                return;
+            }
+            self.ctx.request_repaint_after(Duration::from_millis(250));
+            let rec = self.plot.record.as_mut().unwrap();
+            if rec.flush.elapsed() >= Duration::from_secs(1) {
+                rec.flush = Instant::now();
+                if let Err(e) = rec.writer.flush_batch(true) {
+                    self.plot.record = None;
+                    self.toast(tf("录制写入失败：{}", &[&e]), ERR());
+                }
+            }
+        }
+    }
+    fn wave_file(&mut self, ext: &'static str) {
+        let port = self.wave_port();
+        let snapshot = if ext == "qrec" {
+            None
+        } else {
+            let c = self.plot.snapshot(port.clone(), self.s.plot.window_s as f64);
+            if c.channels.is_empty() {
+                self.toast(t("当前时间窗没有波形数据"), WARN());
+                return;
+            }
+            Some(c)
+        };
+        let name = format!("wave-{}.{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), ext);
+        let Some(mut path) = crate::diagnostics::file_dialog().set_file_name(name).add_filter(ext, &[ext]).save_file() else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension(ext);
+        }
+        if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
+            self.toast(tf("请使用 .{} 扩展名", &[&ext]), WARN());
+            return;
+        }
+        if let Some(c) = snapshot {
+            self.wave_result(move || capture::file::save(&path, &c));
+        } else {
+            match PlotFile::start(&path, port, self.s.plot.record_s) {
+                Ok(f) => self.plot.record = Some(f),
+                Err(e) => self.toast(tf("无法创建文件：{}", &[&e]), ERR()),
+            }
+        }
+    }
+    pub(super) fn wave_menu(&mut self, ui: &mut egui::Ui) {
+        if let Some(rec) = &self.plot.record {
+            let label = format!("● {}s", rec.since.elapsed().as_secs());
+            if ui.button(RichText::new(label).color(ERR())).on_hover_text(t("结束写盘")).clicked() {
+                self.finish_wave();
+            }
+            return;
+        }
+        ui.add_enabled_ui(self.plot.job.is_none(), |ui| {
+            ui.menu_button(t("保存波形"), |ui| {
+                ui.set_min_width(210.);
+                ui.weak(t("当前时间窗 · 所有通道"));
+                for (name, ext) in [(t("保存会话"), "qcap"), (t("导出 CSV"), "csv")] {
+                    if ui.button(name).clicked() {
+                        ui.close_menu();
+                        self.wave_file(ext);
+                    }
+                }
+                if self.plot.compacted {
+                    ui.colored_label(WARN(), t("显示已抽稀，完整记录请用持续写盘"));
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(t("录制时长"));
+                    ui.add(egui::DragValue::new(&mut self.s.plot.record_s).range(0..=604800).suffix(" s"));
+                });
+                ui.weak(t("0 表示手动停止，切换页面仍会录制"));
+                if ui.button(t("持续写盘…")).clicked() {
+                    ui.close_menu();
+                    self.wave_file("qrec");
+                }
+                ui.separator();
+                if ui.button(t("打开采集")).clicked() {
+                    ui.close_menu();
+                    self.open_lab();
+                    self.plot.lab.input_file(false);
+                }
+            });
+        });
+    }
+}
 
 pub(super) struct Series {
     pub pts: VecDeque<(f64, f64)>,
@@ -57,6 +253,9 @@ pub(super) struct Plot {
     frozen: Option<f64>,
     auto: regex_lite::Regex,
     editing: bool,
+    record: Option<PlotFile>,
+    job: Option<mpsc::Receiver<std::io::Result<()>>>,
+    compacted: bool,
 }
 
 impl Default for Plot {
@@ -71,6 +270,9 @@ impl Default for Plot {
             frozen: None,
             auto: regex_lite::Regex::new(r"([A-Za-z_][\w.\[\]]*)\s*[:=]\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)").unwrap(),
             editing: false,
+            record: None,
+            job: None,
+            compacted: false,
         }
     }
 }
@@ -120,8 +322,11 @@ pub(super) fn extract(auto: &regex_lite::Regex, re: Option<&regex_lite::Regex>, 
 impl App {
     /// 新收完一行时调用
     pub(super) fn plot_line(&mut self, text: &str) {
-        if !self.s.plot.on {
+        if !self.s.plot.on && !self.plot.recording() {
             return;
+        }
+        if self.plot.record.as_ref().is_some_and(|rec| rec.expired() || rec.port != self.wave_port()) {
+            self.finish_wave();
         }
         let p = &mut self.plot;
         if p.re_src != self.s.plot.regex {
@@ -144,9 +349,19 @@ impl App {
         }
         let now = p.t0.elapsed().as_secs_f64();
         for (name, v) in vals {
+            if !v.is_finite() {
+                continue;
+            }
             let n = p.series.len();
             if n >= 16 && !p.series.contains_key(&name) {
                 continue;
+            }
+            if let Some(rec) = p.record.as_mut() {
+                rec.sample(&name, v);
+                if let Err(e) = rec.writer.flush_batch(false) {
+                    p.record = None;
+                    self.buf.sys(tf("录制写入失败：{}", &[&e]));
+                }
             }
             let s = p.series.entry(name).or_insert_with(|| Series {
                 pts: VecDeque::new(),
@@ -160,7 +375,23 @@ impl App {
             }
             s.pts.push_back((now, v));
             if s.pts.len() > MAX_POINTS {
-                s.pts.pop_front();
+                let start = now - self.s.plot.window_s as f64;
+                if s.pts.front().is_some_and(|pt| pt.0 < start) {
+                    s.pts.pop_front();
+                } else {
+                    // Preserve peaks over a long window. The disk stream above receives raw samples.
+                    let first = s.pts[0];
+                    let last = *s.pts.back().unwrap();
+                    let mut pts = VecDeque::from(capture::envelope(&s.pts, first.0, now, MAX_POINTS / 4));
+                    if pts.front() != Some(&first) {
+                        pts.push_front(first);
+                    }
+                    if pts.back() != Some(&last) {
+                        pts.push_back(last);
+                    }
+                    s.pts = pts;
+                    p.compacted = true;
+                }
             }
         }
     }
@@ -171,86 +402,102 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 6.0))));
         let ui = &mut child;
         // ---- 顶部：曲线开关、设置
+        self.s.plot.window_s = self.s.plot.window_s.clamp(1., MAX_SECONDS);
         let mut close = false;
         let mut clear = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new(t("波形")).font(FontId::new(12.0, bold())).color(TEXT2()));
-            if ui.small_button(t("采集分析")).clicked() {
-                self.open_lab();
-            }
-            if self.plot.series.is_empty() {
-                ui.label(RichText::new(t("等待数据：自动识别 temp=25.3、x:1,y:2 或逗号分隔的数字")).small().color(TEXT3()));
-            }
-            // 图例：正在画的排前面；放不下的收进「+N」
-            let room = ui.available_width() - 250.0;
-            let mut names: Vec<String> = self.plot.series.keys().cloned().collect();
-            names.sort_by_key(|n| !self.plot.series[n].shown());
-            let mut used = 0.0;
-            let mut rest = vec![];
-            for name in names {
-                let s = &self.plot.series[&name];
-                let last = s.pts.back().map_or(String::new(), |p| fmt_num(p.1));
-                let label = format!("● {name} {last}");
-                let w = ui.fonts(|f| f.layout_no_wrap(label.clone(), FontId::new(11.5, FontFamily::Monospace), TEXT()).size().x) + 16.0;
-                if used + w > room {
-                    rest.push(name);
-                    continue;
-                }
-                used += w + 6.0;
-                legend_chip(ui, &label, self.plot.series.get_mut(&name).unwrap());
-            }
-            if !rest.is_empty() {
-                let r = ui.add(
-                    egui::Button::new(RichText::new(format!("+{}", rest.len())).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT2()))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(st(1.0, LINE()))
-                        .min_size(vec2(0.0, 22.0)),
-                );
-                let pop = egui::Id::new("plot_more");
-                if r.clicked() {
-                    ui.memory_mut(|m| m.toggle_popup(pop));
-                }
-                egui::popup::popup_below_widget(ui, pop, &r, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                    ui.set_min_width(160.0);
-                    for name in rest {
-                        let s = self.plot.series.get_mut(&name).unwrap();
-                        let last = s.pts.back().map_or(String::new(), |p| fmt_num(p.1));
-                        legend_chip(ui, &format!("● {name} {last}"), s);
+        egui::ScrollArea::horizontal()
+            .id_salt(("plot-tools", self.session_slot))
+            .max_height(32.)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(t("波形")).font(FontId::new(12.0, bold())).color(TEXT2()));
+                    self.wave_menu(ui);
+                    if ui.available_width() > 390. && ui.small_button(t("采集分析")).clicked() {
+                        self.open_lab();
                     }
-                });
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_button(ui, Icon::Close, t("关闭波形图"), false).clicked() {
-                    close = true;
-                }
-                if icon_button(ui, Icon::Trash, t("清空曲线"), false).clicked() {
-                    clear = true;
-                }
-                let frozen = self.plot.frozen.is_some();
-                if icon_button(
-                    ui,
-                    if frozen { Icon::Play } else { Icon::Pause },
-                    if frozen { t("继续滚动") } else { t("冻结画面（数据照收）") },
-                    frozen,
-                )
-                .clicked()
-                {
-                    self.plot.frozen = if frozen { None } else { Some(self.plot.t0.elapsed().as_secs_f64()) };
-                }
-                if icon_button(ui, Icon::Edit, t("自定义提取规则"), self.plot.editing).clicked() {
-                    self.plot.editing = !self.plot.editing;
-                }
-                egui::ComboBox::from_id_salt("plotwin")
-                    .width(58.0)
-                    .selected_text(format!("{}s", self.s.plot.window_s))
-                    .show_ui(ui, |ui| {
-                        for w in [5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0] {
-                            ui.selectable_value(&mut self.s.plot.window_s, w, format!("{w}s"));
+                    if self.plot.series.is_empty() && ui.available_width() > 650. {
+                        ui.label(RichText::new(t("等待数据：自动识别 temp=25.3、x:1,y:2 或逗号分隔的数字")).small().color(TEXT3()));
+                    }
+                    // 图例：正在画的排前面；放不下的收进「+N」
+                    let room = ui.available_width() - 300.0;
+                    let mut names: Vec<String> = self.plot.series.keys().cloned().collect();
+                    names.sort_by_key(|n| !self.plot.series[n].shown());
+                    let mut used = 0.0;
+                    let mut rest = vec![];
+                    for name in names {
+                        let s = &self.plot.series[&name];
+                        let last = s.pts.back().map_or(String::new(), |p| fmt_num(p.1));
+                        let label = format!("● {name} {last}");
+                        let w = ui.fonts(|f| f.layout_no_wrap(label.clone(), FontId::new(11.5, FontFamily::Monospace), TEXT()).size().x) + 16.0;
+                        if used + w > room {
+                            rest.push(name);
+                            continue;
                         }
+                        used += w + 6.0;
+                        legend_chip(ui, &label, self.plot.series.get_mut(&name).unwrap());
+                    }
+                    if !rest.is_empty() {
+                        let r = ui.add(
+                            egui::Button::new(RichText::new(format!("+{}", rest.len())).font(FontId::new(11.5, FontFamily::Monospace)).color(TEXT2()))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(st(1.0, LINE()))
+                                .min_size(vec2(0.0, 22.0)),
+                        );
+                        let pop = ui.make_persistent_id("plot_more");
+                        if r.clicked() {
+                            ui.memory_mut(|m| m.toggle_popup(pop));
+                        }
+                        egui::popup::popup_below_widget(ui, pop, &r, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                            ui.set_min_width(160.0);
+                            for name in rest {
+                                let s = self.plot.series.get_mut(&name).unwrap();
+                                let last = s.pts.back().map_or(String::new(), |p| fmt_num(p.1));
+                                legend_chip(ui, &format!("● {name} {last}"), s);
+                            }
+                        });
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, Icon::Close, t("关闭波形图"), false).clicked() {
+                            close = true;
+                        }
+                        if !self.plot.recording() && icon_button(ui, Icon::Trash, t("清空曲线"), false).clicked() {
+                            clear = true;
+                        }
+                        let frozen = self.plot.frozen.is_some();
+                        if icon_button(
+                            ui,
+                            if frozen { Icon::Play } else { Icon::Pause },
+                            if frozen { t("继续滚动") } else { t("冻结画面（数据照收）") },
+                            frozen,
+                        )
+                        .clicked()
+                        {
+                            self.plot.frozen = if frozen { None } else { Some(self.plot.t0.elapsed().as_secs_f64()) };
+                        }
+                        if icon_button(ui, Icon::Edit, t("自定义提取规则"), self.plot.editing).clicked() {
+                            self.plot.editing = !self.plot.editing;
+                        }
+                        egui::ComboBox::from_id_salt("plotwin")
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .height(460.)
+                            .width(84.0)
+                            .selected_text(format!("{}s", self.s.plot.window_s))
+                            .show_ui(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(t("自定义"));
+                                    ui.add(egui::DragValue::new(&mut self.s.plot.window_s).range(1.0..=MAX_SECONDS).speed(1.).suffix(" s"));
+                                });
+                                for w in [5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800., 3600., 7200., 21600., 43200., 86400.] {
+                                    if ui.selectable_value(&mut self.s.plot.window_s, w, format!("{w}s")).clicked() {
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                }
+                            });
                     });
+                })
             });
-        });
         if self.plot.editing {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(t("正则")).small().color(TEXT3()));
@@ -269,6 +516,8 @@ impl App {
         }
         if clear {
             self.plot.series.clear();
+            self.plot.frozen = None;
+            self.plot.compacted = false;
             self.plot.t0 = Instant::now();
         }
         // ---- 画图区
@@ -282,7 +531,7 @@ impl App {
         if resp.hovered() {
             let dy = ui.input(|i| i.raw_scroll_delta.y);
             if dy != 0.0 {
-                let w = (self.s.plot.window_s * if dy > 0.0 { 0.8 } else { 1.25 }).clamp(1.0, 3600.0);
+                let w = (self.s.plot.window_s * if dy > 0.0 { 0.8 } else { 1.25 }).clamp(1.0, MAX_SECONDS);
                 self.s.plot.window_s = (w * 10.0).round() / 10.0;
             }
         }
@@ -291,8 +540,8 @@ impl App {
         let x0 = now - span;
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for s in self.plot.series.values().filter(|s| s.shown()) {
-            for &(t, v) in s.pts.iter().rev().take_while(|p| p.0 >= x0 - 1.0) {
-                let _ = t;
+            let (a, b) = capture::range(&s.pts, x0, now);
+            for &(_, v) in s.pts.range(a..b) {
                 lo = lo.min(v);
                 hi = hi.max(v);
             }
@@ -325,7 +574,7 @@ impl App {
         // 曲线
         let clip = p.with_clip_rect(area.expand(1.0));
         for s in self.plot.series.values().filter(|s| s.shown()) {
-            let pts: Vec<egui::Pos2> = s.pts.iter().skip_while(|p| p.0 < x0 - span * 0.05).map(|&(t, v)| to_screen(t, v)).collect();
+            let pts: Vec<egui::Pos2> = capture::envelope(&s.pts, x0, now, area.width() as usize).into_iter().map(|(t, v)| to_screen(t, v)).collect();
             if pts.len() >= 2 {
                 clip.add(Shape::line(pts.clone(), st(1.6, s.color)));
             }
@@ -345,7 +594,7 @@ impl App {
                     .flatten()
                     .filter_map(|k| s.pts.get(k))
                     .min_by(|a, b| (a.0 - tt).abs().total_cmp(&(b.0 - tt).abs()));
-                if let Some(&(pt, v)) = near {
+                if let Some(&(pt, v)) = near.filter(|pt| pt.0 >= x0 && pt.0 <= now) {
                     clip.circle_stroke(to_screen(pt, v), 4.0, st(1.5, s.color));
                     lines.push(format!("{name} = {}", fmt_num(v)));
                 }
@@ -404,6 +653,44 @@ pub(super) fn fmt_num(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_snapshots_and_live_stream_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Plot::default();
+        p.frozen = Some(3601.);
+        p.series.insert(
+            "temp".into(),
+            Series {
+                pts: VecDeque::from([(0., 4.), (1., 7.), (3000., 9.), (3602., 11.)]),
+                color: Color32::WHITE,
+                hidden: true,
+                varies: true,
+                pinned: false,
+            },
+        );
+        let c = p.snapshot("COM8".into(), 3600.);
+        let path = dir.path().join("test.qcap");
+        capture::file::save(&path, &c).unwrap();
+        let restored = capture::file::load_range(&path, None).unwrap();
+        assert_eq!(restored.channels[0].points, [(0., 7.), (2999., 9.)]);
+        assert_eq!(restored.port, "COM8");
+        let csv = dir.path().join("test.csv");
+        capture::file::save(&csv, &c).unwrap();
+        assert!(std::fs::read_to_string(csv).unwrap().contains("2999,\"temp\",\"\",9"));
+        let path = dir.path().join("test.qrec");
+        let mut rec = PlotFile::start(&path, "COM8".into(), 3600).unwrap();
+        rec.sample("temp", 2.);
+        rec.sample("adc", 3.);
+        rec.sample("temp", 4.);
+        rec.writer.finish().unwrap();
+        let reopened = capture::file::load_range(&path, None).unwrap();
+        assert_eq!(reopened.channels[0].name, "temp");
+        assert_eq!(reopened.channels[0].points[1].1, 4.);
+        assert_eq!(reopened.channels[1].name, "adc");
+        assert_eq!(reopened.channels[1].points[0].1, 3.);
+        assert!(PlotFile::start(&path, "COM8".into(), 0).is_err());
+    }
 
     #[test]
     fn extract_values() {

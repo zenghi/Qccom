@@ -113,6 +113,7 @@ fn settings_row(ui: &mut egui::Ui, q: &str, title: &str, desc: &str, stacked: bo
         return;
     }
     let w = ui.available_width();
+    let stacked = stacked || w < 480.0;
     egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 10)).show(ui, |ui| {
         ui.set_width(w);
         let text = |ui: &mut egui::Ui| {
@@ -146,6 +147,13 @@ fn settings_row(ui: &mut egui::Ui, q: &str, title: &str, desc: &str, stacked: bo
 
 /// 这一类里有没有设置项匹配搜索（决定搜索时显示不显示分类标题）
 fn cat_matches(cat: Cat, q: &str) -> bool {
+    if cat == Cat::Appearance && search_material(q) {
+        return true;
+    }
+    if cat == Cat::Editor && (search_colors(q) || search_keywords(q)) {
+        return true;
+    }
+
     let items: &[&str] = match cat {
         Cat::General => &[
             "界面语言",
@@ -189,6 +197,8 @@ fn cat_matches(cat: Cat, q: &str) -> bool {
             "保留行数",
             "空闲分帧",
             "时间差",
+            "连接串口时自动录制",
+            "录制目录",
             "录制分卷大小",
             "录制分卷时长",
             "多行发送间隔",
@@ -217,6 +227,383 @@ fn cat_matches(cat: Cat, q: &str) -> bool {
         Cat::About => &["关于", "版本", "许可证"],
     };
     q.is_empty() || find_ci(cat.label(), q).is_some() || items.iter().any(|s| find_ci(t(s), q).is_some())
+}
+
+fn search_colors(q: &str) -> bool {
+    use crate::highlight::{pal::Role, samples};
+    !q.is_empty()
+        && (find_ci(t("代码配色"), q).is_some()
+            || find_ci(t("单独设置某种语言的颜色，未改动的项目沿用全局配色。"), q).is_some()
+            || samples::LANGUAGES.iter().any(|l| find_ci(l.name(), q).is_some())
+            || Role::ALL.iter().any(|r| find_ci(r.label(), q).is_some()))
+}
+
+fn search_keywords(q: &str) -> bool {
+    use crate::highlight::keywords::{MARKERS, PRESETS};
+    !q.is_empty()
+        && (find_ci(t("SDK 关键字"), q).is_some()
+            || find_ci(t("仅匹配代码中的标识符，区分大小写。末尾 * 表示前缀，完整名称优先。"), q).is_some()
+            || find_ci(t("注释标记"), q).is_some()
+            || PRESETS.iter().chain(MARKERS).any(|s| find_ci(s, q).is_some()))
+}
+
+use crate::highlight::{pal::Role, Tok};
+
+fn syntax_hex(value: &str) -> Option<[u8; 3]> {
+    let value = value.strip_prefix('#').unwrap_or(value);
+    if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(value, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+fn syntax_shortcuts(tokens: &[(usize, usize, Tok)]) -> Vec<Role> {
+    let present = |r: &Role| tokens.iter().any(|&(_, _, t)| crate::highlight::role(t) == *r);
+    let mut items: Vec<_> = [Role::VARIABLE, Role::PARAM, Role::DEFINITION, Role::FUNC, Role::METHOD, Role::FIELD]
+        .into_iter()
+        .filter(present)
+        .collect();
+    if items.is_empty() {
+        items.extend([Role::VAR, Role::HEAD, Role::KW, Role::TY, Role::STR, Role::NUM, Role::COMMENT].into_iter().filter(present).take(5));
+    }
+    items
+}
+
+// A token can span several layout sections when SDK keyword colors are enabled.
+fn syntax_role(tokens: &[(usize, usize, Tok)], byte: usize) -> Option<Role> {
+    let i = tokens.partition_point(|&(_, end, _)| end <= byte);
+    tokens.get(i).filter(|&&(start, _, _)| start <= byte).map(|&(_, _, t)| crate::highlight::role(t))
+}
+
+// Use the glyph under the pointer, not the nearest insertion cursor. The
+// latter selects punctuation for the right half of the preceding character.
+fn preview_hit(galley: &egui::Galley, pos: egui::Vec2, tokens: &[(usize, usize, Tok)]) -> Option<Role> {
+    let row = galley.rows.iter().find(|r| r.min_y() <= pos.y && pos.y < r.max_y())?;
+    let glyph = row.glyphs.iter().find(|g| g.pos.x <= pos.x && pos.x < g.max_x() && !g.chr.is_whitespace())?;
+    let section = galley.job.sections.get(glyph.section_index as usize)?;
+    syntax_role(tokens, section.byte_range.start)
+}
+
+fn mark_preview(job: &mut LayoutJob, tokens: &[(usize, usize, Tok)], selected: Role, background: Color32) {
+    let cue = if contrast(luminance(background), luminance(ACCENT())) >= 3. {
+        ACCENT()
+    } else if luminance(background) > 0.18 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    for section in &mut job.sections {
+        if syntax_role(tokens, section.byte_range.start) == Some(selected) && !job.text[section.byte_range.clone()].trim().is_empty() {
+            section.format.background = background.lerp_to_gamma(cue, 0.10);
+            section.format.underline = st(1.25, cue);
+        }
+    }
+}
+
+/// One shared color scheme plus per-language token overrides. The editor
+/// background, indentation guides and bracket guides remain global.
+fn syntax_colors(ui: &mut egui::Ui, colors: &mut crate::highlight::pal::CodeColors, font_size: f32) -> bool {
+    use crate::highlight::{self, pal::Syntax, samples, Lang};
+    let light = is_light();
+    let id = ui.make_persistent_id("code-color-language");
+    let mut lang = ui.data_mut(|d| d.get_temp::<Option<Lang>>(id)).flatten();
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(if light { t("浅色") } else { t("深色") });
+        egui::ComboBox::from_id_salt(id)
+            .width(174.)
+            .height(340.)
+            .selected_text(lang.map_or_else(|| t("所有语言"), Lang::name))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut lang, None, t("所有语言"));
+                ui.separator();
+                for &option in samples::LANGUAGES {
+                    let custom = colors.overrides(Some(option), light).is_some_and(|v| !v.is_empty());
+                    let label = if custom { format!("{}  •", option.name()) } else { option.name().to_owned() };
+                    ui.selectable_value(&mut lang, Some(option), label);
+                }
+            });
+        ui.data_mut(|d| d.insert_temp(id, lang));
+        let any = colors.overrides(lang, light).is_some_and(|v| !v.is_empty());
+        if ui.add_enabled(any, egui::Button::new(if lang.is_some() { t("重置本语言") } else { t("恢复默认") })).clicked() {
+            colors.update(lang, light, |map| map.clear());
+            changed = true;
+        }
+    });
+    let sample = lang.unwrap_or(Lang::C);
+    let text = samples::example(sample);
+    let tokens = highlight::tokenize(text, sample);
+    let shortcuts = syntax_shortcuts(&tokens);
+    let roles = id.with((lang, light));
+    let mut role = ui.data_mut(|d| d.get_temp::<Role>(roles)).unwrap_or_else(|| shortcuts.first().copied().unwrap_or(Role::KW));
+    if !shortcuts.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5., 4.);
+            for &option in &shortcuts {
+                let [r, g, b] = colors
+                    .overrides(lang, light)
+                    .and_then(|map| map.get(&option))
+                    .copied()
+                    .unwrap_or_else(|| colors.inherited(lang, light, option));
+                let mut label = LayoutJob::default();
+                label.append("● ", 0., TextFormat::simple(FontId::proportional(12.), Color32::from_rgb(r, g, b)));
+                label.append(option.label(), 0., TextFormat::simple(FontId::proportional(12.), if option == role { TEXT() } else { TEXT2() }));
+                if ui.add(egui::Button::new(label).selected(role == option)).clicked() {
+                    role = option;
+                }
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt(roles).width(145.).height(330.).selected_text(role.label()).show_ui(ui, |ui| {
+            for &option in Role::ALL {
+                if lang.is_some() && !option.syntax() {
+                    continue;
+                }
+                let modified = colors.overrides(lang, light).is_some_and(|v| v.contains_key(&option));
+                let label = if modified { format!("{}  •", option.label()) } else { option.label().to_string() };
+                ui.selectable_value(&mut role, option, label);
+            }
+        });
+        let inherited = colors.inherited(lang, light, role);
+        let current = colors.overrides(lang, light).and_then(|v| v.get(&role)).copied();
+        let mut rgb = current.unwrap_or(inherited);
+        let picked = ui.color_edit_button_srgb(&mut rgb).changed();
+        let field = roles.with(role as usize);
+        let mut hex = if !picked && !changed && ui.memory(|m| m.has_focus(field)) {
+            ui.data_mut(|d| d.get_temp::<String>(field))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
+        let response = ui.add(egui::TextEdit::singleline(&mut hex).id(field).desired_width(80.).font(egui::TextStyle::Monospace).char_limit(7));
+        let valid = syntax_hex(&hex);
+        let edited = response.changed() && valid.is_some();
+        if response.has_focus() && valid.is_none() {
+            ui.painter().rect_stroke(response.rect, 4., st(1., WARN()), egui::StrokeKind::Inside);
+            response.on_hover_text(t("请输入六位十六进制颜色，例如 #5BC0EB"));
+        }
+        if let Some(value) = valid.filter(|_| edited) {
+            rgb = value;
+        }
+        ui.data_mut(|d| d.insert_temp(field, hex));
+        let reset = ui.add_enabled(current.is_some(), egui::Button::new(t("重置此项"))).clicked();
+        if picked || edited || reset {
+            colors.update(lang, light, |map| {
+                if reset || rgb == inherited {
+                    map.remove(&role);
+                } else {
+                    map.insert(role, rgb);
+                }
+            });
+            changed = true;
+        }
+        let custom = colors.overrides(lang, light).is_some_and(|map| map.contains_key(&role));
+        if lang.is_some() {
+            ui.label(RichText::new(if custom { t("自定义颜色") } else { t("沿用全局配色") }).size(11.5).color(TEXT3()));
+        }
+    });
+    if changed {
+        colors.apply();
+    }
+    let syntax = Syntax::current(lang);
+    let background = highlight::pal::CANVAS();
+    let ratio = contrast(luminance(background), luminance(syntax.get(role)));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(t("点击预览中的代码选择配色项")).size(11.5).color(TEXT3()));
+        if role.syntax() && ratio < 4.5 {
+            ui.label(RichText::new(format!("{}  {:.1}∶1", t("对比度偏低"), ratio)).size(11.5).color(WARN()));
+        }
+    });
+    egui::Frame::new().fill(background).corner_radius(6.).inner_margin(9).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let mut preview = highlight::layout_tokens(text, sample, egui::FontId::monospace(font_size), syntax, &tokens);
+        mark_preview(&mut preview, &tokens, role, background);
+        let (pos, galley, response) = egui::Label::new(preview).wrap().selectable(false).sense(egui::Sense::click()).layout_in_ui(ui);
+        if let Some(option) = response.hover_pos().and_then(|p| preview_hit(&galley, p - pos, &tokens)) {
+            if response.clicked() {
+                role = option;
+                ui.ctx().request_repaint();
+            }
+            let c = syntax.get(option);
+            let hint = format!("{}  ·  #{:02X}{:02X}{:02X}", option.label(), c.r(), c.g(), c.b());
+            response.on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        ui.painter().galley(pos, galley, syntax.get(Role::TEXT));
+    });
+    ui.data_mut(|d| d.insert_temp(roles, role));
+    changed
+}
+
+#[cfg(test)]
+mod syntax_color_tests {
+    use super::*;
+    use crate::highlight::{self, pal::Syntax, samples, Lang};
+
+    #[test]
+    fn hex_color_input_rejects_partial_and_malformed_values() {
+        for value in ["#5BC0EB", "5bc0eb"] {
+            assert_eq!(syntax_hex(value), Some([0x5b, 0xc0, 0xeb]));
+        }
+        for invalid in ["", "#abc", "#00000g", "1122334", "##12345", "+00000", "一二"] {
+            assert!(syntax_hex(invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn shortcuts_are_always_backed_by_real_sample_tokens() {
+        for &lang in samples::LANGUAGES {
+            let tokens = highlight::tokenize(samples::example(lang), lang);
+            let roles = syntax_shortcuts(&tokens);
+            assert!(roles.len() <= 6);
+            for r in &roles {
+                assert!(tokens.iter().any(|&(_, _, tok)| highlight::role(tok) == *r));
+            }
+            if lang == Lang::C {
+                assert_eq!(roles.len(), 6);
+            }
+            if lang == Lang::Json {
+                assert!(roles.contains(&Role::VAR));
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_preview_selects_the_whole_glyph_and_marks_every_matching_role() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let text = samples::example(Lang::C);
+        let tokens = highlight::tokenize(text, Lang::C);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let mut job = highlight::layout_tokens(text, Lang::C, FontId::monospace(13.), Syntax::current(None), &tokens);
+            job.wrap.max_width = 120.;
+            mark_preview(&mut job, &tokens, Role::VARIABLE, Color32::BLACK);
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            assert!(galley.rows.len() > text.lines().count());
+            let mut uses = 0;
+            for row in &galley.rows {
+                for glyph in &row.glyphs {
+                    let section = &galley.job.sections[glyph.section_index as usize];
+                    let word = &text[section.byte_range.clone()];
+                    let pos = vec2(glyph.pos.x + glyph.advance_width * 0.8, row.rect.center().y);
+                    if glyph.chr.is_whitespace() {
+                        assert!(preview_hit(&galley, pos, &tokens).is_none());
+                    } else if word == "value" && glyph.chr == 'e' {
+                        assert!(preview_hit(&galley, pos, &tokens) == Some(Role::VARIABLE));
+                        assert!(section.format.underline.width > 0.);
+                        uses += 1;
+                    } else if word == "printf" {
+                        assert_eq!(section.format.underline.width, 0.);
+                    }
+                }
+            }
+            assert!(uses >= 2);
+        });
+    }
+}
+
+fn keyword_colors(ui: &mut egui::Ui, keywords: &mut crate::highlight::keywords::Keywords) -> bool {
+    use crate::highlight::keywords::{defaults, Error, MARKERS, PRESETS};
+    let mode = is_light() as usize;
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for (title, options, comment) in [(t("预设"), PRESETS, false), (t("注释标记"), MARKERS, true)] {
+            ui.label(RichText::new(title).size(12.).color(TEXT2()));
+            for &pattern in options {
+                let allowed = keywords.check(pattern, comment);
+                let button = egui::Button::new(pattern).selected(allowed == Err(Error::Duplicate));
+                if ui.add_enabled(allowed.is_ok(), button).clicked() {
+                    changed |= keywords.add(pattern, comment).is_ok();
+                }
+            }
+        }
+    });
+    let id = ui.make_persistent_id("sdk-keyword");
+    let mut draft = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .id(id)
+                .desired_width((ui.available_width() - 90.).clamp(60., 192.))
+                .char_limit(64)
+                .hint_text("UART_Init / BSP_*"),
+        );
+        let valid = keywords.check(draft.trim(), false);
+        let add = ui.add_enabled(valid.is_ok(), egui::Button::new(t("添加规则"))).clicked();
+        if (add || edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) && keywords.add(draft.trim(), false).is_ok() {
+            changed = true;
+            draft.clear();
+            edit.request_focus();
+        }
+        if let Err(error) = valid {
+            let message = match error {
+                Error::Full => Some(t("最多 64 条规则")),
+                Error::Duplicate => Some(t("规则已存在")),
+                Error::Invalid if !draft.is_empty() => Some(t("请输入完整标识符或带 * 的前缀")),
+                _ => None,
+            };
+            if let Some(message) = message {
+                ui.label(RichText::new(message).size(11.5).color(WARN()));
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, draft));
+    if keywords.is_empty() {
+        return changed;
+    }
+    ui.horizontal_wrapped(|ui| {
+        changed |= ui.checkbox(&mut keywords.enabled, t("启用")).changed();
+        ui.label(RichText::new(if mode == 1 { t("浅色") } else { t("深色") }).size(12.).color(TEXT2()));
+        ui.menu_button(t("重置"), |ui| {
+            ui.label(t("清空全部规则？"));
+            ui.horizontal(|ui| {
+                if ui.button(t("清空")).clicked() {
+                    *keywords = Default::default();
+                    changed = true;
+                    ui.close_menu();
+                }
+                if ui.button(t("取消")).clicked() {
+                    ui.close_menu();
+                }
+            });
+        });
+    });
+    let mut remove = None;
+    egui::ScrollArea::vertical().id_salt(id.with("rules")).max_height(176.).auto_shrink([false, true]).show(ui, |ui| {
+        for (i, rule) in keywords.rules.iter_mut().enumerate() {
+            ui.push_id((&rule.pattern, rule.comment), |ui| {
+                ui.horizontal(|ui| {
+                    let default = defaults(&rule.pattern, rule.comment)[mode];
+                    let rgb = &mut rule.colors[mode];
+                    changed |= ui.color_edit_button_srgb(rgb).changed();
+                    let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    let label = if rule.comment { format!("// {}", rule.pattern) } else { rule.pattern.clone() };
+                    let width = (ui.available_width() - 122.).clamp(42., 220.);
+                    ui.add_sized(
+                        vec2(width, 22.),
+                        egui::Label::new(RichText::new(&label).monospace().color(color).background_color(crate::highlight::pal::CANVAS())).truncate(),
+                    )
+                    .on_hover_text(format!("{label}  ·  #{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
+                    if ui.add_enabled(*rgb != default, egui::Button::new(t("重置此项")).small()).clicked() {
+                        *rgb = default;
+                        changed = true;
+                    }
+                    if icon_button(ui, Icon::Close, t("删除这条规则"), false).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+    });
+    if let Some(index) = remove {
+        keywords.rules.remove(index);
+        if keywords.rules.is_empty() {
+            keywords.enabled = false;
+        }
+        changed = true;
+    }
+    changed
 }
 
 fn font_picker(ui: &mut egui::Ui, id: &str, value: &mut String, kind: FontKind) -> bool {
@@ -314,7 +701,7 @@ impl App {
                 top: 16,
                 bottom: 12,
             }))
-            .exact_width(220.0)
+            .exact_width((ctx.available_rect().width() * 0.23).clamp(132.0, 220.0))
             .resizable(false)
             .show(ctx, |ui| {
                 ui.label(RichText::new(t("设置")).font(FontId::new(18.0, bold())).color(TEXT()));
@@ -334,7 +721,11 @@ impl App {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                     let p = ui.painter();
                     if on {
-                        p.rect_filled(rect, CornerRadius::same(6), BG3());
+                        if glass_enabled() {
+                            glass_surface(p, rect, 7., BG2(), true);
+                        } else {
+                            p.rect_filled(rect, CornerRadius::same(6), BG3());
+                        }
                         p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 8.0), vec2(2.5, 16.0)), 1.0, ACCENT());
                     } else if resp.hovered() {
                         p.rect_filled(rect, CornerRadius::same(6), tint(5));
@@ -366,9 +757,10 @@ impl App {
                 return;
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let w = (ui.available_width() - 80.0).clamp(420.0, 760.0);
+                let inset = if ui.available_width() < 560.0 { 12.0 } else { 40.0 };
+                let w = (ui.available_width() - inset * 2.0).clamp(1.0, 760.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(40.0);
+                    ui.add_space(inset);
                     ui.vertical(|ui| {
                         ui.set_width(w);
                         ui.add_space(24.0);
@@ -597,21 +989,44 @@ impl App {
     }
 
     fn prefs_appearance(&mut self, ui: &mut egui::Ui, q: &str) {
-        if q.is_empty() || ["界面主题", "深色", "浅色", "跟随系统"].iter().any(|s| find_ci(t(s), q).is_some()) {
-            ui.label(RichText::new(t("界面主题")).size(13.5).color(TEXT()));
+        if q.is_empty() || find_ci(t("界面主题"), q).is_some() || crate::theme::choices().iter().any(|(_, name)| find_ci(name, q).is_some()) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(t("界面主题")).size(13.5).color(TEXT()));
+                ui.add_space(12.);
+                let mut follow = self.s.theme == "system";
+                if switch(ui, &mut follow).changed() {
+                    let mode = if follow {
+                        "system"
+                    } else if is_light() {
+                        "light"
+                    } else {
+                        "dark"
+                    };
+                    self.set_theme(ui.ctx(), mode);
+                }
+                ui.label(RichText::new(t("跟随系统")).size(12.5).color(TEXT2()));
+            });
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                for (mode, name) in [("dark", t("深色")), ("light", t("浅色")), ("system", t("跟随系统"))] {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(12., 14.);
+                for (mode, name) in crate::theme::choices().into_iter().skip(1) {
                     if theme_card(ui, mode, name, self.s.theme == mode).clicked() {
                         let ctx = ui.ctx().clone();
                         self.set_theme(&ctx, mode);
                     }
-                    ui.add_space(8.0);
                 }
             });
             ui.add_space(10.0);
             let y = ui.cursor().top();
             ui.painter().hline(ui.max_rect().x_range(), y, st(1.0, LINE()));
+        }
+        if search_material(q) {
+            if let Some(next) = material_picker(ui, self.s.material) {
+                self.s.material = next;
+                set_material(next);
+                self.repaint_log_windows(ui.ctx());
+                ui.ctx().request_repaint();
+            }
         }
         row(ui, q, t("界面缩放"), t("高分屏上觉得字小可以放大"), |ui| {
             let mut pct = (self.s.ui_scale * 100.0).round() as i32;
@@ -725,7 +1140,70 @@ impl App {
         }
     }
 
+    fn choose_record_dir(&mut self) -> bool {
+        let mut dialog = crate::diagnostics::file_dialog().set_title(t("录制目录"));
+        if !self.s.auto_record_dir.as_os_str().is_empty() {
+            dialog = dialog.set_directory(&self.s.auto_record_dir);
+        }
+        let Some(path) = dialog.pick_folder() else { return false };
+        self.s.auto_record_dir = path;
+        true
+    }
+
+    fn apply_record_switch(&mut self, enabled: bool) {
+        if enabled && self.s.auto_record_dir.as_os_str().is_empty() && !self.choose_record_dir() {
+            return;
+        }
+        self.s.auto_record_serial = enabled;
+    }
+
+    fn record_folder(&mut self, ui: &mut egui::Ui) {
+        let empty = self.s.auto_record_dir.as_os_str().is_empty();
+        if ui.button(if empty { t("选择目录…") } else { t("更换…") }).clicked() {
+            self.choose_record_dir();
+        }
+        if !empty {
+            let path = self.s.auto_record_dir.display().to_string();
+            if icon_button(ui, Icon::Copy, t("复制路径"), false).clicked() {
+                ui.ctx().copy_text(path.clone());
+            }
+            ui.add(egui::Label::new(RichText::new(path.clone()).monospace().size(12.).color(TEXT2())).truncate())
+                .on_hover_text(path);
+        }
+    }
+
+    pub(super) fn record_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_width((ui.ctx().screen_rect().width() - 36.).clamp(176., 340.));
+        let mut enabled = self.s.auto_record_serial;
+        if ui.checkbox(&mut enabled, t("连接串口时自动录制")).changed() {
+            self.apply_record_switch(enabled);
+        }
+        ui.label(RichText::new(t("下次打开或重连串口时生效，每次按端口和时间新建日志。")).size(12.).color(TEXT3()));
+        ui.horizontal(|ui| self.record_folder(ui));
+        ui.separator();
+        let active = self.buf.recording_path().is_some();
+        if let Some(path) = self.buf.recording_path() {
+            ui.add(egui::Label::new(RichText::new(format!("● REC  {}", path.display())).color(ERR()).size(12.)).truncate())
+                .on_hover_text(path.display().to_string());
+        }
+        if ui.button(if active { t("停止录制") } else { t("开始录制") }).clicked() {
+            self.toggle_record();
+            ui.close_menu();
+        }
+    }
+
     fn prefs_log(&mut self, ui: &mut egui::Ui, q: &str) {
+        let title = t("连接串口时自动录制");
+        let folder = t("录制目录");
+        if q.is_empty() || [title, folder].into_iter().any(|s| find_ci(s, q).is_some()) {
+            row(ui, "", title, t("下次打开或重连串口时生效，每次按端口和时间新建日志。"), |ui| {
+                let mut enabled = self.s.auto_record_serial;
+                if switch(ui, &mut enabled).changed() {
+                    self.apply_record_switch(enabled);
+                }
+            });
+            settings_row(ui, "", folder, "", true, |ui| self.record_folder(ui));
+        }
         row(ui, q, t("时间戳"), t("每行前显示接收时间（毫秒）"), |ui| {
             switch(ui, &mut self.s.show_ts);
         });
@@ -805,7 +1283,9 @@ impl App {
 
     fn prefs_conn(&mut self, ui: &mut egui::Ui, q: &str) {
         row(ui, q, t("拔出后自动重连"), t("设备断开后等它重新出现，自动连回去"), |ui| {
-            switch(ui, &mut self.s.auto_reconnect);
+            if switch(ui, &mut self.s.auto_reconnect).changed() {
+                self.auto_reconnect_changed();
+            }
         });
         row(ui, q, t("自动选中新设备"), t("插入新串口时自动切换过去"), |ui| {
             switch(ui, &mut self.s.follow_new_port);
@@ -898,6 +1378,39 @@ impl App {
     }
 
     fn prefs_editor(&mut self, ui: &mut egui::Ui, q: &str) {
+        let color_query = if search_colors(q) { "" } else { q };
+        settings_row(
+            ui,
+            color_query,
+            t("代码配色"),
+            t("单独设置某种语言的颜色，未改动的项目沿用全局配色。"),
+            true,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    if syntax_colors(ui, &mut self.code.s.colors, self.code.s.font_size) {
+                        self.repaint_log_windows(ui.ctx());
+                        ui.ctx().request_repaint();
+                    }
+                });
+            },
+        );
+        settings_row(
+            ui,
+            if search_keywords(q) { "" } else { q },
+            t("SDK 关键字"),
+            t("仅匹配代码中的标识符，区分大小写。末尾 * 表示前缀，完整名称优先。"),
+            true,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    if keyword_colors(ui, &mut self.code.s.colors.keywords) {
+                        self.code.s.colors.apply();
+                        ui.ctx().request_repaint();
+                    }
+                });
+            },
+        );
         row(ui, q, t("代码字号"), t("代码浏览器的字体大小（Ctrl+= / Ctrl+- 也可以调）"), |ui| {
             ui.add(egui::Slider::new(&mut self.code.s.font_size, 9.0..=28.0).step_by(0.5));
         });
@@ -1114,7 +1627,10 @@ impl App {
             });
         });
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t("功能导览")).clicked() {
+                self.open_tour();
+            }
             if ui.button("GitHub").clicked() {
                 open_url("https://github.com/zenghi/QCCOM");
             }
@@ -1199,7 +1715,13 @@ impl App {
         let mut cancel = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| match event {
-                egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } => {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    repeat: false,
+                    ..
+                } => {
                     if captured.is_none() && !cancel {
                         if *key == Key::Escape && !modifiers.any() {
                             cancel = true;
@@ -1552,50 +2074,136 @@ fn blend_bg() -> Color32 {
     Color32::from_rgb(mix(b.r(), o.r()), mix(b.g(), o.g()), mix(b.b(), o.b()))
 }
 
+fn material_description() -> &'static str {
+    t("调整导航、标签和浮层的光影，代码与终端底色保持清晰。")
+}
+
+fn search_material(q: &str) -> bool {
+    q.is_empty() || find_ci(t("界面质感"), q).is_some() || find_ci(material_description(), q).is_some() || Material::ALL.iter().any(|m| find_ci(m.label(), q).is_some())
+}
+
+// Split evenly rather than leaving one swatch stranded on a second row.
+// Measuring translated labels also handles wider user-supplied interface fonts.
+const MATERIAL_GAP: f32 = 8.;
+fn material_rows(widths: &[f32], available: f32) -> usize {
+    let n = widths.len();
+    (1..=n)
+        .find(|&rows| {
+            (0..rows).all(|i| {
+                let row = &widths[i * n / rows..(i + 1) * n / rows];
+                row.iter().sum::<f32>() + MATERIAL_GAP * (row.len() - 1) as f32 <= available
+            })
+        })
+        .unwrap_or(n)
+}
+
+fn material_picker(ui: &mut egui::Ui, current: Material) -> Option<Material> {
+    let width = ui.available_width().max(1.);
+    let options = Material::ALL;
+    let font = FontId::proportional(12.5);
+    let widths = options.map(|mode| {
+        let text = ui.painter().layout_no_wrap(mode.label().into(), font.clone(), TEXT());
+        (text.size().x + 26.).max(72.)
+    });
+    let rows = material_rows(&widths, width);
+    let mut picked = None;
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 10)).show(ui, |ui| {
+        ui.set_width(width);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(t("界面质感")).size(13.5).color(TEXT()));
+            ui.add_space(4.);
+            ui.label(RichText::new(material_description()).size(12.).color(TEXT3()));
+        });
+        ui.add_space(3.);
+        let n = options.len();
+        for i in 0..rows {
+            let range = i * n / rows..(i + 1) * n / rows;
+            let total = widths[range.clone()].iter().sum::<f32>() + MATERIAL_GAP * (range.len() - 1) as f32;
+            let extra = (width - total) / range.len() as f32;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = MATERIAL_GAP;
+                for index in range {
+                    let mode = options[index];
+                    let selected = mode == current;
+                    let name = mode.label();
+                    let (rect, resp) = ui.allocate_exact_size(vec2((widths[index] + extra).floor().max(1.), 38.), Sense::click());
+                    if resp.clicked() {
+                        picked = Some(mode);
+                    }
+                    if ui.is_rect_visible(rect) {
+                        let p = ui.painter();
+                        // Always show the same active control in every finish. The
+                        // independent ring and check identify the current preference.
+                        mode.paint(p, rect, 7., BG2(), true);
+                        let hot = resp.hovered() || resp.has_focus();
+                        if selected || hot {
+                            let color = if selected || resp.has_focus() { ACCENT() } else { LINE_HI().lerp_to_gamma(ACCENT(), 0.6) };
+                            let radius = if mode == Material::Ink { 4. } else { 9. };
+                            p.rect_stroke(rect.expand(2.), radius, st(if selected { 1.7 } else { 1. }, color), egui::StrokeKind::Outside);
+                        }
+                        let mut job = egui::text::LayoutJob::simple_singleline(name.into(), font.clone(), TEXT());
+                        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 12.).max(1.));
+                        let text = p.layout_job(job);
+                        let clipped = text.elided;
+                        p.galley(rect.center() - text.size() * 0.5, text, TEXT());
+                        if selected && rect.width() > 30. {
+                            let c = rect.right_top() + vec2(-6., 6.);
+                            p.circle(c, 6.5, ACCENT(), st(1., BG0()));
+                            p.add(Shape::line(vec![c + vec2(-3., 0.), c + vec2(-1., 2.), c + vec2(3., -2.)], st(1.5, ON_ACCENT())));
+                        }
+                        if clipped {
+                            resp.clone().on_hover_text(name);
+                        }
+                    }
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name));
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+            });
+        }
+    });
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), st(1., LINE()));
+    picked.filter(|m| *m != current)
+}
+
 /// 主题选择卡片：画一个小小的界面预览
 fn theme_card(ui: &mut egui::Ui, mode: &str, name: &str, on: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(150.0, 112.0), Sense::click());
     let p = ui.painter();
     let preview = Rect::from_min_size(rect.min, vec2(150.0, 84.0));
-    let draw = |r: Rect, pal: &crate::theme::Palette| {
-        p.rect_filled(r, CornerRadius::same(6), pal.bg1);
-        let side = Rect::from_min_size(r.min, vec2(12.0, r.height()));
-        p.rect_filled(side, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, pal.bg0);
-        let body = Rect::from_min_max(pos2(r.left() + 20.0, r.top() + 10.0), pos2(r.right() - 8.0, r.bottom() - 8.0));
-        p.rect(body, CornerRadius::same(4), pal.bg0, st(1.0, pal.line), egui::StrokeKind::Inside);
-        for (i, c) in [pal.log_text, pal.ok, pal.warn, pal.log_text, pal.err].iter().enumerate() {
-            let y = body.top() + 9.0 + i as f32 * 10.0;
-            let w = [60.0, 44.0, 70.0, 52.0, 38.0][i];
-            p.line_segment([pos2(body.left() + 8.0, y), pos2(body.left() + 8.0 + w, y)], st(3.0, *c));
+    let draw = |p: &egui::Painter, pal: &crate::theme::Palette| {
+        let at = |x, y| preview.min + vec2(x, y);
+        let block = |x, y, w, h, c| {
+            p.rect_filled(Rect::from_min_size(at(x, y), vec2(w, h)), 2., c);
+        };
+        p.rect_filled(preview, CornerRadius::same(7), pal.bg1);
+        for i in 0..5 {
+            block(7., 9. + 13. * i as f32, 6., 6., if i == 1 { pal.accent } else { pal.line_hi });
         }
-        p.rect_filled(Rect::from_min_size(pos2(r.left() + 3.0, r.top() + 8.0), vec2(6.0, 6.0)), 2.0, pal.accent);
+        block(21., 8., 39., 67., pal.bg2);
+        block(26., 14., 22., 4., pal.text2);
+        block(26., 24., 29., 8., pal.bg0);
+        block(26., 36., 29., 8., pal.bg0);
+        block(26., 51., 29., 10., pal.accent);
+        block(65., 8., 77., 51., pal.bg0);
+        for (i, col) in [pal.accent, pal.log_text, pal.violet, pal.ok, pal.warn].into_iter().enumerate() {
+            let y = 15. + 8. * i as f32;
+            block(71., y, 8., 3., col);
+            block(83., y, [43., 28., 51., 38., 27.][i], 3., pal.text2);
+        }
+        block(65., 64., 77., 11., pal.bg2);
+        block(123., 66., 16., 7., pal.accent);
     };
-    match mode {
-        "dark" => draw(preview, &crate::theme::DARK),
-        "light" => draw(preview, &crate::theme::LIGHT),
-        _ => {
-            // 跟随系统：左半深右半浅
-            let left = Rect::from_min_max(preview.min, pos2(preview.center().x, preview.bottom()));
-            let right = Rect::from_min_max(pos2(preview.center().x, preview.top()), preview.max);
-            p.with_clip_rect(left).add(egui::Shape::Noop);
-            let pl = p.with_clip_rect(left);
-            let pr = p.with_clip_rect(right);
-            for (pp, pal) in [(pl, &crate::theme::DARK), (pr, &crate::theme::LIGHT)] {
-                pp.rect_filled(preview, CornerRadius::same(6), pal.bg1);
-                let body = Rect::from_min_max(pos2(preview.left() + 20.0, preview.top() + 10.0), pos2(preview.right() - 8.0, preview.bottom() - 8.0));
-                pp.rect(body, CornerRadius::same(4), pal.bg0, st(1.0, pal.line), egui::StrokeKind::Inside);
-                for (i, c) in [pal.log_text, pal.ok, pal.warn, pal.log_text, pal.err].iter().enumerate() {
-                    let y = body.top() + 9.0 + i as f32 * 10.0;
-                    let w = [60.0, 44.0, 70.0, 52.0, 38.0][i];
-                    pp.line_segment([pos2(body.left() + 8.0, y), pos2(body.left() + 8.0 + w, y)], st(3.0, *c));
-                }
-            }
-        }
+    if let Some(pal) = crate::theme::sample(mode) {
+        draw(p, pal);
+    } else {
+        let (left, right) = preview.split_left_right_at_x(preview.center().x);
+        draw(&p.with_clip_rect(p.clip_rect().intersect(left)), &crate::theme::DARK);
+        draw(&p.with_clip_rect(p.clip_rect().intersect(right)), &crate::theme::LIGHT);
     }
     let border = if on {
         st(2.0, ACCENT())
-    } else if resp.hovered() {
-        st(1.0, LINE_HI())
+    } else if resp.has_focus() || resp.hovered() {
+        st(1.5, LINE_HI().lerp_to_gamma(ACCENT(), 0.5))
     } else {
         st(1.0, LINE())
     };
@@ -1608,9 +2216,20 @@ fn theme_card(ui: &mut egui::Ui, mode: &str, name: &str, on: bool) -> egui::Resp
         if on { TEXT() } else { TEXT2() },
     );
     if on {
-        p.circle_filled(pos2(rect.right() - 8.0, rect.bottom() - 10.0), 4.0, ACCENT());
+        let c = preview.right_top() + vec2(-12.0, 12.0);
+        p.circle(c, 8., ACCENT(), st(1.0, BG1()));
+        p.add(Shape::line(vec![c + vec2(-3.5, 0.), c + vec2(-1., 2.5), c + vec2(4., -2.5)], st(1.7, ON_ACCENT())));
     }
-    resp
+    if let Some(pal) = crate::theme::sample(mode) {
+        let label = p.layout_no_wrap(name.into(), FontId::proportional(13.), TEXT2());
+        if label.size().x + 46. < rect.width() {
+            for (i, color) in [pal.accent, pal.violet, pal.ok].into_iter().enumerate() {
+                p.circle(pos2(rect.right() - 31. + 12. * i as f32, rect.bottom() - 10.), 4.5, color, st(0.7, LINE_HI()));
+            }
+        }
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// 在 exe 旁边建 qccom-data，并把现有设置拷过去（下次启动就从那里读）
@@ -1631,4 +2250,69 @@ fn enable_portable() -> std::io::Result<()> {
         let _ = std::fs::copy(old.join("app.ron"), dir.join("app.ron"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+
+    #[test]
+    fn material_picker_balances_rows_and_accounts_for_long_translations() {
+        let mut widths = [72.; 7];
+        assert_eq!(material_rows(&widths, 760.), 1);
+        assert_eq!(material_rows(&widths, 420.), 2);
+        assert_eq!(material_rows(&widths, 248.), 3);
+        assert_eq!(material_rows(&widths, 156.), 4);
+        assert_eq!(material_rows(&widths, 55.), 7);
+        widths[3] = 155.;
+        assert_eq!(material_rows(&widths, 568.), 2);
+    }
+
+    #[test]
+    fn every_displayed_finish_is_searchable() {
+        for material in Material::ALL {
+            assert!(cat_matches(Cat::Appearance, material.label()));
+            assert!(search_material(material.label()));
+        }
+    }
+
+    #[test]
+    fn the_aurora_preview_is_clickable_on_narrow_and_wide_pages() {
+        for width in [275., 760.] {
+            let ctx = egui::Context::default();
+            crate::theme::load_fonts(&ctx);
+            let frame = |events| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 600.))),
+                    events,
+                    ..Default::default()
+                };
+                let mut picked = None;
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        picked = material_picker(ui, Material::Satin);
+                    });
+                });
+                (out, picked)
+            };
+            let (rendered, initial) = frame(vec![]);
+            assert!(initial.is_none());
+            let center = rendered
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(text) if text.galley.text() == Material::Aurora.label() => Some(text.pos + text.galley.size() * 0.5),
+                    _ => None,
+                })
+                .expect("Aurora swatch");
+            let button = |pressed| egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(center), button(true)]);
+            assert_eq!(frame(vec![button(false)]).1, Some(Material::Aurora));
+        }
+    }
 }

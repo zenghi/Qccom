@@ -2,21 +2,47 @@
 
 English · [简体中文](USER_GUIDE.zh-CN.md)
 
+- [Feature tour](#feature-tour)
 - [The window](#the-window)
+  - [Device colors](#device-colors)
 - [Serial connection](#serial-connection)
 - [Reading the log](#reading-the-log)
 - [Sending data](#sending-data)
 - [Quick commands](#quick-commands)
 - [Terminal mode](#terminal-mode)
-- [TCP, UDP and MQTT](#tcp-udp-and-mqtt)
+  - [Compare terminal snapshots](#compare-terminal-snapshots)
+- [TCP, UDP, MQTT and WebSocket](#tcp-udp-mqtt-and-websocket)
+- [Bluetooth LE](#bluetooth-le)
+- [HTTP API testing](#http-api-testing)
+- [Debugging tools](#debugging-tools)
 - [Code viewer](#code-viewer)
+- [Local history and external changes](#local-history-and-external-changes)
+- [Viewers](#viewers)
+- [Firmware tools](#firmware-tools)
+- [SSH and Telnet](#ssh-and-telnet)
+- [Circuits and wiring](#circuits-and-wiring)
+- [Toolbox](#toolbox)
+- [Embedded tools](#embedded-tools)
+- [Terminal panel](#terminal-panel)
 - [Git viewer](#git-viewer)
 - [Compare and merge](#compare-and-merge)
 - [System right-click menu](#system-right-click-menu)
+- [Theme](#theme)
 - [Language](#language)
+- [Community and feedback](#community-and-feedback)
 - [Updates](#updates)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Troubleshooting](#troubleshooting)
+
+## Feature tour
+
+Use **Demos** for walkthroughs, **Manual** for shortcuts and troubleshooting, or **Toolbox** to find a tool. The search field covers all three tabs. Try `Backspace` for serial terminal settings or `F1` for search shortcuts.
+
+The **Feature tour** opens the first time you start the main workbench. Under **Demos**, choose one of 25 tasks, including automatic serial recording and syntax colors. Each task has three illustrated steps with tips, for 75 steps in total. Click a step to see its example and tip. In **Serial auto-recording** and **Code colors**, click **Open** to go straight to the relevant setting.
+
+Select **Play GIF** to start the demo. You can pause and resume playback, then replay it once it ends. Use the download icon (**Export GIF**) to save the current task’s demo. The examples use sample data and never connect to a device or send commands.
+
+Skip the tour once to stop it opening automatically. Standalone tools and command-line launches that open a file, project or comparison bypass the tour. To open it again, use the gear at the bottom left, **Settings → About** or **Toolbox**, or press `Ctrl+Shift+P` and search for “Feature tour”.
 
 ## The window
 
@@ -24,28 +50,36 @@ The thin **activity bar** on the far left switches between the pages:
 
 | Icon | Page |
 |---|---|
-| Pulse | **Debug**: the serial port, log, terminal, quick commands. A green dot means a connection is open. |
+| Serial | Serial log and send controls. Connection state appears at the bottom. |
+| MQTT, BLE, TCP, SSH | Click a protocol to open its workspace. Right-click to choose where it docks. A dot shows connection or receive activity. |
 | `</>` | **Code**: browse source code next to the log. |
 | Branch | **Git**: branches, commit graph and diffs. |
 | Two panes | **Compare**: folder, text, hex, table compare and three-way merge. |
-| Toolbox | **Toolbox**: TCP, UDP, MQTT, BLE, WebSocket, HTTP API and Modbus slave, plus servers, network tools, calculators, CAN and HID. |
+| Toolbox | Search all tools, including UDP, WebSocket, HTTP API, Modbus, CAN and HID. |
+| Layout | Arrange panes side by side or vertically, and apply or save a layout. |
 
 The **gear** at the bottom of the activity bar holds everything you need less often: the command palette, settings, keyboard shortcuts, theme, language, update check and About. A **download arrow** appears above it only while an update needs your attention.
 
-Drag a tool from the Toolbox list to the activity bar to pin it. Click its icon to open it, or right-click it to unpin it.
+Press **Ctrl+Shift+B** to open the toolbox and Esc to return. Click a card to open a page with its own activity icon. Right-click the icon to hide or pin it. You can also drag cards onto the activity bar.
+
+### Independent tool windows
+
+Click the arrow on a card to launch a separate process, or enable **Run Separately** to apply this to all card clicks. Independent windows have separate settings and connections and can remain open after closing the workbench. Right-click the QCCOM logo for a categorized list. The Windows taskbar menu includes serial, MQTT, BLE, TCP, SSH, file comparison and the toolbox.
+
+For a desktop shortcut, append an option to the executable path. Examples include `qccom --serial-window`, `qccom --compare-window`, `qccom --toolbox-window` and `qccom --tool-window=mqtt`. To keep an existing serial connection, put its tab in a side page and click ↗ to pop it out. A second process may find the port busy.
 
 ### Command palette
 
 ![Command palette](gif/demo-palette.gif)
 
-Press `Ctrl+Shift+P` (or `F1`) and type a few letters of what you want, for example *theme*, *clear* or *shortcut*. Arrow keys move, Enter runs, Esc closes. Every command, theme, language and settings page is listed, and the ones you used recently come first.
+Press `Ctrl+Shift+P` (or `F1` outside the Code page) and type a few letters of what you want, for example *theme*, *clear* or *shortcut*. Arrow keys move, Enter runs, Esc closes. Every command, theme, language and settings page is listed, and the ones you used recently come first.
 
 ### Getting back
 
 - **Back / forward** (`Alt+←` / `Alt+→`, or the mouse's back / forward buttons) work across pages: after *Compare with…* in the code page, opening a tool from the command palette or jumping from a log line, `Alt+←` returns to the file and line you came from. Inside the code page it first walks the editor's own jump history.
 - When something takes you to another page, a small **← Back to main.c** chip appears at the bottom left; it disappears once you switch pages yourself.
 - **`Ctrl+Tab`** shows the recently used pages, tools, comparisons and files in one list. Keep `Ctrl` held and press `Tab` (`Shift+Tab` goes back) to pick one, release to switch. `Ctrl+PgDn` still cycles the editor tabs.
-- In the toolbox, the tools you opened stay as **tabs** along the top (up to 8; a green dot means running). Click to switch, middle-click or × to close, drag to reorder. Hovering the toolbox icon lists the recent tools, and clicking it returns to the last one.
+- After opening several tools, click a tab to switch, drag it to reorder, or middle-click or use × to close it. Use ▾ to select any open tab in a narrow window.
 
 ### Side page
 
@@ -53,14 +87,14 @@ Press `Ctrl+Shift+P` (or `F1`) and type a few letters of what you want, for exam
 
 Any page can sit next to the current one: Debug, Code, Git, Compare, Community, any toolbox tool and the circuit.
 
-- **Open**: middle-click an activity-bar icon or toolbox tab, or right-click it → *Open on the right* / *Open at the bottom*. You can also drag the icon, a toolbox tab or an editor tab to the right or bottom edge of the window; a preview shows where it will land, and dropping in the middle swaps it with the main page. In the command palette, type *side*.
-- **The side page is compact**: the serial port shows a connection chip instead of the sidebar, the code page hides the explorer on narrow widths, the circuit hides its part library. Double-click its tab to make it the main page.
+- **Open**: middle-click an activity-bar icon, or right-click it → *Open on the right* / *Open at the bottom*. You can also drag the icon or an editor tab to the right or bottom edge of the window; a preview shows where it will land, and dropping in the middle swaps it with the main page. In the command palette, type *side*.
+- The side page adapts to its width. Click its maximize button or double-click the current tab to use the entire work area. Repeat to restore the same tabs, split direction and divider position.
 - **Title bar buttons**: ⇄ swap with the main page, ⬓ move between right and bottom, ↗ pop out into its own window (closing that window puts it back), × close. Several side pages become tabs; middle-click a tab to close it.
 - **Size**: drag the divider; double-click it to reset; drag it almost closed to close the side page.
 - **Opens by itself when it helps**, only the first time: the serial log after flashing, the simulated port when a circuit is powered, generated circuit code, Compare after *Compare with…* or for a Git conflict. Close one and next time it only shows a hint in the status bar. Nothing pops up while you are typing, and `F11` (focus mode) pauses all of it.
 - **Log hints**: a HardFault / assert or `file.c:123` in the log shows a status-bar hint. `file:line` references are underlined; `Ctrl+click` opens the file beside the log. Selecting a line in the code highlights matching log lines.
 - **View together**: switch between the same two pages 3 times within 2 minutes and a small hint offers to put them side by side. Accept it and that pair opens side by side from then on (listed in *Settings → Side page*, where you can remove it).
-- **Layouts**: the layout icon in the status bar (shown while a side page is open) offers single / side by side / stacked / three areas and the layouts *Firmware debug* (code + serial + terminal), *Simulation* (circuit + serial) and *Review* (compare + code + file tree). Save your own, and star one as the default for the current project. The last arrangement of each project is restored when you open it.
+- Open **Layout** on the left or use the layout icon in the status bar. Choose single, side by side, stacked or three areas. The *Serial + MQTT / BLE / TCP / SSH* preset opens the serial log with four protocol tabs in the side pane. The right pane moves below the main pane in a narrow window. Other presets include *Firmware debug*, *Simulation* and *Review*. Save a named layout and star it to make it the project default.
 - `Alt+←` restores the arrangement you came from, and `Ctrl+Tab` lists your pairs and layouts.
 
 ### Settings
@@ -69,31 +103,54 @@ Any page can sit next to the current one: Debug, Code, Git, Compare, Community, 
 
 The Debug page has three columns:
 
-- **Left sidebar** (`Ctrl+B` hides it): device list, baud rate, the Connect button, a live link monitor (RX / TX bytes and a 60-second rate graph), display settings and advanced settings. Click a group title to collapse it to a one-line summary; right-click a title to collapse or expand all.
+- **Left sidebar** (toggle with `Ctrl+B`). Select a device, set its baud rate and connect. **More** shows the RX/TX byte totals for an active connection. Expand it for link details, the 60-second rate graph and display settings.
 - **Center**: the top bar (Log / Terminal switch, search, level filter, pause, clear, copy, save, record), the log or terminal itself, and the command bar.
 - **Right**: the quick-command panel (`Ctrl+J` shows or hides it).
 
-The status bar at the bottom shows the current connection, RX / TX activity, other active network connections, encoding, line count, and version. Click **Shortcuts** for the full key list. Click the version pill at the top of the sidebar to open the About box.
+The status bar shows the current connection and log line count. Use **⋯** for other network connections, protocol details, keyboard shortcuts, encoding and version. Click the line count for statistics.
+
+### Device colors
+
+When debugging several boards, give one board’s COM3 port and MQTT connection the same green marker and name the color “Bench 2”. Each of the eight colors can have a group name. Colors are visual cues only. Grouping devices never broadcasts commands to them.
+
+| Where | How to open Device color | What identifies the target |
+|---|---|---|
+| Simple Serial | Right-click the port selector or click the palette. In a narrow window, use **More**. | Port name, such as COM3 |
+| Full Workbench | Right-click the main connection button or click the palette in the toolbar. | Port name for serial. Broker address, port, TLS and client ID for MQTT. |
+| SSH / Telnet | Right-click a saved host or session tab. | Protocol, host and port |
+| BLE | Right-click a scan result or the connected device name. | BLE device ID |
+
+The workbench and standalone tools save colors in their own settings. Check the stripe on a list entry or tab before typing. The send field and terminal show a matching outline when they have keyboard focus. Choose **Remove** to clear the current target’s color.
 
 ## Serial connection
 
-![Auto baud, colored log and search](gif/demo-connect.gif)
+**Unreadable output after power cycling.** Check the boot and application UART settings. Use **More → Reapply settings** to keep the handle open. On Windows, repeated framing or parity errors or unexpected changes to serial settings trigger a recovery attempt, once per continuous fault with at least ten seconds between attempts. RX overflow is reported separately.
 
-1. **Choose a port** under **Devices**. The list shows each port's name, alias, and connection status. Hover over a port for device details. The **More** menu offers rename, copy, and secondary listening controls.
-2. **Choose a baud rate**, either by typing it or picking it from the list. If you don't know the rate, let the device print something and click **⚡ Auto**. QCCOM tries 18 common rates, scores the received data for readability and connects with the best one.
-3. Click **Connect** or press **F5**. Press F5 again to disconnect.
+A warning after previously readable output becomes unreadable is advisory. Text alone never changes the baud rate or reopens the port. If necessary, **Reopen port** reconnects and keeps existing logs. Reception pauses during reconnection and the device may reset. Use automatic reconnection if the port disappears. For diagnostics, record in HEX mode and note any error codes.
 
-If the device is unplugged while connected, QCCOM waits and reconnects when it comes back.
+Debug opens in the SSCOM32-style **Simple Serial** layout. Incoming data fills the top of the window. The port and file controls sit below it, with port settings at the lower left and the send field to their right. Short and narrow windows place settings under **Port settings** and file actions under **More**.
 
-Choose and connect a second port to show port tabs above the log. Click a tab to switch logs, drag within the tab bar to reorder, or drag a tab to the right or bottom edge to dock its log in a split pane. Right-click a tab to open it in a separate window or manage its connection and log. **Network sharing** manages share addresses on Windows. **This PC and LAN** contains local virtual ports and LAN TCP forwarding.
+1. Choose the port and set baud rate, data bits, stop bits, parity and flow control. The baud menu also accepts custom rates and offers **⚡ Auto** when the device is already transmitting.
+2. Click **Open port** or press **F5**. Enter a command and press **Enter**. Use **HEX send** for byte input, **HEX display** to inspect received bytes, and **Timed send** to repeat at a millisecond interval.
+3. **Multi-string send** opens saved command groups. Choose **Full Workbench** to access the full device list, terminal and diagnostics. Click **Simple Serial** to return. Both choices persist across restarts.
 
-While split, use the port picker in the split pane or the device row menu to choose which port appears in each pane. When a COM share is online, **View log** opens its serial session. Both ends show TX for bytes sent to the physical device and RX for bytes read from it. Select the local virtual port under **Devices** to see the same log as its physical port.
+If a connected device is unplugged, its port and log remain visible. With automatic reconnect enabled, QCCOM resumes the same session when the device returns.
+
+Choose and connect a second port to show port tabs above the log. Click a tab to switch logs, drag within the tab bar to reorder, or drag a tab to the right or bottom edge to dock its log in a split pane. Right-click a tab to open it in a separate window or manage its connection and log.
+
+While split, use the port picker in the split pane or the device row menu to choose which port appears in each pane.
 
 **Advanced settings** (bottom of the sidebar) cover data bits, parity, stop bits, flow control, DTR / RTS (many ESP32 and Arduino boards use these for reset), auto-reconnect, auto-select of new ports, the font size, the maximum number of lines kept, and the idle frame gap (for binary protocols, it starts a new line after N ms of silence).
 
-A port that the scanner cannot see, such as a virtual `/dev/pts/3`, can be passed on the command line: `qccom /dev/pts/3`.
+Pass an existing device path on the command line when the scanner cannot see it, for example `qccom /dev/pts/3`.
 
 ## Reading the log
+
+Background acquisition leaves the serial log intact. FireWater ignores AT result codes such as `+CSQ: 27,99`. To reduce clutter, select **Hide samples in text view only** in the capture channel settings. This option starts off for each session and keeps bare numbers visible. It does not filter HEX, mixed view, recordings, events, triggers or scripts.
+
+Enable **Wrap lines** from the toolbar or log context menu to fit long lines to the pane without changing copied or saved data.
+
+Open the serial plot and select a preset or type a window length of 1–86400 seconds. **Save waveform** writes the current window across all channels as a QCAP session or CSV. Long windows may use downsampling. Start streaming to QREC before a run to keep the original numeric samples. Set a duration in seconds up to 7 days, or use 0 and click the red timer to stop manually. Load a time range from large recordings via the capture analyzer's File menu.
 
 - **Colors.** ANSI escape codes are rendered (16 / 256 / true color), so ESP-IDF, Zephyr and Linux kernel logs look as they would in a terminal. Lines are also colored by level: errors get a red tint and a red left bar, warnings get yellow, and level tags such as `[ERROR]`, `E (123) tag:`, `E/tag:`, `<err>`, `<wrn>` and `[INFO]` are highlighted.
 - **Encoding.** UTF-8, GBK / GB2312, ASCII or Latin-1. Changing it re-decodes the whole history.
@@ -106,15 +163,21 @@ A port that the scanner cannot see, such as a virtual `/dev/pts/3`, can be passe
 - **Scrolling** up stops auto scroll. A **Back to latest** button appears to resume it, with the number of lines that arrived meanwhile.
 - **Moving fast.** `Alt+wheel` scrolls 10× faster, `PgUp / PgDn` and `Ctrl+Home / End` work when the command bar is not focused, and a middle-click starts auto-scrolling (move the mouse away from the anchor to set the speed, click again to stop). Marks next to the scrollbar show where errors, warnings, search hits and bookmarks are; click one to jump there. `Ctrl+G` jumps to a time such as `12:30` or `12:30:05.250`.
 - **Selecting.** Drag to select any text, double-click for a word, triple-click for a whole line. Click the line-number gutter to select whole lines (Shift+click for a range). Dragging past the top or bottom edge scrolls. `Ctrl+C` copies without timestamps by default; turn on *Include timestamps when copying* in Settings → Log, or right-click and pick **Copy with timestamps**.
-- **Save** (`Ctrl+S`) writes the current log to a file. **Record** writes new log lines to a local file, even when they exceed the display history. Set **Recording file size** (MiB) and **Recording file duration** (minutes) under **Settings → Log**; either limit can start the next file, and `0` disables that limit. The size starts at 64 MiB for new settings. Files are named `capture.log`, `capture_002.log`, and so on without overwriting existing files. Rotation keeps lines intact, so a single line larger than the selected limit gets its own file. Each part can be opened or replayed separately. Recording does not delete old parts, so check available disk space before a long capture. If the log display is paused, resume before stopping the recording so that queued incoming data is captured. *Copy entire log* is in the **⋯** menu.
-- **Time delta** (sidebar → Display) shows the time since the previous line in front of each line; gaps of a second or more turn yellow.
+- **Time delta** (sidebar → More → Display) shows the time since the previous line in front of each line; gaps of a second or more turn yellow.
 - **Bookmarks and markers.** `Ctrl+M` inserts a marker line (`Marker 1` with the time), right-click a line to bookmark it (`Ctrl+F2`), and `F2` / `Shift+F2` jump between them.
 - **Merged log.** With more than one connection online (for example serial plus TCP), **⋯ → Merged log (all connections)** shows the recent lines of all of them in one window, ordered by time, each with a colored source tag. *Copy all* copies it.
 - **Clear** with `Ctrl+L`.
 
+### Serial recording and automatic saving
+
+- **Save** (`Ctrl+S`) writes the current log to a file. **⋯ → Copy entire log** copies it. Use **Record** to choose a file for new log lines, including lines that later scroll out of the display history. If the log is paused, resume before ending a manual recording to include buffered input.
+- In **Settings → Log**, turn on **Record when a serial port opens** (off by default) and choose a folder once. You can also right-click the serial log’s record button or the **REC** badge to change the folder or toggle automatic recording. The next successful serial connection or reconnection starts a new file named with the port and local time, such as `uart_COM3_20260601_142503_017.log`. An existing manual recording takes precedence. Disconnecting ends an automatic recording. **Stop recording** ends it for this connection only. Turning the setting off affects future connections.
+- In the serial Log view, VT terminal queries do not trigger automatic replies. Switch to Terminal if a console requires these replies. To inspect binary data byte by byte, select HEX before recording.
+- Both modes save timestamped UTF-8 log lines in the current text, HEX or mixed format. Under **Settings → Log**, set **Recording file size** (MiB, default 64) and **Recording file duration** (minutes). Either limit starts a new part at the next line. Use `0` to disable a limit. Each part (`capture.log`, `capture_002.log`, …) can be opened or replayed separately. Lines stay intact even if one exceeds the limit. Existing files are preserved. Check free space before a long run. A write failure or a full automatic recording buffer stops the recording and reports an error.
+
 ## Sending data
 
-The command bar has two custom send buttons. Click an empty button, enter a name and payload, and save. Click the configured button to send to the active connection. Right-click it to edit. Text uses the current encoding and line ending. HEX sends the specified bytes. The command draft stays in the input field.
+Use **+ Command** to add a button from the current input and HEX setting. In narrow windows, open **More**. The two existing buttons carry over. Click an empty button, enter a name and payload, and save. Click the configured button to send to the active connection. Right-click it to edit or delete it. Text uses the current encoding and line ending. HEX sends the specified bytes. The command draft stays in the input field.
 
 Type in the command bar at the bottom (`Ctrl+K` focuses it) and press **Enter**.
 
@@ -144,9 +207,11 @@ Everything is saved automatically.
 
 ![Terminal mode](gif/demo-terminal.gif)
 
-Switch to **Terminal** in the top bar or press `Ctrl+\``. Click inside the terminal and your keyboard goes straight to the device, just like PuTTY or minicom.
+Choose **More → Terminal** in Simple Serial or **Terminal** in the Full Workbench toolbar. You can also press `` Ctrl+` `` to switch. Click inside the terminal to send keystrokes directly to the device. Each serial port and protocol session remembers its own **Terminal** or **Log** view while QCCOM is running.
 
-- Every key is sent through: Ctrl+C, Tab completion, arrow-key history, Ctrl+R, Ctrl+D, F1–F12, Home / End / PgUp / PgDn. The only exceptions are F5 and `Ctrl+\``.
+- Serial terminals send **BS** (`0x08`) by default. If a switch does not erase a character, try `Ctrl+Backspace` to send **DEL** (`0x7F`) once. If that works, click **Backspace BS** below the classic terminal or above the workbench terminal to switch to **Backspace DEL**. The choice is saved per port. `Ctrl+Backspace` always sends the other byte once.
+- Type a few characters at the device prompt without pressing Enter. One Backspace should increase TX by one byte. If TX stays unchanged, check the connection and click inside the terminal. Backspace in the local send box only edits the draft.
+- Every key is sent through: Ctrl+C, Tab completion, arrow-key history, Ctrl+R, Ctrl+D, F2–F4, F6–F12, Home / End / PgUp / PgDn. QCCOM handles F1, F5 and `` Ctrl+` ``.
 - It supports VT100 / xterm sequences: cursor movement, erase, 16 / 256 / true color, scroll regions and the alternate screen. Full-screen programs such as vi, top, less and menuconfig work and restore the screen when they exit.
 - CJK characters take two cells. Box-drawing and block characters are drawn as vectors, so frames line up exactly.
 - Drag to select text, which is copied when you release the mouse. `Ctrl+Shift+C` copies and `Ctrl+V` pastes. Right-click to copy the screen, paste or reset.
@@ -156,31 +221,51 @@ Switch to **Terminal** in the top bar or press `Ctrl+\``. Click inside the termi
 
 The terminal always decodes UTF-8, which is what Linux boards use.
 
+### Compare terminal snapshots
+
+In a local, serial, SSH or Telnet terminal, click the bookmark or use the context menu to pin the displayed text. A snapshot captures the selection if present, otherwise the scrollback and current screen. Each snapshot keeps up to 4 MiB of the most recent complete display lines. Incoming data continues while you review the snapshot. Filter input stays local. Click a line to copy it, or copy or save the filtered results. Use serial logging for raw bytes.
+
+1. Before a firmware update, pin the boot output and click **Set as A** (**+ A** in narrow windows). The baseline includes the entire snapshot, even if a filter is active.
+2. Return to the live terminal and pin the output after the update, or pin output in another session. This second snapshot is B. Click **Compare A/B**.
+3. Choose **Differences only** or **Ignore leading timestamps**. In narrow windows, open **Filters** for these options. Use the arrows to step through changes. If `+CSQ: 27,99` changes to `+CSQ: 7,99`, the view highlights `27` and `7`. **Copy differences** includes the original text and A/B line numbers.
+
+All terminals in one QCCOM process share a single baseline A in memory. It survives a return to live view. Tools launched as separate processes cannot access it. Choose **Clear A** (**× A** in narrow windows) or quit the application to release the baseline.
+
 ## TCP, UDP, MQTT and WebSocket
 
-Network connections live at the top of the **Toolbox** (`Ctrl+Shift+B`), in the *Communication* group. Click one and the page shows the same sidebar, log, terminal and quick commands as the Debug page, so every log, terminal, quick-command and recording feature works on network connections too.
+The TCP client can bind to a source IP under **Advanced**. Leave it blank for system routing. The connection log shows the actual local and remote endpoints. To match a script that sends raw ASCII, check the encoding and set the line ending to No line ending.
 
-**Several connections at once.** The serial port, TCP, UDP, MQTT, BLE and WebSocket each have their own connection and their own log, terminal, statistics and recording. Connect the serial port, then a TCP server, then MQTT: all of them stay connected and keep logging (and reconnecting) in the background while you look at another one. The status bar lists every live connection; click one to jump to it. In the toolbox list a green dot marks a connected tool and flashes when new data arrives.
+Open TCP, MQTT or BLE directly from the left navigation. UDP and WebSocket are available in the *Communication* group in **Toolbox** (`Ctrl+Shift+B`). Each connection has its own log, terminal and send controls. Use **Configure** in a split pane to change that connection. Each protocol has a quick-command button and remembers whether its command panel is docked open.
+
+**Several connections at once.** The serial port, TCP, UDP, MQTT, BLE and WebSocket each have their own connection and their own log, terminal, statistics and recording. Connect the serial port, then a TCP server, then MQTT: all of them stay connected and keep logging (and reconnecting) in the background while you look at another one. Open the status bar’s **⋯** menu to switch to another running network connection. In the toolbox list a green dot marks a connected tool and flashes when new data arrives.
 
 | Mode | Settings | Notes |
 |---|---|---|
-| **TCP client** | host, port | Connects to a server such as a Wi-Fi module or a test rig. |
-| **TCP server** | listen port | Accepts any number of clients. Data you send goes to all of them, and the sidebar shows how many are connected. |
+| **TCP client** | host, port, optional source IP under **Advanced** | Connects to a server such as a Wi-Fi module or a test rig. |
+| **TCP server** | listen port | Accepts any number of clients. Data you send goes to all of them, and the sidebar shows the client count. Use **Copy address** to give a device the listening address and port. |
 | **UDP** | local port, remote host and port | If you leave the remote host empty, replies go to whoever sent the last packet. Broadcast addresses are allowed. Each received datagram becomes a log entry tagged with the sender's address. |
-| **MQTT** | broker host and port, TLS, client ID, user name, password, keep-alive, clean session | MQTT 3.1.1. Add any number of subscriptions (wildcards `+` and `#` are fine). Choose a publish topic, QoS 0 / 1 / 2 and retain, then type in the command bar to publish. Incoming messages are shown with their topic. |
+| **MQTT** | broker host, port and TLS. **Advanced** holds client ID, credentials, keep-alive and clean session. | Add subscriptions below **Connect**. Edit the publish topic beside the command bar, choose QoS 0 / 1 / 2 and retain in the QoS menu, and send a payload. Received messages carry their topic. |
 | **WebSocket** | URL (`ws://` or `wss://`), text or binary frames, ping interval, extra headers | Each received message is one log entry tagged `txt` or `bin`. What you send goes out as one message. Use the headers box for `Authorization: Bearer …` and similar. |
 
 TLS uses the operating system's certificate store on Windows and the Mozilla root store on Linux.
 
+### MQTT connections and publish presets
+
+- Use Save next to Connections to name a profile. A new name creates a copy. Disconnect before switching. Change each subscription's QoS with Q0, Q1 or Q2. Click × to unsubscribe. Last Will is under Advanced.
+- Publish presets store topic, payload, HEX mode, QoS and retain. Check the draft after loading and click Publish to send. Format JSON enables multiline input and disables line-by-line sending. Filter incoming messages by recent topic.
+- The workbench and independent tools share the local `mqtt-library.json`. Templates and Will messages are plain text. Keep secrets out of them. On Windows opt in to account-bound encryption to remember a password. Otherwise passwords are session-only, including on Linux. You may need to re-enter a password after upgrading.
+
 ## Bluetooth LE
 
-Open **Bluetooth LE** in the toolbox and click **Scan**. Nearby devices appear with their name, address, a hint such as *Nordic UART* or the manufacturer, and signal bars with the RSSI. Type in the filter box to narrow the list, or use the filter button to hide devices without a name. Devices not seen for 30 seconds are dimmed.
+Enable **Minimum RSSI** to filter scan results by received signal strength alongside name and address. At −70 dBm the list includes −70 and −55 dBm, but hides −80 dBm and devices with unknown RSSI.
+
+Open **BLE** from the activity bar and click **Scan**. Nearby devices appear with their name, address, a hint such as *Nordic UART* or the manufacturer, and signal bars with the RSSI. Type in the filter box to narrow the list, or use the filter button to hide devices without a name. Devices not seen for 30 seconds are dimmed. Choose −80, −70 or −60 dBm to set a minimum signal strength quickly. A threshold closer to zero keeps only stronger signals.
 
 Select a device and click **Connect** (or double-click it). After connecting, the sidebar lists its services and characteristics:
 
 - **Notify** switch: subscribe to notifications and indications. Notifiable characteristics outside the standard GAP / GATT services are subscribed automatically. Each notification is one log line tagged with the characteristic, e.g. `[NUS TX] temp=24.1`.
 - **Read** button: read the value once. Text is shown as is; short binary values are shown as HEX with the little-endian number, e.g. `[Battery Level R] 57  (87)`.
-- **Write target**: click a writable characteristic (marked **W**) to make it the target; whatever you send from the command bar, quick commands, scripts or auto-replies is written there, split into MTU-sized chunks. The Nordic UART RX characteristic, `FFE1` and `FFF2` are chosen automatically.
+- **Write target**: choose a characteristic in the **Write target** list or click a row marked **W**; whatever you send from the command bar, quick commands, scripts or auto-replies is written there, split into MTU-sized chunks. The Nordic UART RX characteristic, `FFE1` and `FFF2` are chosen automatically.
 - **Write with response** switch: use Write Request (acknowledged) instead of Write Command.
 
 Requirements: Windows 10 or later with Bluetooth turned on; on Linux, BlueZ with the `bluetooth` service running (the binary links `libdbus-1`, which every desktop distribution ships). If Bluetooth is not available, the tab shows why. To try the tab without hardware, start QCCOM with the environment variable `QCCOM_BLE_DEMO=1`; it simulates a few devices, and `QC-Sensor` echoes what you write and sends a reading every second.
@@ -207,15 +292,17 @@ Requests to `localhost`, private and link-local addresses never go through the s
 
 The rarely used tools live in the **⋯** menu at the top right of the log and in the command palette, so the main window stays clean.
 
-**Plot** (chart icon, `Ctrl+Shift+W`). Numbers in the log are drawn as live curves above it. `temp=25.3`, `vbat: 3.71`, `x:1,y:2` and lines of comma-separated numbers are detected automatically; a value that never changes (a version number, an address) is listed but not drawn, so it doesn't flatten the scale. Click a legend chip to show or hide a curve, scroll to zoom the time window, hover to read values, pause the view while data keeps coming, or write your own regex (each group is a curve). Drag the divider to resize.
+**Plot** (log toolbar **⋯ → Plot**, `Ctrl+Shift+W`). Numbers in the log are drawn as live curves above it. `temp=25.3`, `vbat: 3.71`, `x:1,y:2` and lines of comma-separated numbers are detected automatically; a value that never changes (a version number, an address) is listed but not drawn, so it doesn't flatten the scale. Click a legend chip to show or hide a curve, scroll to zoom the time window, hover to read values, pause the view while data keeps coming, or write your own regex (each group is a curve). Drag the divider to resize.
 
-**Filter & highlight rules** (filter icon, `Ctrl+Shift+H`). Each rule is text or a regex with an action: *Highlight* in a color, *Show only* (rules are OR-ed) or *Hide* (wins over everything). Rules only change what you see; recordings keep every line. Right-click a line → *New auto-reply rule from this line* is the quickest way to start one.
+**Filter & highlight rules** (log toolbar **⋯**, `Ctrl+Shift+H`). Each rule is text or a regex with an action: *Highlight* in a color, *Show only* (rules are OR-ed) or *Hide* (wins over everything). Rules only change what you see; recordings keep every line. Right-click a line → *New auto-reply rule from this line* is the quickest way to start one.
 
-**Protocol framing** (sidebar → Display → Protocol framing). For binary protocols: give the header (`AA 55`), a fixed length or a length field (offset, size, endianness, adjustment) and a checksum. Each frame becomes one line in HEX with the header, length and checksum colored, and bad checksums turn red. The status bar shows when framing is on.
+**Protocol framing** (sidebar → More → Display → Protocol framing). For binary protocols: give the header (`AA 55`), a fixed length or a length field (offset, size, endianness, adjustment) and a checksum. Each frame becomes one line in HEX with the header, length and checksum colored, and bad checksums turn red. The status bar’s **⋯** menu shows when framing is on.
+
+### Auto-replies and Rhai scripts
 
 **Auto-reply** (right panel → *Replies*). When a line matches, reply with text or HEX after a delay, show a notification, pause the log, or run a script. The hit count is shown on each rule. Replies are never sent while replaying a log.
 
-**Scripts** (right panel → *Scripts*). Small [Rhai](https://rhai.rs) scripts for test sequences:
+In the full workbench, use `Ctrl+J` to open the right panel and select **Scripts**. This [Rhai](https://rhai.rs) example sends AT three times to the current connection. Check the device and the line ending in the command bar before running it.
 
 ```rust
 for i in 0..3 {
@@ -225,7 +312,25 @@ for i in 0..3 {
 }
 ```
 
-Functions: `send(text)`, `sendln(text)`, `send_hex("AA 55")`, `wait(text, ms)`, `wait_re(regex, ms)` (returns the first group), `read_line(ms)`, `sleep(ms)`, `now()`, `log(text)`, `clear()`, `dtr(bool)`, `rts(bool)`. `Ctrl+Enter` in the editor runs the script; the status bar shows it while it runs, click to stop.
+Functions: `send(text)`, `sendln(text)`, `send_hex("AA 55")`, `wait(text, ms)`, `wait_re(regex, ms)`, `read_line(ms)`, `sleep(ms)`, `now()`, `log(text)`, `clear()`, `dtr(bool)`, `rts(bool)`. `Ctrl+Enter` in the editor runs the script; its entry in the status bar’s **⋯** menu lets you stop it.
+
+`sendln` uses the line ending selected in the command bar. `send` adds none. `wait`, `wait_re` and `read_line` consume lines from the same queue. `clear()` discards unread script input. Call it before sending so a fast reply stays in the queue.
+
+For a signal query, read the `+CSQ` line before waiting for `OK`. Waiting for `OK` first consumes the preceding data. `wait_re` returns the first capture group or the full match if the pattern has no group. Both `wait_re` and `read_line` return an empty string on timeout.
+
+```rust
+clear();
+sendln("AT+CSQ");
+let value = wait_re("[+]CSQ: *([0-9]+,[0-9]+)", 2000);
+if value == "" {
+    log("CSQ timeout");
+} else {
+    log(value);
+    if !wait("OK", 1000) { log("OK timeout"); }
+}
+```
+
+### Modbus, file transfers and checksums
 
 **Modbus master** (⋯ menu). Read coils / discrete inputs / holding / input registers and write single or multiple coils and registers. RTU with CRC on serial ports, Modbus TCP on TCP connections. Results are shown as UINT16, INT16, HEX, 32-bit integers or floats (with optional word swap); poll at an interval to watch values change.
 
@@ -233,17 +338,22 @@ Functions: `send(text)`, `sendln(text)`, `send_hex("AA 55")`, `wait(text, ms)`, 
 
 **Checksum calculator** (⋯ menu). Every supported checksum for some HEX bytes or text, with the byte order used on the wire.
 
+Right-click a log line and choose **Open with tool → Data converter** or **Checksums**. For a binary frame, switch to HEX first to pass the line’s bytes as hex pairs. Text and mixed views pass the displayed text.
+
+### Log files and replay
+
 **Log files.** *Open log file* shows the latest 16 MiB, up to 100,000 rows or your lower display limit, and skips individual rows over 256 KiB. It does not change the file. *Replay log file* streams the entire file from the start at the original timing, from 0.5× to 10× or as fast as possible. Replay stops with an error on a line over 4 MiB. It updates plots and counts rule matches but does not send replies, run scripts, or write replayed rows into an active recording. You can also drag in a log or run `qccom --open file.log` or `qccom --replay file.log`.
 
 **Statistics** (⋯ menu, or click the line count in the status bar). Bytes and lines received and sent, current / peak / average rate, connection time, lines per level and an error histogram for the last minute.
 
-**Serial port extras**, shown in the link card while a serial port is connected:
+### Serial signals and monitoring a second port
+
+**Serial port extras** are under **More → Link** while a serial port is connected.
 
 - DTR and RTS toggles and the CTS / DSR / RI / CD input lines, updated live.
 - **Reset**: a DTR or RTS pulse, or the ESP32 sequences that reset into the app or into the bootloader. Pick the default with the arrow; right-click for the others.
 - **Break** sends a 250 ms break.
-- **Virtual port** gives other apps (a flasher, another serial monitor) their own port to the same device while QCCOM stays connected; everyone receives the data and can send, and the real COM port isn't locked. The port to open is shown under the switch (copy button next to it). On Linux and macOS QCCOM creates it directly (`ttyQCCOM0` in the QCCOM data folder links to it). On Windows, download com0com from its official page, install it and create a virtual COM pair with its setup utility. Click **Detect virtual ports again** in QCCOM to use the pair.
-- **Share on network** opens a TCP port; every client that connects is bridged to the serial port both ways, so a colleague or another tool can use the device remotely.
+- **LAN TCP bridge** opens a TCP port; every client that connects is bridged to the serial port both ways, so a colleague or another tool can use the device remotely.
 
 Right-click a port card to give it an alias (for example *Main board*) or to set it as **port B**. Port B is opened together with the main port and its data is shown in amber with a `B ›` prefix, which is handy for sniffing both directions of a link with two adapters.
 
@@ -258,6 +368,12 @@ Right-click a port card to give it an alias (for example *Main board*) or to set
 **Plug history.** Right-click a port → *Plug history…* lists every time a USB serial device was plugged in or out, with its VID:PID.
 
 **No sleep while working.** While any connection is open or a recording runs, QCCOM keeps the computer from going to sleep (the screen can still turn off).
+
+### Share a debug session over MCP
+
+1. Select the serial session to share. In the log toolbar choose **⋯ → AI connection · MCP → Enable read-only connection**. Copy the client JSON or Codex TOML configuration. Keep its session token out of public repositories, posts and screenshots.
+2. Load the configuration in the client, reconnect and call `session_info` to check the project, port and permissions. Switching workbench tabs leaves the original session shared.
+3. Under **Session permissions**, control capture and device actions, read-only circuit access, and building and flashing separately. Enable circuit access to call `circuit_inspect`. Closing the dialog leaves sharing active. Click **Disconnect session** to end it.
 
 ## Code viewer
 
@@ -276,7 +392,19 @@ Click `</>` in the activity bar, then **Open folder** to open your firmware proj
 - **Copy, paste and move files**: `Ctrl+click` and `Shift+click` select several items; `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut and paste while the tree has focus. Copied files also go to the system clipboard, so they paste straight into Windows Explorer or your file manager, and files copied there paste into the tree. Drag items onto a folder to move them (hold `Ctrl` to copy). Files dragged in from outside are copied into the folder under the pointer (hold `Shift` to move); a folder dropped on an empty code page opens as the project. A name that already exists gets ` - copy` instead of being overwritten, and moves create a local-history checkpoint first.
 - **Tabs**: `Ctrl+PgDn` switches tabs and `Ctrl+W` closes one. Middle-click also closes a tab. Drag tabs to reorder them. Right-click a tab to close others, close to the right, close saved tabs, split right, copy the path or reveal it in the file manager.
 - **Split editor** (`Ctrl+\`, or the button on the right of the breadcrumb bar): two files side by side; drag the divider to resize.
-- **Highlighting** for C / C++, Rust, Python, JavaScript / TypeScript, Go, Java / Kotlin, shell, JSON, Makefile / CMake, INI / TOML / YAML, Markdown and assembly.
+
+### Code colors and highlighting
+
+- **Highlighting** covers 20 groups including C / C++, Rust, Python, Lua, Rhai, JavaScript / TypeScript, Go, Java / Kotlin, shell, assembly, Verilog / SystemVerilog, VHDL, Device Tree, linker scripts, Kconfig, Makefile / CMake, JSON, XML, INI / TOML / YAML and Markdown.
+- To change **syntax colors**, open **Settings → Code Editor → Code colors** and select **All languages** or one language group. Click a shortcut or a token in the preview. All matching tokens are underlined. Use the picker or type six hex digits such as `#5BC0EB`. **Reset item** restores one color. **Reset language colors** removes the group’s overrides. Unchanged items inherit global colors. Light and dark settings are separate.
+- **Identifier colors** distinguish variables, function parameters, function definitions, function calls, method calls and member fields. In the C/C++ sample, click `value`, `limit`, `report`, `printf`, `read` or `ready` to try each one. QCCOM uses syntax patterns for C/C++, Rust, Python, JavaScript/TypeScript, Go, Java/Kotlin, Lua and Rhai. It does not run a compiler to resolve names. Macros and incomplete code can lead to different classifications. JSON and XML properties have a separate color.
+### F1 search and project-wide replacement
+
+- **Find files and text** (`F1` in Code) searches paths and text together, including unsaved edits. Enter `src/main.c:42` and select a file to jump to line 42. Use ↑ / ↓ to select, Tab to switch groups, Enter to open and Esc to return. Without a project it searches open files.
+- **Search preview**. Press F1 and hover or use the arrow keys to preview surrounding lines, including unsaved text. Click the preview to open the result or hide it to see more hits.
+- **Include / exclude** accepts lists separated by commas or semicolons. Try `src/**, *.h` for includes and `Drivers/, tests/, *.log` for exclusions. Right-click a result to exclude a file, directory or extension, or search only that directory. Remember scope for one project and use Reset to clear it. Build outputs and ignored paths are skipped by default except for open files. Explicit exclusions still apply to open files. Right-click a result to copy the project-relative path, or the file path when no project is open.
+- **Changed only** searches files with Git changes and unsaved edits. Combine it with open files only. Aa, ab and .* control case, whole words and regex for text matches. Queries and temporary switches are not saved with the project.
+- **Reopen and share**. Use `Ctrl+Shift+T` repeatedly to reopen up to 32 recently closed files in this project. Reopening reads the current file from disk. It cannot recover discarded edits. Right-click a tab to copy the relative path with or without a line number.
 - **Quick open** (`Ctrl+P`): type part of a file name. You can also prefix the query:
   - `#` searches symbols across the workspace (`Ctrl+T`).
   - `@` lists the symbols in the current file (`Ctrl+Shift+O`).
@@ -284,6 +412,8 @@ Click `</>` in the activity bar, then **Open folder** to open your firmware proj
 - **Search everywhere** (`Ctrl+Shift+F`): full-text search across the project with match case, whole word and regular expression options. It searches as you type, on all CPU cores, with file contents cached in memory, so results start appearing at once even in large vendor trees (unsaved edits in open files are searched too). Click a result to jump to it.
 - **Search scope**: the line under the options shows what is searched (*Whole project · .gitignore applied*); click it for quick toggles (*C/H only*, *No vendor libs*, *No build output*, *.gitignore*, *Open files only*) and *Include* / *Exclude* boxes that take `.gitignore`-style patterns such as `*.c, src/` or `Drivers/, !main.c`. Right-click a file in the results to exclude it, its folder or its file type, or to search only that folder; right-click a folder in the explorer → *Search in this folder*. When the scope is narrowed the line turns blue with a × to reset it. The scope is remembered per project. Open the replace row to replace across the project: every result shows a preview, and **Replace all** asks for a second click. Open files are changed in the editor (undoable), the rest are written to disk keeping their encoding.
 - **Find and replace in file** (`Ctrl+F` / `Ctrl+H`): match case, whole word and regular expressions (`$1` refers to a group). The bar shows the count and a preview of the current replacement. `Enter` replaces the current match and `Ctrl+Enter` replaces all, which `Ctrl+Z` undoes in one step.
+### C and C++ code navigation
+
 - **C / C++ navigation**: hover an identifier to see its definition. Hovering a macro shows the `#define`, the full expansion and the computed value (for example `BRR_VALUE` → `((72 * 1000 * 1000) / 115200)` → `0x271 (625)`). Hovering an enum constant shows its value. `Ctrl+click` or `F12` goes to the definition, `Shift+F12` finds references, and `Alt+←` / `Alt+→` go back and forward.
 - **clangd (optional)**: if [clangd](https://clangd.llvm.org/) is installed (on PATH, or in the default LLVM folder on Windows) and the project has a `compile_commands.json` in its root or `build/`, Go to Definition uses clangd. It tells apart static functions with the same name, local variables and struct members. The status bar shows `· clangd`. Without it QCCOM falls back to its built-in index; nothing to configure. You can turn it off or set the clangd path in Settings → Code Editor.
 - `Ctrl+=` and `Ctrl+-` change the font size. A minimap is on the right.
@@ -299,8 +429,6 @@ Files are editable; `Ctrl+S` saves, and a dot on the tab marks unsaved changes. 
 - **Indentation**: Enter keeps the indentation and opens a block after `{`. `Tab` / `Shift+Tab` indent and outdent. Indent guides highlight the current block.
 - **Folding**: click the arrow next to a line number, or `Ctrl+Shift+[` / `Ctrl+Shift+]`. `Ctrl+K Ctrl+0` folds everything and `Ctrl+K Ctrl+J` unfolds everything. Works for `{}`, `#if/#endif` and multi-line comments.
 - **Lines**: `Ctrl+/` toggles comments, `Alt+↑/↓` moves lines, `Shift+Alt+↑/↓` copies them, `Ctrl+Shift+K` deletes them, `Ctrl+L` selects the line, and `Ctrl+Enter` / `Ctrl+Shift+Enter` insert a line below / above.
-- **Saving**: files changed by another program reload on their own; if you have unsaved edits too, a bar lets you reload or keep yours. Turn on **Auto save** in Settings → Code Editor to save one second after you stop typing. Unsaved files are backed up every few seconds, and after a crash QCCOM offers to restore them.
-- **Git**: colored bars left of the code mark added (green), modified (blue) and deleted (red) lines compared with the last commit. The end of the current line shows who last changed it, when and why (turn off in settings).
 - **More**: the word under the cursor is highlighted everywhere; the enclosing function and blocks stay pinned at the top while you scroll; holding `Ctrl` underlines identifiers you can jump to.
 
 ### Wrap, whitespace, encodings and formatting
@@ -308,7 +436,10 @@ Files are editable; `Ctrl+S` saves, and a dot on the tab marks unsaved changes. 
 - **Word wrap**: `Alt+Z` (or *Toggle word wrap* in the palette). Long lines break at spaces and punctuation; typing, cursor movement and selection work on the wrapped rows.
 - **Whitespace**: *Show / hide whitespace* draws tabs as arrows and spaces as dots, marks trailing spaces in red, mixed tab / space indentation in amber and full-width or non-breaking spaces in a box. *Trim trailing whitespace* cleans the file.
 - **Encoding and line endings**: the status bar shows `UTF-8`, `UTF-8 BOM` or `GBK` and `LF` / `CRLF`; click either to convert and save. QCCOM never converts files on its own: GBK files open and save as GBK. When a project mixes GBK and UTF-8, a bar appears once with *Convert all to UTF-8…*; the window lists the GBK files (all ticked), adds a BOM by default (Keil needs it) and creates a checkpoint first, so one click on the checkpoint undoes it. The same is in the palette as *Convert whole project from GBK to UTF-8*.
-- **Formatting**: `Shift+Alt+F` formats the file, or only the selected lines, with `clang-format` using the project's `.clang-format`. Without a `.clang-format` nothing is changed. *Format on save* is in Settings → Code Editor.
+- **Format code** from the editor context menu or use `Shift+Alt+F`. For C/C++, use the project style and local clang-format when available. Otherwise only indentation is adjusted. Choose two spaces, four spaces or tabs, format one selection or trim trailing whitespace. Undo a manual edit once with `Ctrl+Z`. Format on save still requires a clang-format configuration and tool.
+- **Other languages**. In the JSON source view, format the document or a complete selected value without changing key order, duplicate keys or number spelling. Rust and Go require rustfmt and gofmt on PATH and format whole files. Formatting is limited to 8 MiB with a six-second external tool timeout. Stale results are discarded.
+- **SDK keywords**. In Settings → Code Editor, choose presets such as `HAL_*`, `GPIO_*`, `lv_*`, `ESP_*` or enter an identifier. Exact names take precedence over the longest prefix. Matching is case sensitive. Enable TODO and FIXME in comments separately. Up to 64 rules are supported, with separate light and dark colors.
+- **From logs to a Git change**. With a project open, Ctrl-click a reference such as `uart.c:42` or `uart.c(42,7)` in a serial log. Choose a path if several files match. Click the inline blame annotation or choose Show commit diff for this line from the editor context menu. The active branch stays unchanged.
 - **Edited here and outside**: when a file you have unsaved edits in is changed by another program, the bar offers *Merge…*: a three-way merge of the last saved version, your edits and the external version, so neither side is lost.
 
 ### Register preview
@@ -340,12 +471,6 @@ In C, C++ and Rust, **F12** and the Context pane resolve local variables and par
 | Ctrl+K F12 | Open the definition to the side |
 
 **Highlights**: `F8` marks the word under the cursor; press it on another word for the next of 8 colors, or again on the same word to change its color. `Shift+F8` removes one, `Ctrl+Shift+F8` clears all, `F3` / `Shift+F3` jump between marked words. Marks also show on the scrollbar.
-
-In **Settings → Keyboard shortcuts → App-wide command shortcuts**, record a combination, enter a one-line command, and click **Apply**. The shortcut types into the focused input or terminal in QCCOM. **Append Enter** submits the command in a terminal. To paste with one click, check **Right-click paste in the terminal** in the bottom terminal's context menu. Shift+right-click opens that menu so you can uncheck the option. You can also change it under **Settings → General**.
-
-The local terminal accepts input while MCU detection runs. If you already typed in the tab, select the new **MCU** tab to use the discovered environment. In the MCP sharing dialog, copy the JSON or Codex TOML configuration and call `session_info` after reconnecting. Enable circuit sharing to use `circuit_inspect`. The circuit assistant offers local wiring checks and can plot a simulated pin voltage over 1–250 ms.
-
-The TCP client can bind to a source IP. Leave it blank for system routing. The connection log shows the actual local and remote endpoints. To match a script that sends raw ASCII, check the encoding and set the line ending to No line ending.
 
 **Conditional shading** follows includes in source order, including unsaved changes in open headers. QCCOM reads the source file's include directories, macro definitions, undefinitions and forced includes from a `compile_commands.json` in the project root or a standard build directory. For MounRiver Studio / Eclipse CDT sources without a matching database entry, the editor reads the owning project’s `.cproject` compiler options and `.project` linked folders. If build configurations disagree, use a compilation database for the selected target. Presence checks treat ordinary macros without a visible definition as undefined. A macro defined as zero still satisfies `#ifdef`. Unknown expressions and conditionally defined macros can remain indeterminate. Add manual definitions in Settings → Code Editor → *Extra macros*.
 
@@ -379,7 +504,15 @@ These follow Source Insight and help when reading an unfamiliar project.
 - **Context window** (`Ctrl+Shift+Y`, or the button on the right of the breadcrumb bar): shows the definition of the function, macro or type under the cursor below the editor, including the comment above it. Click the file name to jump there. Drag its edge to resize it.
 - **Call hierarchy** (`Ctrl+Shift+R`): shows which functions the current function **calls** and which functions it is **called by**, expandable level by level. Click an entry to jump to it. The pin keeps the current function while you move around.
 - **Bookmarks**: `Ctrl+F2` toggles a bookmark on the current line (or click left of the line number). `F2` / `Shift+F2` go to the next / previous one. The Outline panel lists the bookmarks of all open files at the top.
-- **Semantic colors**: functions, macros, types, enum constants and globals each get their own color.
+- When project symbols are available, the editor uses them to identify functions, macros, types, enum constants and globals. Custom SDK keyword rules take priority.
+
+### Saving, Git line markers and inline blame
+
+- **Automatic refresh** updates the file tree after edits, additions, renames and deletions in another editor, the file manager or a local shell. Symbols and F1 search update after background indexing. Returning to QCCOM rechecks open files and keeps expanded directories open.
+- **External edits** reload automatically for clean files. If both versions changed, saving pauses. Compare the versions, use a three-way merge, reload the disk version or keep your edits for a later save.
+- **Missing files** stay open. If a file returns at its original path QCCOM checks it again. To recreate a text file, choose **Restore at original path**. This never replaces a file that has reappeared.
+- **Saving**. Turn on **Auto save** in Settings → Code Editor to save one second after you stop typing. Unsaved files are backed up every few seconds, and after a crash QCCOM offers to restore them.
+- **Git**: colored bars left of the code mark added (green), modified (blue) and deleted (red) lines compared with the last commit. The end of the current line shows who last changed it, when and why (turn off in settings).
 
 ![Context window and call hierarchy](screenshot-insight.png)
 
@@ -415,16 +548,18 @@ Some files open in a viewer instead of the text editor; the button in the breadc
 
 ## SSH and Telnet
 
-Toolbox → *Communication* → **SSH / Telnet** logs in to boards, gateways and servers.
+Open **SSH** in the activity bar to log in to a board, gateway or server using SSH or Telnet.
 
-- Type an address in the box at the top and press Enter: `pi@192.168.1.5`, `root@10.0.0.2:2222` or `telnet://192.168.1.1`. The host is saved in the list on the left. Click a saved host to connect (or switch to it if it is already open); right-click to edit, duplicate, copy the address, open another session or delete it. Saved hosts can also be opened from the command palette.
-- Several sessions stay open as tabs at the same time. When a session ends, press Enter in it to reconnect.
+- Type an address in the box at the top and click **Connect** or press Enter. Examples include `pi@192.168.1.5`, `root@10.0.0.2:2222` or `telnet://192.168.1.1`. The host is saved in the list on the left. Click a saved host to connect (or switch to it if it is already open); right-click to edit, duplicate, copy the address, open another session or delete it. Saved hosts can also be opened from the command palette.
+- Several sessions can stay open. The tab strip becomes a session picker on narrow panes. Open it to switch or close the current session. Press Enter in a disconnected terminal to reconnect.
 - SSH runs the system OpenSSH client (`ssh` on Linux; on Windows 10 and later, add *OpenSSH Client* under Settings → Apps → Optional features). Your keys, `ssh-agent` and `~/.ssh/config` all work. Passwords are typed in the terminal and QCCOM never stores them.
 - **Edit host** sets a name, private key, upload folder, extra `ssh` arguments and commands to run after login (one per line).
 - **Remote files** opens the file browser to the left of the SSH terminal. Browse, upload, and download through the host's SFTP subsystem. A password-based host may prompt again when the browser first connects. The browser reuses that connection for subsequent transfers. The **SCP** menu lets you transfer files by path on hosts that offer legacy SCP.
 - Telnet negotiates the terminal type and window size, so full-screen programs fit the window. Telnet cannot transfer files.
 
 ## Circuits and wiring
+
+The circuit assistant offers local wiring checks and can plot a simulated pin voltage over 1–250 ms.
 
 The oscilloscope opens below the canvas. Drag its top edge to resize it. Power on the starter LED circuit to see live probe and series ammeter readings. Select Voltage or Current to change units. Add a voltage probe to a node or insert an ammeter in series with a branch. Press R to rotate while placing or Esc to cancel. New probes take the first free channel from CH1 to CH8.
 
@@ -455,7 +590,7 @@ Click *Wiring log* in the circuit toolbar.
 
 ![Data converter and baud calculator](gif/demo-toolbox.gif)
 
-The toolbox icon in the activity bar (`Ctrl+Shift+B`) opens a page with all the communication tools and small utilities. A green dot next to a tool means it is running or connected; servers and connections keep running when you switch pages.
+Click **Toolbox** on the left or press `Ctrl+Shift+B` to search the catalog and open a tool. Closing the catalog returns to your workspace. A green dot marks running or connected tools.
 
 Type in the search box above the list to filter tools (Enter opens the first match). Right-click a tool and choose *Pin to top* to put it in a *Favorites* group. Every tool can also be opened from the command palette (`Ctrl+Shift+P`, then type its name).
 
@@ -543,21 +678,103 @@ Use one assignment per line. Blank lines and lines starting with `#` are skipped
 - Drop files on the panel to insert their paths.
 - The shell starts with a UTF-8 locale (and `chcp 65001` / a UTF-8 console on Windows, `core.quotepath=false` for Git), so Chinese file names and output are shown correctly.
 
+Drag the upper edge of the bottom terminal to resize it. Double-click the grip to reset the height. In narrow windows, open **More** on the terminal header for build, flash and custom tasks.
+
+In **Settings → Keyboard shortcuts → App-wide command shortcuts**, record a combination, enter a one-line command, and click **Apply**. The shortcut types into the focused input or terminal in QCCOM. **Append Enter** submits the command in a terminal. To paste with one click, check **Right-click paste in the terminal** in the bottom terminal's context menu. Shift+right-click opens that menu so you can uncheck the option. You can also change it under **Settings → General**.
+
+The local terminal accepts input while MCU detection runs. If you already typed in the tab, select the new **MCU** tab to use the discovered environment.
+
 ![Split editor and terminal panel](screenshot-shell.png)
 
 ## Git viewer
 
 Click the branch icon in the activity bar. It opens the repository that contains the code-viewer folder, or you can pick another one. It needs `git` to be installed and in your `PATH`.
 
+Open **Git tools** in the sidebar or under **More Git actions** in narrow windows. Use the toolbox icon to return to the tool list. Press Esc to close the panel once any write has finished.
+
+Search for `Git` in the **Feature tour** for eight guided tasks. Click **Play GIF** or select a step. **Read more** and **Watch demo** link the instructions to each clip. Demos use offline samples. Click **Open** to switch to your own project.
+
+- **Compare branches**. Select another local or remote-tracking branch. Use **Current only** or **Selected only** to see commits reachable from one side only. Counts cover the full histories. Search filters the list below. **File diff** compares the two tips without checking out code or changing the staging area. Cherry-picked commits with different IDs can count on both sides.
+- **Compare commits**. Select a commit and click **A/B**, or hover over a row and click **A**. Click another row to choose B. Cancel with **×**. Alternatively, right-click a commit and choose Select for comparison. Right-click another one and choose Compare with selected, or compare directly with HEAD. Click a file to view its diff, or swap the endpoints. The comparison excludes uncommitted changes and leaves the working tree alone.
+- **Filter history** by message, `author:Alex` or `path:src/main.c`. Paths are relative to the repository root. Directories such as `path:src/` also work. Use one filter at a time.
 - **Branch card**: the current branch, its upstream, ahead / behind counts and the number of uncommitted changes. The buttons fetch from all remotes, refresh, and open a different repository.
 - **Working tree changes**: staged, unstaged and untracked files. Click one to see its diff.
-- **Commits on all branches**: a commit graph with colored lanes, branch and tag labels, author, relative time and short hash. Use ↑ / ↓ to move, and scroll to load more history. The search box filters by commit message (case-insensitive).
-- **Branches, remotes and tags** in the sidebar: click one to show only its history, double-click to check it out, and right-click for more actions. Checking out a remote branch creates a local tracking branch. Checking out a tag (or a commit, from its context menu) gives a detached HEAD. QCCOM warns you first when you have uncommitted changes and explains in plain language why a checkout failed.
-- **Commit details**: message, author, date, parent links and changed files with add / delete bars. Click a file for a line-numbered, highlighted diff. Double-click a diff line to open that file at that line in the code viewer.
+- In **History**, use ↑ / ↓ to select a commit and scroll to load more. Hover over a row for details and the full hash. The graph and branch or tag labels adapt to narrow panes. When the checked-out commit is in the loaded results, click **HEAD** to locate it without switching branches or clearing filters.
+- **Follow HEAD** is optional. When an external commit or checkout changes the current commit, click **HEAD updated** to locate the new commit or turn on **Follow HEAD** to jump automatically. Hover over the icon next to HEAD in narrow panes. Selecting another commit, the working tree or a diff stops following. Neither action checks out code or clears history filters.
+- **Automatic refresh** combines bursts of local changes after shell commands, external edits and window focus changes. In Git, review the latest local branches, staged and unstaged paths and working tree diff. Fetch first to see changes made only on the remote server.
+- **Switch branches.** Click a branch in the sidebar to filter history. Double-click it to switch. In a narrow pane, use **Switch branch** to find local and remote branches. Switching to a remote branch can create a local tracking branch. Checking out a tag directly gives a detached HEAD. Review any warnings about uncommitted changes before switching.
+- **Check out from history.** Double-click a commit or right-click and choose **Check out this commit**. QCCOM checks which branches point to that commit. If a local branch and its upstream both point there, only the local branch is listed. Choose a branch if several remain. If none point there, confirm to enter detached HEAD. Double-click your original branch to return.
+- **If switching fails**, open affected unsaved files, review working tree changes or copy the original error. Refresh and select the commit again if the branch moved. If another worktree has the branch checked out, open the directory in the message or switch to a different branch there first.
+- **Commit details** show the message, author, date, parents and change totals. Click a file to inspect its diff. Outside a two-commit comparison, double-click a line with a new line number to open it in Code.
+- Use the arrows in the **diff toolbar** to cycle through hunks. Old and new line numbers stay visible as you scroll sideways. Toggle **¶** for spaces and tabs. Added lines flag trailing whitespace. Short replacements highlight changed words, while large changes may use whole-line highlighting. Right-click a line for **Copy line** or **Copy hunk patch**.
 - **Commit and push**: the commit box at the top of *Working tree changes*; *Generate* drafts a message from the staged files and changed functions. With nothing staged, *Commit all* commits every change. `Ctrl+Enter` commits. Stage, unstage or discard single files from their context menu, or open a file's diff and use *Stage hunk* / *Unstage hunk* on each block. Before committing, QCCOM checks for unsaved files, conflict markers, build outputs, files over 5 MB, likely secrets and changed sensitive files; you can commit anyway.
 - **More (⋯)**: pull and merge, push, undo the last commit (changes stay staged), stash and restore, create a tag (the next version is suggested), record firmware size and update submodules. Submodules are listed with their state.
 - **Firmware size**: every commit made in QCCOM records ROM / RAM from the newest `.map` / `.elf`; *Firmware size* in the sidebar lists them with the change per commit.
 - The **status bar** shows the current branch with ahead / behind counts (`main ↑1 ↓2`); click it to open the Git page.
+
+### Browse this revision
+
+Right-click a commit or use the folder icon in its details. Filter by filename or path. In text mode press Enter to search, then select a match to jump to its line. The snapshot is read-only. Previews are limited to 2 MiB per file and searches to 500 matches.
+
+1. Right-click a commit and choose Browse this revision. Check the commit ID at the top left. The snapshot leaves your branch unchanged.
+2. Switch to Content, enter RX_TIMEOUT_MS and press Enter. Use Path to find serial.c by name. Content search shows up to 500 matches.
+3. Select a match to see the file and line at that commit. If your working copy now says 600, the snapshot still shows 450. Copy code from previews up to 2 MiB.
+
+### Branch fix matrix
+
+Right-click the fix commit, filter customer branches and run the check. Show only rows needing review or copy the table. Git checks reachability for original commits and uses patch IDs for matching backports across the 32 most recently updated distinct tips in the filter, up to 128 non-merge commits each. Results cover local and fetched history. A change may have been reverted or rewritten.
+
+1. Right-click the fix commit and choose Branch fix matrix. Only fetched remote history is available. Run git fetch first for recent changes.
+2. Enter customer/ and check the filtered branches. The original commit is recognized by ID. Cherry-picked changes can also match by patch ID.
+3. Show only results needing review, then copy the table. Patch checks cover up to 32 distinct tips and 128 non-merge commits per tip. A match may have been reverted.
+
+### Track function or selection history
+
+Right-click selected lines in the editor to see up to 40 recent revisions. With no selection, QCCOM uses the detected function or falls back to the current line. Local edits are approximately mapped to HEAD. New lines may have no recorded history.
+
+1. Select lines in the editor or place the cursor inside a function. An explicit selection takes priority. With no selection the current line is used if no function is found.
+2. Right-click, track the function or selection and pick a revision. View up to 40 related revisions. Find the edit that made serial_read exit early.
+3. Switch between Diff and Code to copy the relevant lines. Local edits are approximately mapped to HEAD. For new lines without history, try nearby committed lines.
+
+### Register bit changes
+
+Click **BIT** on a Git diff or right-click a changed line. Simple paired assignments or defines can fill both values automatically. For expressions, enter the values manually. Changing `0x24` to `0x2C` sets bit 3. Load a device SVD and enter a name such as `GPIOA.MODER` to inspect changed fields. No hardware is accessed.
+
+1. Click BIT in a file diff or right-click a changed line. BIT uses the first recognized pair in the hunk. Right-click to choose another pair or enter values manually.
+2. Check the old and new values, for example 0x24 and 0x2C. XOR is 0x8. Only bit 3 changes from 0 to 1. Enter up to 64 bits in decimal, hex (0x) or binary (0b).
+3. Click a changed bit to copy its mask or use SVD field names. Load the correct device SVD in Toolbox and enter GPIOA.MODER. The comparison never accesses hardware.
+
+### Split changes
+
+Use the split icon next to the commit controls. Review unstaged text hunks grouped by source, tests, configuration, documentation, debug logs and build output. Stage selected hunks and review the index, including previously staged changes, before committing. Handle binary, oversized or unsupported files separately.
+
+1. Open Git tools → Split changes and review the groups. Only unstaged text is grouped. Handle binary, oversized and special cases in the working tree.
+2. Preview hunks and select the fix and its tests. Select part of a file. Stage the timeout change with its test and leave the debug log in the working tree.
+3. Stage the selection, then review the index in the commit panel. Staging keeps existing index entries. Review them all before committing. Analyze again if files change.
+
+### Browse stashes
+
+Select a stash and its working-tree or index snapshot. Review the diff and confirm a single-file restore. The stash and index are preserved. Check local edits, unsaved changes or a mismatched base before retrying a blocked restore. Confirming a deletion removes that file from the working tree.
+
+1. Choose a stash under Git tools → Browse stashes. If the list is empty, use the Git menu to stash changes. Creating a stash changes the working tree.
+2. Choose a snapshot and file, then review the diff. The working tree and index snapshots can differ. For the serial settings, check serial.ini first.
+3. Restore the file and confirm the path and operation. The stash and index are kept. Confirming a deletion removes the working file. Resolve local edits first.
+
+### Parallel worktrees
+
+Choose a branch or commit and a new directory outside the current project. Confirm creation and open the result in a separate QCCOM window. Worktrees share repository history and have separate files and indexes.
+
+1. Open Git tools → Parallel worktrees and choose a starting point. Start a hotfix from a release branch while keeping local files and staged work in the original window.
+2. Choose a new directory outside the project, name the branch and preview. Choose an existing parent and a destination that does not exist yet. A blank branch name creates a detached HEAD.
+3. Confirm creation, select the new worktree and open the project. The windows have separate files and indexes but share history. Check the branch before committing.
+
+### Recover a commit
+
+Search local reflogs by hash, branch name or message. Check the commit and confirm a new branch name. The current branch and working tree remain in place. Expired entries may be unavailable.
+
+1. Search for a lost branch name or hash in Git tools → Recover a commit. Search covers the latest 2,000 local reflog entries. Expired or missing records may be unavailable.
+2. Select the entry before switching away and check its message and ID. Checkout events may point to the destination. Look for the entry before the switch when searching the old name.
+3. Name the new branch, preview recovery and confirm creation. Recovery creates a branch and preserves your current branch and local edits. Inspect the new tip in the branch list.
 
 ## Compare and merge
 
@@ -626,7 +843,9 @@ If QCCOM is already running, the file goes to the open window instead of startin
 
 ## Theme
 
-Dark, Light or **System default** (follows the operating system and switches live). Change it in Settings → Appearance, from the gear menu, or with `Ctrl+K Ctrl+T`. Every color, including popups, code highlighting and log levels, is tuned for at least 4.5:1 contrast in both themes. Settings → Appearance also has a UI scale for high-DPI screens.
+Preview Dark, Light, Indigo, Black Gold, Pine, Porcelain, Graphite, Dusk Rose, Glacier, Celadon, Night Flight and Wisteria or follow the system in Settings → Appearance. Editor backgrounds and syntax colors follow the theme. Your custom colors take precedence. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
+
+In **Settings → Appearance → Surface style**, preview seven styles for navigation, tabs and overlays. Choose Flat, Soft (default), Glass, Brushed metal, Porcelain, Aurora or Ink. In a split editor, an outline marks the pane that receives keyboard input.
 
 On Windows 10 / 11 the window title bar follows the theme (dark or light; on Windows 11 its color, text and border match the app).
 
@@ -637,6 +856,19 @@ On Windows 10 / 11 the window title bar follows the theme (dark or light; on Win
 QCCOM follows the system language on first start. To change it, open the gear menu → Language, or search *language* in the command palette. Choosing **Follow system** returns to automatic detection. The change takes effect immediately.
 
 Supported: English, 简体中文, 繁體中文, 日本語, 한국어, Deutsch, Français, Español, Русский, Português.
+
+## Community and feedback
+
+Open **Community & feedback** from the activity bar or **Settings → General**. Press `/` to search titles and posts. Use `J` / `K` to move, Enter to open, `V` to vote on a request, `R` to reply and `N` to post. **Mine** lists posts you participated in. Check notifications for replies, accepted answers and changes to feature requests.
+
+For a serial issue, select relevant log lines, right-click and choose **Ask the community**. With no selection, only the current line is included. The draft contains the excerpt, QCCOM version and operating system. Add the port settings, steps, expected result and actual result. Remove passwords, tokens and device identifiers before posting. Review screenshots before pasting or dragging them in. **Settings → About → Report an issue** opens GitHub Issues.
+
+### Fault reports and privacy
+
+After a crash or a prolonged UI stall, QCCOM tries to save a local report. At the next launch, review it, defer it or discard it. `possible-ui-stall` means a long UI frame was detected. It does not establish a cause. The report contains only the fault type, QCCOM version, operating system and processor architecture. It excludes serial data, logs, file paths, stack traces and secrets.
+
+- **Automatically post diagnostic reports** is off by default. Sign in to the community to confirm public posting manually or authorize automatic posting on later launches in **Settings → General**. Consent applies to this window, account and server. Each window attempts automatic posting at most once per 24 hours.
+- **Send anonymous usage stats** has its own switch in **Settings → General**. Open **What’s collected** or turn it off. The statistics cover a random device ID, version, OS, language, usage time and feature open counts.
 
 ## Updates
 
@@ -658,7 +890,7 @@ Every shortcut can be changed in Settings → Keyboard Shortcuts (`Ctrl+K Ctrl+S
 
 | Keys | Action |
 |---|---|
-| Ctrl+Shift+P / F1 | Command palette |
+| Ctrl+Shift+P | Command palette (also F1 outside Code) |
 | Ctrl+, | Settings |
 | Ctrl+K Ctrl+S | Keyboard shortcuts |
 | Ctrl+K Ctrl+T | Toggle dark / light theme |
@@ -670,7 +902,7 @@ Every shortcut can be changed in Settings → Keyboard Shortcuts (`Ctrl+K Ctrl+S
 | Keys | Action |
 |---|---|
 | F5 | Connect / disconnect |
-| Ctrl+F | Search the log |
+| Ctrl+F | Search the log. In the compact layout, use Enter / Shift+Enter in the search field for the next or previous match. Esc clears the search and restores all lines. |
 | Enter / Shift+Enter | Next / previous match |
 | Ctrl+L | Clear |
 | Ctrl+S | Save the log |
@@ -695,6 +927,8 @@ Every shortcut can be changed in Settings → Keyboard Shortcuts (`Ctrl+K Ctrl+S
 
 | Keys | Action |
 |---|---|
+| F1 | Find files and text |
+| Ctrl+Shift+T | Reopen closed file |
 | Ctrl+P | Quick open |
 | Ctrl+T | Go to a symbol in the workspace |
 | Ctrl+Shift+O | Go to a symbol in the file |

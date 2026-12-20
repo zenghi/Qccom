@@ -1,5 +1,5 @@
 //! 编辑器增强（v1.8）：自动换行、空白显示和清理、编码和换行符转换（单个文件 / 整个工程转 UTF-8）、
-//! clang-format 格式化、外部修改和未保存内容冲突时三方合并。
+//! 外部修改和未保存内容冲突时三方合并。
 //! 界面上只多了状态行里编码、换行符可以点；其它都在命令面板和右键里。
 
 use super::*;
@@ -46,57 +46,6 @@ pub(super) fn scan_encodings(root: &Path) -> EncScan {
     }
     s.gbk.sort();
     s
-}
-
-/// 找 clang-format：PATH → clang-format-NN → 和设置里的 clangd 同目录 → Windows 下 LLVM 默认目录
-fn find_clang_format(clangd: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "clang-format.exe" } else { "clang-format" };
-    let dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    if let Some(p) = dirs.iter().map(|d| d.join(exe)).find(|p| p.is_file()) {
-        return Some(p);
-    }
-    if let Some(p) = Path::new(clangd.trim()).parent().map(|d| d.join(exe)).filter(|p| p.is_file()) {
-        return Some(p);
-    }
-    if cfg!(windows) {
-        ["C:\\Program Files\\LLVM\\bin", "C:\\Program Files (x86)\\LLVM\\bin"]
-            .iter()
-            .map(|b| Path::new(b).join(exe))
-            .find(|p| p.is_file())
-    } else {
-        (10..=30).rev().flat_map(|v| dirs.iter().map(move |d| d.join(format!("clang-format-{v}")))).find(|p| p.is_file())
-    }
-}
-
-/// 文件所在目录往上找 .clang-format
-fn has_style(path: &Path) -> bool {
-    path.ancestors().skip(1).any(|d| d.join(".clang-format").is_file() || d.join("_clang-format").is_file())
-}
-
-/// 调 clang-format 格式化（lines：只格式化这些行，从 1 开始，含首尾）
-fn clang_format(exe: &Path, path: &Path, text: &str, lines: Option<(usize, usize)>) -> Result<String, String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut c = Command::new(exe);
-    c.arg("-style=file").arg(format!("--assume-filename={}", path.display()));
-    if let Some((a, b)) = lines {
-        c.arg(format!("--lines={a}:{b}"));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000);
-    }
-    let mut ch = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let input = text.to_string();
-    let mut stdin = ch.stdin.take().ok_or("stdin")?;
-    let w = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-    let out = ch.wait_with_output().map_err(|e| e.to_string())?;
-    let _ = w.join();
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("clang-format").to_string());
-    }
-    String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
 /// 新旧文字只差中间一段：返回要替换的范围和新内容（光标、书签不会整体跳）
@@ -362,56 +311,6 @@ impl CodeView {
         }
     }
 
-    /// 格式化当前文件（有选区时只格式化选中的行）
-    pub(super) fn format_doc(&mut self, now: f64, quiet: bool) -> bool {
-        let Some(d) = self.tabs.get(self.active) else { return false };
-        if !(d.lang == Lang::C || d.lang == Lang::Asm) || d.virt {
-            if !quiet {
-                self.toast(t("格式化目前支持 C / C++ 文件"), TEXT3());
-            }
-            return false;
-        }
-        if !has_style(&d.path) {
-            if !quiet {
-                self.toast(t("工程里没有 .clang-format 文件，不知道要什么风格，先不格式化"), WARN());
-            }
-            return false;
-        }
-        let Some(exe) = find_clang_format(&self.s.clangd_path) else {
-            if !quiet {
-                self.toast(t("没有找到 clang-format，请安装 LLVM（clangd 同一个包里就有）"), WARN());
-            }
-            return false;
-        };
-        let sel = d.ed.primary_sel();
-        let lines = (!sel.empty()).then(|| (d.buf.line_of(sel.min()) + 1, d.buf.line_of(sel.max()) + 1));
-        match clang_format(&exe, &d.path, &d.buf.text, lines) {
-            Ok(out) => {
-                let d = &mut self.tabs[self.active];
-                match middle_diff(&d.buf.text, &out) {
-                    Some(item) => {
-                        d.ed.replace_keep(&mut d.buf, vec![item], now);
-                        d.syms_stale = Some(now);
-                        d.edited_at = Some(now);
-                        true
-                    }
-                    None => {
-                        if !quiet {
-                            self.toast(t("已经是格式化好的"), TEXT3());
-                        }
-                        false
-                    }
-                }
-            }
-            Err(e) => {
-                if !quiet {
-                    self.toast(tf("格式化失败：{}", &[&e]), ERR());
-                }
-                false
-            }
-        }
-    }
-
     /// 文件被外部改了、编辑器里又有没保存的修改：三方合并，两边都保住
     pub(super) fn merge_external(&mut self, now: f64) {
         let Some(d) = self.tabs.get_mut(self.active) else { return };
@@ -427,7 +326,7 @@ impl CodeView {
         self.events.push(CodeEvt::Merge(base, mine, out));
     }
 
-    pub(super) fn editx_acts(&mut self, has: &dyn Fn(Act) -> bool, now: f64) {
+    pub(super) fn editx_acts(&mut self, has: &dyn Fn(Act) -> bool, ctx: &egui::Context) {
         if has(Act::ToggleWrap) {
             self.s.wrap = !self.s.wrap;
             self.toast(if self.s.wrap { t("自动换行：开") } else { t("自动换行：关") }, TEXT3());
@@ -436,24 +335,10 @@ impl CodeView {
             self.s.show_ws = !self.s.show_ws;
         }
         if has(Act::TrimWhitespace) {
-            if let Some(d) = self.tabs.get_mut(self.active) {
-                let n = d.ed.trim_trailing(&mut d.buf, now);
-                if n > 0 {
-                    d.syms_stale = Some(now);
-                    d.edited_at = Some(now);
-                }
-                self.toast(
-                    if n == 0 {
-                        t("没有行尾空格").to_string()
-                    } else {
-                        tf("已清理 {} 行的行尾空格", &[&n])
-                    },
-                    TEXT3(),
-                );
-            }
+            self.start_format(ctx, format::Mode::Trim);
         }
         if has(Act::FormatDoc) {
-            self.format_doc(now, false);
+            self.start_format(ctx, format::Mode::Auto);
         }
         if has(Act::ProjectUtf8) {
             self.open_conv_win();

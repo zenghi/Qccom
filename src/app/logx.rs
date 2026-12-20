@@ -536,6 +536,9 @@ pub(super) fn fmt_delta(ms: i64) -> String {
 /// 日志统计（连接以来）
 #[derive(Default)]
 pub(super) struct Stats {
+    /// Driver notices stay separate from the captured RX data and scripts.
+    pub line_notice: Option<String>,
+    pub text_watch: serial::recovery::TextWatch,
     pub peak_rate: f64,
     /// 最近 60 秒每秒的错误数
     pub err_hist: VecDeque<u32>,
@@ -1120,6 +1123,9 @@ impl App {
 
     /// 日志工具栏「更多」菜单
     pub(super) fn more_menu(&mut self, ui: &mut egui::Ui) {
+        if self.s.transport == Transport::Serial {
+            ui.menu_button(t("串口自动录制"), |ui| self.record_menu(ui));
+        }
         if menu_item(ui, t("采集分析 · VOFA+ / CAN"), "") {
             self.open_lab();
             ui.close_menu();

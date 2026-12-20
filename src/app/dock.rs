@@ -2,6 +2,7 @@
 
 use super::logx::{small_chip, Matcher};
 use super::*;
+use crate::cmds::RenameEdit;
 use crate::script::{ScriptOut, ScriptRun};
 
 // ---------------------------------------------------------------- 自动应答
@@ -66,7 +67,7 @@ pub(super) struct Dock {
     pub trig_open: Option<usize>,
     pub script: Option<ScriptRun>,
     pub cur_script: usize,
-    pub renaming: Option<String>,
+    pub renaming: Option<RenameEdit>,
 }
 
 impl App {
@@ -207,9 +208,11 @@ impl App {
                 None
             }
             _ => {
-                let connected = self.conn.is_some();
+                let current = self.command_online(None);
+                let targets: [bool; sess::SLOTS] = std::array::from_fn(|k| self.command_online(Some(k as u8)));
+                let online = |target: Option<u8>| target.map_or(current, |k| targets.get(usize::from(k)).copied().unwrap_or(false));
                 let seq = self.seq.as_ref().map(|(g, q, _)| (*g, q.len()));
-                self.cmd_ui.ui(ui, &mut self.s.groups, &mut self.s.cur_group, connected, seq)
+                self.cmd_ui.ui(ui, &mut self.s.groups, &mut self.s.cur_group, online, seq)
             }
         }
     }
@@ -353,13 +356,8 @@ impl App {
         self.dock.cur_script = k;
         // 脚本选择 + 运行
         ui.horizontal(|ui| {
-            if let Some(name) = &mut self.dock.renaming {
-                let r = ui.add(egui::TextEdit::singleline(name).desired_width(140.0));
-                r.request_focus();
-                if r.lost_focus() {
-                    if !name.trim().is_empty() {
-                        self.s.scripts[k].name = name.trim().to_string();
-                    }
+            if let Some(edit) = &mut self.dock.renaming {
+                if edit.show(ui, &mut self.s.scripts[k].name, 140.0) {
                     self.dock.renaming = None;
                 }
             } else {
@@ -393,7 +391,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             if ui.small_button(t("重命名")).clicked() {
-                self.dock.renaming = Some(self.s.scripts[k].name.clone());
+                self.dock.renaming = Some(RenameEdit::new(&self.s.scripts[k].name));
             }
             if self.s.scripts.len() > 1 && ui.small_button(RichText::new(t("删除")).color(ERR())).clicked() {
                 self.s.scripts.remove(k);

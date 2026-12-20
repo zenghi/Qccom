@@ -8,6 +8,68 @@ pub(super) const REFS: u8 = 2;
 pub(super) const EXTRA: u8 = 4;
 pub(super) const ALL: u8 = WORK | REFS | EXTRA;
 
+const SETTLE: Duration = Duration::from_millis(230);
+const MAX_WAIT: Duration = Duration::from_millis(1200);
+
+/// Merge checkout / build bursts but keep updating even while a log or build
+/// directory is being written continuously.
+pub(super) struct Pending {
+    pub changes: u8,
+    pub due: Instant,
+    deadline: Instant,
+}
+
+impl Pending {
+    pub(super) fn immediate(now: Instant) -> Self {
+        Self {
+            changes: ALL,
+            due: now,
+            deadline: now,
+        }
+    }
+
+    pub(super) fn queue(slot: &mut Option<Self>, now: Instant, changes: u8) -> Instant {
+        let batch = slot.get_or_insert(Self {
+            changes: 0,
+            due: now,
+            deadline: now + MAX_WAIT,
+        });
+        batch.changes |= changes;
+        batch.due = (now + SETTLE).min(batch.deadline);
+        batch.due
+    }
+}
+
+// --path-format=absolute requires Git 2.31. On old Git, rev-parse may
+// even succeed and echo the unknown option as part of the path.
+pub(crate) fn watch_dirs(root: PathBuf) -> Option<[PathBuf; 3]> {
+    let root = watch_path(&root)?;
+    let paths = git::git(&root, &["rev-parse", "--git-dir", "--git-common-dir"]).ok()?;
+    let mut lines = paths.lines();
+    let git_dir = watch_path(&root.join(lines.next()?))?;
+    let common_dir = match lines.next() {
+        None | Some("--git-common-dir") => git_dir.clone(),
+        Some(path) => watch_path(&root.join(path))?,
+    };
+    Some([root, git_dir, common_dir])
+}
+
+// rev-parse can return e.g. ../../.git for a project opened below the repo root.
+// Compare notifications using the same ordinary drive/UNC paths we registered.
+fn watch_path(path: &Path) -> Option<PathBuf> {
+    let path = path.canonicalize().ok()?;
+    #[cfg(windows)]
+    if let Some(tail) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        if let Some(unc) = tail.strip_prefix(r"UNC\") {
+            return Some(PathBuf::from(format!(r"\\{unc}")));
+        }
+        if tail.as_bytes().get(1) == Some(&b':') {
+            return Some(PathBuf::from(tail));
+        }
+    }
+    Some(path)
+}
+
 pub(super) struct RepoWatch {
     changed: Arc<AtomicU8>,
     active: Arc<AtomicBool>,
@@ -22,11 +84,7 @@ impl RepoWatch {
         let dirty = changed.clone();
         let ready = active.clone();
         std::thread::spawn(move || {
-            let Ok(git_dir) = git::git(&root, &["rev-parse", "--absolute-git-dir"]) else { return };
-            let Ok(common_dir) = git::git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return };
-            let git_dir = PathBuf::from(git_dir.trim_end_matches(['\r', '\n']));
-            let common_dir = PathBuf::from(common_dir.trim_end_matches(['\r', '\n']));
-            let dirs = [root.clone(), git_dir, common_dir];
+            let Some(dirs) = watch_dirs(root) else { return };
             let watched = dirs.clone();
             let signal = dirty.clone();
             let repaint = ctx.clone();
@@ -76,10 +134,13 @@ impl RepoWatch {
 }
 
 fn classify(dirs: &[PathBuf; 3], event: Event) -> u8 {
+    if event.need_rescan() {
+        return ALL;
+    }
     if matches!(event.kind, EventKind::Access(_)) {
         return 0;
     }
-    if event.need_rescan() {
+    if event.paths.is_empty() {
         return ALL;
     }
     event.paths.iter().fold(0, |changes, path| {
@@ -90,6 +151,15 @@ fn classify(dirs: &[PathBuf; 3], event: Event) -> u8 {
             }
             if matches!(first, "index" | "MERGE_HEAD" | "REBASE_HEAD" | "CHERRY_PICK_HEAD" | "rebase-merge" | "rebase-apply" | "sequencer") {
                 return changes | WORK;
+            }
+            if first == "qccom-sizes.jsonl" {
+                return changes | EXTRA;
+            }
+            if first == "worktrees" && (p.components().count() <= 2 || p.ends_with("HEAD")) {
+                return changes | REFS;
+            }
+            if first == "modules" && (p.ends_with("HEAD") || p.ends_with("index")) {
+                return changes | WORK | EXTRA;
             }
             return changes;
         }
@@ -103,6 +173,85 @@ fn classify(dirs: &[PathBuf; 3], event: Event) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuous_writes_preserve_all_requests_without_postponing_forever() {
+        let start = Instant::now();
+        let mut pending = None;
+        assert_eq!(Pending::queue(&mut pending, start, REFS), start + SETTLE);
+        for i in 1..=20 {
+            let now = start + Duration::from_millis(100 * i);
+            assert_eq!(Pending::queue(&mut pending, now, WORK), (now + SETTLE).min(start + MAX_WAIT));
+        }
+        assert_eq!(pending.unwrap().changes, WORK | REFS);
+    }
+
+    #[test]
+    fn linked_worktree_and_nested_project_paths_match_git_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("main project");
+        let linked = dir.path().join("linked project");
+        let nested = root.join("sub/source");
+        std::fs::create_dir_all(&nested).unwrap();
+        let run = |args: &[&str]| git::git(&root, args).unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        run(&["-c", "user.name=Test", "-c", "user.email=user@example.com", "commit", "-qm", "base", "--allow-empty"]);
+        run(&["worktree", "add", "-q", "-b", "other", linked.to_str().unwrap()]);
+        let [project, repo, common] = watch_dirs(nested.clone()).unwrap();
+        assert_eq!(project, watch_path(&nested).unwrap());
+        assert_eq!(repo, watch_path(&root.join(".git")).unwrap());
+        assert_eq!(common, repo);
+        let dirs = watch_dirs(linked).unwrap();
+        assert_eq!(dirs[2], common);
+        assert_ne!(dirs[1], common);
+        let change = |base: usize, path: &str| classify(&dirs, Event::new(EventKind::Any).add_path(dirs[base].join(path)));
+        assert_eq!(change(0, "driver.c"), WORK);
+        assert_eq!(change(1, "HEAD"), ALL);
+        assert_eq!(change(1, "index"), WORK);
+        assert_eq!(change(1, "index.lock"), 0);
+        assert_eq!(change(2, "objects/ab/object"), 0);
+        assert_eq!(change(2, "refs/remotes/origin/test"), ALL);
+        assert_eq!(change(2, "worktrees/another/HEAD"), REFS);
+        assert_eq!(change(1, "qccom-sizes.jsonl"), EXTRA);
+        assert_eq!(classify(&dirs, Event::new(EventKind::Any)), ALL);
+    }
+
+    #[test]
+    fn pending_refresh_waits_for_latest_status_and_preserves_draft() {
+        let mut view = GitView::new(GitSettings::default(), egui::Context::default());
+        view.request_refresh();
+        assert!(view.pending_refresh.is_none());
+        let (stop, _closed) = mpsc::channel();
+        view.watcher = Some(RepoWatch {
+            changed: Arc::new(AtomicU8::new(0)),
+            active: Arc::new(AtomicBool::new(true)),
+            _stop: stop,
+        });
+        view.ops.msg = "local draft".into();
+        view.status_gen = 5;
+        view.status_loading = true;
+        view.request_refresh();
+        view.pending_refresh.as_mut().unwrap().due = Instant::now();
+        view.tx.send((view.repo_gen, Msg::Status(4, Ok(Status::default())))).unwrap();
+        view.poll();
+        assert!(view.status_loading && view.pending_refresh.is_some());
+        assert_eq!(view.status_gen, 5);
+        view.tx.send((view.repo_gen, Msg::Status(5, Ok(Status::default())))).unwrap();
+        view.poll();
+        assert_eq!(view.status_gen, 6);
+        assert!(view.pending_refresh.is_none() && view.events.is_empty());
+        assert_eq!(view.ops.msg, "local draft");
+    }
+
+    #[test]
+    fn a_failed_write_wakes_the_editor_even_after_switching_views() {
+        let mut view = GitView::new(GitSettings::default(), egui::Context::default());
+        view.busy = Some("pull".into());
+        view.tx.send((view.repo_gen, Msg::Op("pull".into(), Err("interrupted".into())))).unwrap();
+        view.poll_pending_operation();
+        assert!(view.busy.is_none());
+        assert!(view.events.iter().any(|event| matches!(event, GitEvt::WorkspaceChanged)));
+    }
 
     #[test]
     fn terminal_edits_staging_and_commits_update_open_git_view() {
@@ -139,11 +288,20 @@ mod tests {
         std::fs::write(&path, "int value = 22;\n").unwrap();
         wait(&mut view, |v| v.diff.as_ref().is_some_and(|d| d.raw.contains("+int value = 22;")));
         run(&["add", "--", "driver.c"]);
-        wait(&mut view, |v| v.diff.as_ref().is_some_and(|d| d.staged_hunks == 1 && d.work.as_ref().is_some_and(|f| f.x == 'M' && f.y == ' ')));
+        wait(&mut view, |v| {
+            v.diff.as_ref().is_some_and(|d| d.staged_hunks == 1 && d.work.as_ref().is_some_and(|f| f.x == 'M' && f.y == ' '))
+        });
         assert_eq!(view.diff_scroll_id, scroll_id);
         run(&["commit", "-qm", "from terminal"]);
-        wait(&mut view, |v| v.diff.is_none() && v.dirty_count() == 0 && v.commits.first().is_some_and(|c| c.subject == "from terminal"));
+        wait(&mut view, |v| {
+            v.diff.is_none() && v.dirty_count() == 0 && v.commits.first().is_some_and(|c| c.subject == "from terminal")
+        });
         run(&["switch", "-qc", "external"]);
         wait(&mut view, |v| v.head_name() == "external");
+        run(&["update-ref", "refs/remotes/origin/remote", "HEAD"]);
+        wait(&mut view, |v| v.branches.iter().any(|b| b.name == "origin/remote"));
+        run(&["update-ref", "-d", "refs/remotes/origin/remote"]);
+        wait(&mut view, |v| !v.branches.iter().any(|b| b.name == "origin/remote"));
+        assert!(!view.events.iter().any(|event| matches!(event, GitEvt::WorkspaceChanged)));
     }
 }

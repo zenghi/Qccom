@@ -38,7 +38,7 @@ English · [简体中文](USER_GUIDE.zh-CN.md)
 
 Use **Demos** for walkthroughs, **Manual** for shortcuts and troubleshooting, or **Toolbox** to find a tool. The search field covers all three tabs. Try `Backspace` for serial terminal settings or `F1` for search shortcuts.
 
-The **Feature tour** opens the first time you start the main workbench. Under **Demos**, choose one of 17 tasks, including automatic serial recording and syntax colors. Each task has three illustrated steps with tips, for 51 steps in total. Click a step to see its example and tip. In **Serial auto-recording** and **Code colors**, click **Open** to go straight to the relevant setting.
+The **Feature tour** opens the first time you start the main workbench. Under **Demos**, choose one of 25 tasks, including automatic serial recording and syntax colors. Each task has three illustrated steps with tips, for 75 steps in total. Click a step to see its example and tip. In **Serial auto-recording** and **Code colors**, click **Open** to go straight to the relevant setting.
 
 Select **Play GIF** to start the demo. You can pause and resume playback, then replay it once it ends. Use the download icon (**Export GIF**) to save the current task’s demo. The examples use sample data and never connect to a device or send commands.
 
@@ -692,14 +692,7 @@ Click the branch icon in the activity bar. It opens the repository that contains
 
 Open **Git tools** in the sidebar or under **More Git actions** in narrow windows. Use the toolbox icon to return to the tool list. Press Esc to close the panel once any write has finished.
 
-- **Browse this revision**. Right-click a commit or use the folder icon in its details. Filter by filename or path. In text mode press Enter to search, then select a match to jump to its line. The snapshot is read-only. Previews are limited to 2 MiB per file and searches to 500 matches.
-- **Branch fix matrix**. Right-click the fix commit, filter customer branches and run the check. Show only rows needing review or copy the table. Git checks reachability for original commits and uses patch IDs for matching backports across the 32 most recently updated distinct tips in the filter, up to 128 non-merge commits each. Results cover local and fetched history. A change may have been reverted or rewritten.
-- **Recover a commit**. Search local reflogs by hash, branch name or message. Check the commit and confirm a new branch name. The current branch and working tree remain in place. Expired entries may be unavailable.
-- **Parallel worktrees**. Choose a branch or commit and a new directory outside the current project. Confirm creation and open the result in a separate QCCOM window. Worktrees share repository history and have separate files and indexes.
-- **Browse stashes**. Select a stash and its working-tree or index snapshot. Review the diff and confirm a single-file restore. The stash and index are preserved. Check local edits, unsaved changes or a mismatched base before retrying a blocked restore. Confirming a deletion removes that file from the working tree.
-- **Split changes**. Use the split icon next to the commit controls. Review unstaged text hunks grouped by source, tests, configuration, documentation, debug logs and build output. Stage selected hunks and review the index, including previously staged changes, before committing. Handle binary, oversized or unsupported files separately.
-- **Register bit changes**. Click **BIT** on a Git diff or right-click a changed line. Simple paired assignments or defines can fill both values automatically. For expressions, enter the values manually. Changing `0x24` to `0x2C` sets bit 3. Load a device SVD and enter a name such as `GPIOA.MODER` to inspect changed fields. No hardware is accessed.
-- **Track function or selection history**. Right-click selected lines in the editor to see up to 40 recent revisions. With no selection, QCCOM uses the detected function or falls back to the current line. Local edits are approximately mapped to HEAD. New lines may have no recorded history.
+Search for `Git` in the **Feature tour** for eight guided tasks. Click **Play GIF** or select a step. **Read more** and **Watch demo** link the instructions to each clip. Demos use offline samples. Click **Open** to switch to your own project.
 
 - **Compare branches**. Select another local or remote-tracking branch. Use **Current only** or **Selected only** to see commits reachable from one side only. Counts cover the full histories. Search filters the list below. **File diff** compares the two tips without checking out code or changing the staging area. Cherry-picked commits with different IDs can count on both sides.
 - **Compare commits**. Select a commit and click **A/B**, or hover over a row and click **A**. Click another row to choose B. Cancel with **×**. Alternatively, right-click a commit and choose Select for comparison. Right-click another one and choose Compare with selected, or compare directly with HEAD. Click a file to view its diff, or swap the endpoints. The comparison excludes uncommitted changes and leaves the working tree alone.
@@ -718,6 +711,70 @@ Open **Git tools** in the sidebar or under **More Git actions** in narrow window
 - **More (⋯)**: pull and merge, push, undo the last commit (changes stay staged), stash and restore, create a tag (the next version is suggested), record firmware size and update submodules. Submodules are listed with their state.
 - **Firmware size**: every commit made in QCCOM records ROM / RAM from the newest `.map` / `.elf`; *Firmware size* in the sidebar lists them with the change per commit.
 - The **status bar** shows the current branch with ahead / behind counts (`main ↑1 ↓2`); click it to open the Git page.
+
+### Browse this revision
+
+Right-click a commit or use the folder icon in its details. Filter by filename or path. In text mode press Enter to search, then select a match to jump to its line. The snapshot is read-only. Previews are limited to 2 MiB per file and searches to 500 matches.
+
+1. Right-click a commit and choose Browse this revision. Check the commit ID at the top left. The snapshot leaves your branch unchanged.
+2. Switch to Content, enter RX_TIMEOUT_MS and press Enter. Use Path to find serial.c by name. Content search shows up to 500 matches.
+3. Select a match to see the file and line at that commit. If your working copy now says 600, the snapshot still shows 450. Copy code from previews up to 2 MiB.
+
+### Branch fix matrix
+
+Right-click the fix commit, filter customer branches and run the check. Show only rows needing review or copy the table. Git checks reachability for original commits and uses patch IDs for matching backports across the 32 most recently updated distinct tips in the filter, up to 128 non-merge commits each. Results cover local and fetched history. A change may have been reverted or rewritten.
+
+1. Right-click the fix commit and choose Branch fix matrix. Only fetched remote history is available. Run git fetch first for recent changes.
+2. Enter customer/ and check the filtered branches. The original commit is recognized by ID. Cherry-picked changes can also match by patch ID.
+3. Show only results needing review, then copy the table. Patch checks cover up to 32 distinct tips and 128 non-merge commits per tip. A match may have been reverted.
+
+### Track function or selection history
+
+Right-click selected lines in the editor to see up to 40 recent revisions. With no selection, QCCOM uses the detected function or falls back to the current line. Local edits are approximately mapped to HEAD. New lines may have no recorded history.
+
+1. Select lines in the editor or place the cursor inside a function. An explicit selection takes priority. With no selection the current line is used if no function is found.
+2. Right-click, track the function or selection and pick a revision. View up to 40 related revisions. Find the edit that made serial_read exit early.
+3. Switch between Diff and Code to copy the relevant lines. Local edits are approximately mapped to HEAD. For new lines without history, try nearby committed lines.
+
+### Register bit changes
+
+Click **BIT** on a Git diff or right-click a changed line. Simple paired assignments or defines can fill both values automatically. For expressions, enter the values manually. Changing `0x24` to `0x2C` sets bit 3. Load a device SVD and enter a name such as `GPIOA.MODER` to inspect changed fields. No hardware is accessed.
+
+1. Click BIT in a file diff or right-click a changed line. BIT uses the first recognized pair in the hunk. Right-click to choose another pair or enter values manually.
+2. Check the old and new values, for example 0x24 and 0x2C. XOR is 0x8. Only bit 3 changes from 0 to 1. Enter up to 64 bits in decimal, hex (0x) or binary (0b).
+3. Click a changed bit to copy its mask or use SVD field names. Load the correct device SVD in Toolbox and enter GPIOA.MODER. The comparison never accesses hardware.
+
+### Split changes
+
+Use the split icon next to the commit controls. Review unstaged text hunks grouped by source, tests, configuration, documentation, debug logs and build output. Stage selected hunks and review the index, including previously staged changes, before committing. Handle binary, oversized or unsupported files separately.
+
+1. Open Git tools → Split changes and review the groups. Only unstaged text is grouped. Handle binary, oversized and special cases in the working tree.
+2. Preview hunks and select the fix and its tests. Select part of a file. Stage the timeout change with its test and leave the debug log in the working tree.
+3. Stage the selection, then review the index in the commit panel. Staging keeps existing index entries. Review them all before committing. Analyze again if files change.
+
+### Browse stashes
+
+Select a stash and its working-tree or index snapshot. Review the diff and confirm a single-file restore. The stash and index are preserved. Check local edits, unsaved changes or a mismatched base before retrying a blocked restore. Confirming a deletion removes that file from the working tree.
+
+1. Choose a stash under Git tools → Browse stashes. If the list is empty, use the Git menu to stash changes. Creating a stash changes the working tree.
+2. Choose a snapshot and file, then review the diff. The working tree and index snapshots can differ. For the serial settings, check serial.ini first.
+3. Restore the file and confirm the path and operation. The stash and index are kept. Confirming a deletion removes the working file. Resolve local edits first.
+
+### Parallel worktrees
+
+Choose a branch or commit and a new directory outside the current project. Confirm creation and open the result in a separate QCCOM window. Worktrees share repository history and have separate files and indexes.
+
+1. Open Git tools → Parallel worktrees and choose a starting point. Start a hotfix from a release branch while keeping local files and staged work in the original window.
+2. Choose a new directory outside the project, name the branch and preview. Choose an existing parent and a destination that does not exist yet. A blank branch name creates a detached HEAD.
+3. Confirm creation, select the new worktree and open the project. The windows have separate files and indexes but share history. Check the branch before committing.
+
+### Recover a commit
+
+Search local reflogs by hash, branch name or message. Check the commit and confirm a new branch name. The current branch and working tree remain in place. Expired entries may be unavailable.
+
+1. Search for a lost branch name or hash in Git tools → Recover a commit. Search covers the latest 2,000 local reflog entries. Expired or missing records may be unavailable.
+2. Select the entry before switching away and check its message and ID. Checkout events may point to the destination. Look for the entry before the switch when searching the old name.
+3. Name the new branch, preview recovery and confirm creation. Recovery creates a branch and preserves your current branch and local edits. Inspect the new tip in the branch list.
 
 ## Compare and merge
 

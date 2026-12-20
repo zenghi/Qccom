@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.12
+
+- Learn all eight Git tools in the offline Feature tour. Each task includes three clickable examples, step-specific tips, a playable and exportable GIF and its own linked manual section.
+- Search by Git command or task, jump between each demo and its instructions, and use Open to start with your own repository or editor selection. The tour now covers 25 tasks in 75 steps.
+
 ## 2.1.11
 
 - Browse and search a commit without checking it out. Check branch history for original commits and equivalent patches, including backports with a different hash.

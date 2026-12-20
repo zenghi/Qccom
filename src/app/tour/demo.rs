@@ -30,6 +30,70 @@ pub(super) fn draw(ui: &mut egui::Ui, topic: Topic, step: usize) {
         Topic::Ssh => scene.ssh(),
         Topic::Code => scene.code(),
         Topic::Git => scene.git(),
+        Topic::GitArchive => scene.git_workflow(
+            ["COMMIT", "CONTENT", "SERIAL.C"],
+            [
+                ["HISTORY", "94AAE86", "FIX UART RX", "READ ONLY"],
+                ["FIND TEXT", "RX_TIMEOUT_MS", "1 MATCH", "SRC/SERIAL.C : 2"],
+                ["SERIAL.C   /   L2", "RX_TIMEOUT_MS 450", "LOCAL VALUE  600", "SNAPSHOT   450"],
+            ],
+        ),
+        Topic::GitMatrix => scene.git_workflow(
+            ["FIX COMMIT", "CUSTOMER/", "COPY TABLE"],
+            [
+                ["CHECK BRANCHES", "94AAE86", "FIX UART RX", "LOCAL + FETCHED"],
+                ["CUSTOMER/", "ALPHA     ORIGINAL", "BETA      PATCH-ID", "EDGE      REVIEW"],
+                ["NEEDS REVIEW", "CUSTOMER/EDGE", "1 BRANCH", "TABLE COPIED"],
+            ],
+        ),
+        Topic::GitTrace => scene.git_workflow(
+            ["SERIAL.C", "HISTORY", "DIFF / CODE"],
+            [
+                ["SERIAL.C    L11-22", "INT SERIAL_READ()", "IF (N <= 0)", "BREAK"],
+                ["SERIAL_READ", "94AAE86   FIX RX", "1BB215A   ADD UART", "2 REVISIONS"],
+                ["94AAE86   DIFF", "- IF (N == 0)", "+ IF (N <= 0)", "+ BREAK"],
+            ],
+        ),
+        Topic::GitBits => scene.git_workflow(
+            ["BIT", "OLD / NEW", "COPY BIT 3"],
+            [
+                ["GPIOA_MODER", "- 0X24", "+ 0X2C", "READ ONLY"],
+                ["0X24  >  0X2C", "OLD    0010 0100", "NEW    0010 1100", "XOR    0000 1000"],
+                ["BIT 3     0 > 1", "7 6 5 4 3 2 1 0", "0 0 1 0 1 1 0 0", "MASK    0X08"],
+            ],
+        ),
+        Topic::GitSplit => scene.git_workflow(
+            ["SOURCE", "TESTS", "STAGE 2"],
+            [
+                ["SERIAL.C    #1", "- TIMEOUT = 450", "+ TIMEOUT = 600", "1 HUNK SELECTED"],
+                ["TEST_RX.C   #1", "+ CHECK_RX(600)", "DEBUG LOG   SKIP", "2 HUNKS SELECTED"],
+                ["INDEX", "SERIAL.C     +1 -1", "TEST_RX.C    +1", "READY TO REVIEW"],
+            ],
+        ),
+        Topic::GitStash => scene.git_workflow(
+            ["STASH@{0}", "SERIAL.INI", "RESTORE"],
+            [
+                ["WORKTREE SNAPSHOT", "STASH@{0}   UART", "SERIAL.INI", "SERIAL.C"],
+                ["SERIAL.INI", "+ TRACE_RX=1", "+ WINDOW_MS=8", "RESTORE 1 FILE"],
+                ["CONFIRM  >  DONE", "SERIAL.INI    +2", "INDEX UNCHANGED", "STASH KEPT"],
+            ],
+        ),
+        Topic::GitTrees => scene.git_workflow(
+            ["BASE", "PREVIEW", "OPEN PROJECT"],
+            [
+                ["START FROM", "RELEASE/2.0", "94AAE86", "CURRENT    MAIN"],
+                ["NEW WORKTREE", "../ORION-TEST", "LAB/UART-CHECK", "CREATE WORKTREE"],
+                ["2 WINDOWS", "ORION       MAIN", "ORION-TEST", "LAB/UART-CHECK"],
+            ],
+        ),
+        Topic::GitRecover => scene.git_workflow(
+            ["SEARCH", "1BB215A", "RECOVER"],
+            [
+                ["REFLOG", "FIND   FIX/UART", "1BB215A  FIX RX", "94AAE86  MAIN"],
+                ["BEFORE SWITCH", "1BB215A", "FIX RX TIMEOUT", "PREVIEW BRANCH"],
+                ["NEW BRANCH", "RECOVER/RX", "1BB215A   FIX RX", "MAIN UNCHANGED"],
+            ],
+        ),
         Topic::Compare => scene.compare(),
         Topic::Circuit => scene.circuit(),
         Topic::Layout => scene.layout(),
@@ -409,6 +473,39 @@ impl Scene {
         } else {
             self.text(x, 85., self.w, if self.step == 0 { "fix: UART" } else { "inc/uart.h" }, TEXT2());
             self.text(x, 110., self.w, if self.step == 0 { "HEAD~1" } else { "+3   -2" }, OK());
+        }
+    }
+
+    fn git_workflow(&self, labels: [&str; 3], states: [[&str; 4]; 3]) {
+        let mid = (self.w * 0.4).clamp(90., 160.);
+        self.line(mid, 10., mid, 126., LINE());
+        for (i, label) in labels.into_iter().enumerate() {
+            let y = 32. + i as f32 * 36.;
+            let color = if i == self.step {
+                self.highlight(6., y, mid - 12., ACCENT());
+                ACCENT()
+            } else if i < self.step {
+                OK()
+            } else {
+                TEXT2()
+            };
+            self.dot(18., y, color);
+            self.text(31., y, mid - 39., label, color);
+        }
+        let preview = states[self.step];
+        let x = mid + 12.;
+        self.icon(x + 7., 23., Icon::Branch, ACCENT());
+        self.text(x + 22., 23., self.w, preview[0], ACCENT());
+        self.line(x, 41., self.w - 10., 41., LINE());
+        for (i, value) in preview[1..].iter().enumerate() {
+            let color = if value.starts_with('-') {
+                ERR()
+            } else if i == 2 || value.starts_with('+') {
+                OK()
+            } else {
+                TEXT()
+            };
+            self.text(x, 56. + i as f32 * 29., self.w, value, color);
         }
     }
 

@@ -36,6 +36,7 @@ mod ops;
 mod svn;
 mod watch;
 
+pub(crate) use inspector::Tool as GuideTool;
 pub(crate) use watch::watch_dirs;
 
 const BRANCH_ROW_H: f32 = 28.0;

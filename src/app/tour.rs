@@ -23,6 +23,14 @@ enum Topic {
     Ssh,
     Code,
     Git,
+    GitArchive,
+    GitMatrix,
+    GitTrace,
+    GitBits,
+    GitSplit,
+    GitStash,
+    GitTrees,
+    GitRecover,
     Compare,
     Circuit,
     Layout,
@@ -31,8 +39,32 @@ enum Topic {
 }
 
 use Topic::*;
-const TOPICS: [Topic; 17] = [
-    Serial, Recording, Identity, Snapshot, Wave, Mqtt, Ble, Network, Ssh, Code, Syntax, Git, Compare, Circuit, Layout, Look, Tools,
+const TOPICS: [Topic; 25] = [
+    Serial,
+    Recording,
+    Identity,
+    Snapshot,
+    Wave,
+    Mqtt,
+    Ble,
+    Network,
+    Ssh,
+    Code,
+    Syntax,
+    Git,
+    GitArchive,
+    GitMatrix,
+    GitTrace,
+    GitBits,
+    GitSplit,
+    GitStash,
+    GitTrees,
+    GitRecover,
+    Compare,
+    Circuit,
+    Layout,
+    Look,
+    Tools,
 ];
 
 impl Topic {
@@ -50,6 +82,14 @@ impl Topic {
             Ssh => "SSH / SFTP",
             Code => t("代码编辑器"),
             Git => "Git",
+            GitArchive => t("浏览此版本"),
+            GitMatrix => t("分支修复矩阵"),
+            GitTrace => t("追踪函数或选区演变"),
+            GitBits => t("寄存器位差异"),
+            GitSplit => t("拆分提交"),
+            GitStash => t("浏览储藏"),
+            GitTrees => t("并行工作树"),
+            GitRecover => t("找回提交"),
             Compare => t("文件比较"),
             Circuit => t("电路仿真"),
             Layout => t("布局"),
@@ -71,6 +111,14 @@ impl Topic {
             Ssh => Icon::Terminal,
             Code => Icon::Code,
             Git => Icon::Branch,
+            GitArchive => Icon::Files,
+            GitMatrix => Icon::Relations,
+            GitTrace => Icon::History,
+            GitBits => Icon::Pulse,
+            GitSplit => Icon::Commit,
+            GitStash => Icon::Bookmark,
+            GitTrees => Icon::Split,
+            GitRecover => Icon::History,
             Compare => Icon::Compare,
             Circuit => Icon::Chart,
             Layout => Icon::Split,
@@ -78,6 +126,21 @@ impl Topic {
             Tools => Icon::Toolbox,
         }
     }
+    fn git_tool(self) -> Option<crate::gitview::GuideTool> {
+        use crate::gitview::GuideTool;
+        Some(match self {
+            GitArchive => GuideTool::Archive,
+            GitMatrix => GuideTool::Matrix,
+            GitTrace => GuideTool::Evolution,
+            GitBits => GuideTool::Registers,
+            GitSplit => GuideTool::Split,
+            GitStash => GuideTool::Stash,
+            GitTrees => GuideTool::Worktrees,
+            GitRecover => GuideTool::Recovery,
+            _ => return None,
+        })
+    }
+
     fn tool(self) -> Option<Tool> {
         match self {
             Mqtt => Some(Tool::Mqtt),
@@ -98,6 +161,14 @@ impl Topic {
             Wave => "plot csv waveform",
             Code => "f1 sdk json rust c++",
             Git => "blame diff commit",
+            GitArchive => "git archive snapshot history grep 历史 快照 搜索 旧版 查代码 只读",
+            GitMatrix => "git patch patch-id cherry-pick backport matrix 客户分支 移植 等效 补丁",
+            GitTrace => "git log -l evolution line history 函数历史 演变 行历史 追溯 选区",
+            GitBits => "git bit register xor svd gpio 寄存器 位域 掩码 宏定义 数值差异",
+            GitSplit => "git split stage hunk index patch 分块 部分提交 暂存 代码 测试",
+            GitStash => "git stash restore pop 储藏 暂存恢复 单文件 找回",
+            GitTrees => "git worktree linked checkout 并行 双开 多窗口 分支 目录",
+            GitRecover => "git reflog recover reset restore 丢失 找回 已删除分支 误删 恢复",
             Compare => "diff merge",
             Layout => "layout",
             Look => "theme ui",
@@ -359,6 +430,14 @@ impl Guide {
                     Code => ("代码浏览器", "Code viewer"),
                     Syntax => ("代码配色和语法高亮", "Code colors and highlighting"),
                     Git => ("Git 查看器", "Git viewer"),
+                    GitArchive => ("浏览此版本", "Browse this revision"),
+                    GitMatrix => ("分支修复矩阵", "Branch fix matrix"),
+                    GitTrace => ("追踪函数或选区演变", "Track function or selection history"),
+                    GitBits => ("寄存器位差异", "Register bit changes"),
+                    GitSplit => ("拆分提交", "Split changes"),
+                    GitStash => ("浏览储藏", "Browse stashes"),
+                    GitTrees => ("并行工作树", "Parallel worktrees"),
+                    GitRecover => ("找回提交", "Recover a commit"),
                     Compare => ("比较与合并", "Compare and merge"),
                     Circuit => ("电路和接线", "Circuits and wiring"),
                     Layout => ("副页面", "Side page"),
@@ -734,7 +813,9 @@ impl Guide {
                     }
                 }
                 if size.x > 670. {
-                    let hint = if matches!(page, PageRef::Demo(_)) {
+                    let hint = if matches!(page, PageRef::Demo(topic) if topic.git_tool().is_some()) {
+                        wording("离线演示，不会修改仓库", "Offline demo. Your repository stays unchanged.")
+                    } else if matches!(page, PageRef::Demo(_)) {
                         t("示例演示，不会向设备发送指令")
                     } else {
                         wording("Ctrl+F 搜索    ↑ ↓ 切换条目", "Ctrl+F  Search    ↑ ↓  Browse")
@@ -835,9 +916,20 @@ impl App {
                 }
                 Code => self.goto_pane(Pane::Code),
                 Git => self.goto_pane(Pane::Git),
+                GitTrace => {
+                    self.goto_pane(Pane::Code);
+                    if let Some((path, start, end, text)) = self.code.evolution_range() {
+                        self.gitv.open_evolution(path, start, end, text);
+                    } else {
+                        self.toast(t("代码页右键可追踪函数或选区演变").to_owned(), ACCENT());
+                    }
+                }
                 Compare => self.goto_pane(Pane::Compare),
                 _ => {
-                    if let Some(tool) = topic.tool() {
+                    if let Some(tool) = topic.git_tool() {
+                        self.goto_pane(Pane::Git);
+                        self.gitv.open_from_guide(tool);
+                    } else if let Some(tool) = topic.tool() {
                         self.goto_pane(Pane::Tool(tool));
                     } else {
                         self.goto_pane(Pane::Debug);
@@ -920,6 +1012,26 @@ mod tests {
         assert!(guide.query.is_empty());
         guide.back();
         assert_eq!((guide.current, guide.step, guide.query.as_str()), (selected, 2, "F1"));
+    }
+
+    #[test]
+    fn git_demos_have_searchable_steps_and_distinct_round_trip_links() {
+        let guide = Guide::new(false);
+        let mut count = 0;
+        for topic in TOPICS.into_iter().filter(|topic| topic.git_tool().is_some()) {
+            count += 1;
+            assert!(topic.matches("git"));
+            let page = PageRef::Demo(topic);
+            let chapter = guide.related(page).unwrap();
+            assert_eq!(guide.related(chapter), Some(page));
+            for text in steps::steps(topic).into_iter().chain(steps::tips(topic)) {
+                assert!(!text.trim().is_empty());
+            }
+        }
+        assert_eq!(count, 8);
+        assert!(GitTrace.matches("git log -l"));
+        assert!(GitRecover.matches("reflog"));
+        assert!(GitMatrix.matches("cherry-pick"));
     }
 
     #[test]

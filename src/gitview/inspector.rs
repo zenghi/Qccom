@@ -4,7 +4,7 @@ use super::*;
 use crate::toolbox::svd;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Tool {
+pub(crate) enum Tool {
     Home,
     Archive,
     Matrix,
@@ -103,6 +103,23 @@ impl GitView {
         }
         let root = PathBuf::from(".");
         self.inspector = Some(Box::new(Inspector::Evolution(evolution::Panel::new(root, path, start, end, text, self.ctx.clone()))));
+    }
+
+    /// Explicit navigation from the tour. Never execute a preview or a write.
+    pub(crate) fn open_from_guide(&mut self, tool: Tool) {
+        if self.root.is_none() || self.svn.is_some() || self.inspecting() || self.confirm.is_some() || self.ops.tag_win.is_some() {
+            return;
+        }
+        let hash = match &self.sel {
+            Sel::Commit(hash) => Some(hash.clone()),
+            _ => None,
+        };
+        if hash.is_none() && matches!(tool, Tool::Archive | Tool::Matrix) {
+            self.show_history();
+            self.toast(t("请先在历史中选中一条提交"), ACCENT());
+            return;
+        }
+        self.open_tool(tool, hash);
     }
 
     pub(super) fn open_tool(&mut self, tool: Tool, hash: Option<String>) {

@@ -27,6 +27,14 @@ impl Topic {
             Code => gif!("code"),
             Syntax => gif!("syntax"),
             Git => gif!("git"),
+            GitArchive => gif!("git-archive"),
+            GitMatrix => gif!("git-matrix"),
+            GitTrace => gif!("git-trace"),
+            GitBits => gif!("git-bits"),
+            GitSplit => gif!("git-split"),
+            GitStash => gif!("git-stash"),
+            GitTrees => gif!("git-worktrees"),
+            GitRecover => gif!("git-reflog"),
             Compare => gif!("compare"),
             Circuit => gif!("circuit"),
             Layout => gif!("layout"),
@@ -147,8 +155,10 @@ mod tests {
     #[test]
     fn tour_movies_stay_small_and_each_step_has_a_complete_animation() {
         let mut total = 0;
+        let mut names = std::collections::HashSet::new();
         for topic in TOPICS {
             let (name, gif) = topic.clip();
+            assert!(names.insert(name), "{name}");
             total += gif.len();
             let mut last = None;
             let mut count = 0;

@@ -40,31 +40,8 @@ enum Topic {
 
 use Topic::*;
 const TOPICS: [Topic; 25] = [
-    Serial,
-    Recording,
-    Identity,
-    Snapshot,
-    Wave,
-    Mqtt,
-    Ble,
-    Network,
-    Ssh,
-    Code,
-    Syntax,
-    Git,
-    GitArchive,
-    GitMatrix,
-    GitTrace,
-    GitBits,
-    GitSplit,
-    GitStash,
-    GitTrees,
-    GitRecover,
-    Compare,
-    Circuit,
-    Layout,
-    Look,
-    Tools,
+    Serial, Recording, Identity, Snapshot, Wave, Mqtt, Ble, Network, Ssh, Code, Syntax, Git, GitArchive, GitMatrix, GitTrace, GitBits, GitSplit, GitStash, GitTrees, GitRecover, Compare, Circuit,
+    Layout, Look, Tools,
 ];
 
 impl Topic {

@@ -147,14 +147,14 @@ Windows 当前便携版请从 [官网](https://www.zenghi.com/) 下载。GitHub 
 
 | 系统 | 文件 | 说明 |
 |---|---|---|
-| Windows 10 / 11 x64 | `qccom-windows-x64.exe` | 双击运行。如果系统没有自带，需要装 USB 转串口驱动（CH340、CP210x、FTDI 等）。 |
-| Linux x64 | `qccom-linux-x64` | `chmod +x qccom-linux-x64 && ./qccom-linux-x64`。普通用户打开串口需要加入 `dialout` 组（Arch 是 `uucp`）：`sudo usermod -aG dialout $USER`，重新登录后生效。 |
+| Windows 10 / 11 x64 | 官网便携 EXE | 双击运行。如果系统没有自带，需要装 USB 转串口驱动（CH340、CP210x、FTDI 等）。 |
+| Linux x64 | [`qccom-linux-x64`（GitHub Releases）](https://github.com/zenghi/Qccom/releases) | `chmod +x qccom-linux-x64 && ./qccom-linux-x64`。普通用户打开串口需要加入 `dialout` 组（Arch 是 `uucp`）：`sudo usermod -aG dialout $USER`，重新登录后生效。 |
 
 带标签的发布文件如附有 `SHA256SUMS.txt` 可据此校验；官网 Windows 自动更新会核对配置的 SHA-256。
 
 Windows 版直接发布原始 EXE，可在应用内下载并校验更新，点击「重启并更新」后替换程序。
 
-**代码签名**。GitHub 已签名 Windows 发布流程要求验证 Authenticode。官网独立便携版可能尚未签名，请以实际下载文件的签名状态为准。新构建在积累信誉期间仍可能触发 SmartScreen 提示。详见[如何验证 Windows 下载](CODE_SIGNING.md#验证-windows-下载)和[隐私政策](https://www.zenghi.com/privacy/)。
+**代码签名**。GitHub 已签名 Windows 发布流程要求验证 Authenticode。官网独立便携版可能尚未签名，请以实际下载文件的签名状态为准。新构建在积累信誉期间仍可能触发 SmartScreen 提示。详见[如何验证 Windows 下载](CODE_SIGNING.md#验证-windows-下载)（请把示例命令的文件名替换为实际下载的 EXE 文件名；SHA-256 一致不代表已通过 Authenticode 签名）和[隐私政策](https://www.zenghi.com/privacy/)。
 
 ## 快速上手
 

@@ -20,6 +20,29 @@
   <a href="README.md">English</a> · 简体中文
 </p>
 
+<p align="center">
+  <strong><a href="https://www.zenghi.com/">官网下载 · 功能专题 · 操作教程</a></strong>
+  · 如果 QCCOM 帮你解决了实际调试问题，欢迎给本仓库点一个 Star。
+</p>
+
+## 从常用工具切换到 QCCOM
+
+不用一次学会所有功能。按照你原来使用的工具和调试场景，选择对应的入口：
+
+| 原来常用的工具 | QCCOM 对应场景 |
+|---|---|
+| SSCOM32 / SSCOM、XCOM、丁丁串口、HTerm、CoolTerm | 串口调试、UTF-8 / GBK、HEX 收发、快捷命令和日志分卷 |
+| MQTTX | MQTT 3.1.1 TCP/TLS 连接、发布订阅、保留消息和 QoS |
+| Packet Sender | TCP 客户端/服务器、UDP 收发与报文核对 |
+| nRF Connect | BLE 扫描、GATT 服务与特征、读写和通知 |
+| Postman | HTTP REST 接口、认证、请求变量与 cURL 导入导出 |
+| WebSocket 客户端 / websocat | WebSocket 文本和二进制报文 |
+| PuTTY、Xshell、SecureCRT、MobaXterm | 日常串口终端、SSH / Telnet 多会话及基于 OpenSSH 的 SFTP |
+| WinMerge / Beyond Compare | 文本、文件夹、二进制与固件 MAP 对比 |
+| VS Code、Zed、Source Insight | 固件代码编辑、Git 历史、编译烧录任务和串口日志同屏 |
+
+以上按实际任务说明替代场景，不代表第三方工具的所有协议、插件和高级功能均已实现。各专题教程及当前版本请到 [QCCOM 官网](https://www.zenghi.com/) 查看。
+
 ## 采集分析与 AI 连接
 
 在「调试 → ⋯ → 采集分析」打开当前设备的工作台。FireWater 数值行（如 `d:1500,1498,2.1` 加换行）和 JustFloat 小端浮点数组可直接出图。RawData 用于普通串口日志。在「配置」里选择采样协议、给通道命名或设置阈值。点击图面依次放置 A、B 游标。FFT 使用设定的固件采样率，批量接收的数据以主机到达时间定位，包内按采样间隔展开。
@@ -36,9 +59,11 @@
 - **MQTT 工具**　在本机订阅温度主题、发布一条读数，再到接收日志核对消息。[MQTT 发布与订阅图解](docs/mqtt-tool.zh-CN.md)
 - **代码对比工具**　在两版固件中找出改动的文件，再逐行核对 UART 波特率。[文件和文件夹对比图解](docs/code-compare.zh-CN.md)
 
-![QCCOM 以 115200 波特率连接设备，中间按颜色区分警告和错误日志，右侧列出 AT 快捷命令](docs/screenshot.png)
+![QCCOM 较早版本界面示例，115200 波特率下的彩色日志及 AT 快捷命令](docs/screenshot.png)
 
-QCCOM 用 Rust + [egui](https://github.com/emilk/egui) 编写，只有一个可执行文件（Windows 版约 8 MB），免安装、不需要运行库、不需要管理员权限。启动不到一秒，几十万行日志也能流畅滚动。
+*历史界面演示，当前版本界面可能有所不同。*
+
+QCCOM 用 Rust + [egui](https://github.com/emilk/egui) 编写，只有一个可执行文件（实际大小以官网下载文件为准），免安装、不需要运行库、不需要管理员权限。启动不到一秒，几十万行日志也能流畅滚动。
 
 ## 主要功能
 
@@ -118,18 +143,18 @@ QCCOM 用 Rust + [egui](https://github.com/emilk/egui) 编写，只有一个可�
 
 ## 下载
 
-到 [Releases 页面](https://github.com/zenghi/QCCOM/releases) 下载最新版。
+Windows 当前便携版请从 [官网](https://www.zenghi.com/) 下载。GitHub Releases 保留带标签的源码与 Linux 发布文件，其中的版本与官网可能不同。
 
 | 系统 | 文件 | 说明 |
 |---|---|---|
 | Windows 10 / 11 x64 | `qccom-windows-x64.exe` | 双击运行。如果系统没有自带，需要装 USB 转串口驱动（CH340、CP210x、FTDI 等）。 |
 | Linux x64 | `qccom-linux-x64` | `chmod +x qccom-linux-x64 && ./qccom-linux-x64`。普通用户打开串口需要加入 `dialout` 组（Arch 是 `uucp`）：`sudo usermod -aG dialout $USER`，重新登录后生效。 |
 
-每个版本都附带 `SHA256SUMS.txt`，可以用来校验下载的文件。
+带标签的发布文件如附有 `SHA256SUMS.txt` 可据此校验；官网 Windows 自动更新会核对配置的 SHA-256。
 
 Windows 版直接发布原始 EXE，可在应用内下载并校验更新，点击「重启并更新」后替换程序。
 
-**代码签名**。Windows 正式发布要求通过 SignPath 签名并验证 Authenticode。新构建在积累信誉期间仍可能触发 SmartScreen 提示。详见[如何验证 Windows 下载](CODE_SIGNING.md#验证-windows-下载)和[隐私政策](https://www.zenghi.com/privacy/)。
+**代码签名**。GitHub 已签名 Windows 发布流程要求验证 Authenticode。官网独立便携版可能尚未签名，请以实际下载文件的签名状态为准。新构建在积累信誉期间仍可能触发 SmartScreen 提示。详见[如何验证 Windows 下载](CODE_SIGNING.md#验证-windows-下载)和[隐私政策](https://www.zenghi.com/privacy/)。
 
 ## 快速上手
 

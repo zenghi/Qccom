@@ -27,7 +27,7 @@
 QCCOM is a single portable executable written in Rust with [egui](https://github.com/emilk/egui). No installer, no runtime, no admin rights. It starts in well under a second and stays smooth with hundreds of thousands of log lines.
 
 <p align="center">
-  <strong><a href="https://www.zenghi.com/">Official website · Windows download · Tutorials</a></strong>
+  <strong><a href="https://www.zenghi.com/en/">Official website · Windows download · Tutorials</a></strong>
   · If QCCOM helps you debug, consider starring this repository.
 </p>
 
@@ -47,7 +47,7 @@ QCCOM combines common embedded debugging tasks in one workspace. Switching from 
 | WinMerge / Beyond Compare | Text, folder, HEX/binary and firmware MAP comparisons |
 | VS Code, Zed or Source Insight | Firmware-focused editing, Git history, build/flash task integration and serial logs beside code |
 
-These are alternatives for the listed workflows, not a claim of full protocol, plugin or feature parity. Use the [official site](https://www.zenghi.com/) to explore the corresponding guides and download the current build.
+These are alternatives for the listed workflows, not a claim of full protocol, plugin or feature parity. Use the [official site](https://www.zenghi.com/en/) to explore the corresponding guides and download the current build.
 
 ## Signal acquisition and MCP
 
@@ -131,16 +131,16 @@ More in the [user guide](docs/USER_GUIDE.md).
 
 ## Download
 
-Download the current Windows portable build from the [official website](https://www.zenghi.com/). GitHub Releases retains tagged source and Linux release artifacts; the version there may differ from the website build.
+Download the current Windows portable build from the [official website](https://www.zenghi.com/en/). GitHub Releases retains tagged source and Linux release artifacts; the version there may differ from the website build.
 
 | Platform | File | Notes |
 |---|---|---|
-| Windows 10 / 11 x64 | `qccom-windows-x64.exe` | Double-click to run. Install the USB-serial driver for your adapter (CH340, CP210x, FTDI…) if Windows does not have it. |
-| Linux x64 | `qccom-linux-x64` | `chmod +x qccom-linux-x64 && ./qccom-linux-x64`. To open serial ports without root, add yourself to the `dialout` group (`uucp` on Arch): `sudo usermod -aG dialout $USER`, then log out and back in. |
+| Windows 10 / 11 x64 | Portable EXE from the official site | Double-click to run. Install the USB-serial driver for your adapter (CH340, CP210x, FTDI…) if Windows does not have it. |
+| Linux x64 | [`qccom-linux-x64` (GitHub Releases)](https://github.com/zenghi/Qccom/releases) | `chmod +x qccom-linux-x64 && ./qccom-linux-x64`. To open serial ports without root, add yourself to the `dialout` group (`uucp` on Arch): `sudo usermod -aG dialout $USER`, then log out and back in. |
 
 For tagged release artifacts, use the accompanying `SHA256SUMS.txt` when available; the official Windows updater verifies the configured SHA-256. The Windows executable is distributed without executable packing. QCCOM can download Windows updates, verify the file, and replace the executable when you restart from the update card.
 
-**Code signing**. The signed GitHub Windows release workflow requires a valid Authenticode signature. The separate website portable build may be unsigned; check the actual downloaded file's signature. SmartScreen may still warn about a newly published build while it gains reputation. See [how to verify a Windows download](CODE_SIGNING.md#verify-a-windows-download) and the [privacy policy](https://www.zenghi.com/en/privacy/).
+**Code signing**. The signed GitHub Windows release workflow requires a valid Authenticode signature. The separate website portable build may be unsigned; check the actual downloaded file's signature. SmartScreen may still warn about a newly published build while it gains reputation. See [how to verify a Windows download](CODE_SIGNING.md#verify-a-windows-download) (substitute the actual downloaded filename in the example commands; matching SHA-256 does not establish an Authenticode signature) and the [privacy policy](https://www.zenghi.com/en/privacy/).
 
 ## Quick start
 

@@ -29,6 +29,8 @@ Check the Python terminal first, then the matching **RX** log. TCP can split or 
 
 ## Try two encodings without changing the server
 
+To preview the bytes, open [QCCOM Serial Lab](https://qccom-lab.violetgoldfinch1.chatgpt.site/en#decode). Select **GBK hello** and **UTF-8 hello**, compare their lengths, then copy either hex sample into QCCOM. The decoder runs in your browser and sends nothing to the device.
+
 On the TCP connection, enable **HEX send**, leave the checksum off and paste one row at a time. The last two bytes already encode CRLF. Use **HEX display** to compare the returned bytes, then switch to text and choose the matching encoding.
 
 | Paste into HEX send | Bytes | Text encoding | Text before CRLF |

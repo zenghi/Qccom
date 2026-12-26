@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="530" viewBox="0 0 1120 530" role="img" aria-labelledby="title desc">
+<title id="title">LED current at supply, forward voltage and resistor limits</title>
+<desc id="desc">The target interval is 2.5 to 5 milliamperes. Only the 360 ohm resistor at one percent stays within both limits.</desc>
+<rect x="0.00" y="0" width="1120.00" height="530" fill="#0a141d" rx="16"/>
+<text x="45.00" y="55" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="30" fill="#eef6fb">LED   /   Current range (mA)</text>
+<text x="1070.00" y="55" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="23" fill="#6de9d9">Target  2.50–5.00 mA</text>
+<rect x="555.00" y="94" width="275.00" height="336" fill="#153939" rx="0"/>
+<rect x="280.00" y="94" width="1.50" height="336" fill="#344450" rx="0"/>
+<text x="280.00" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="20" fill="#b5c7d0">0</text>
+<rect x="390.00" y="94" width="1.50" height="336" fill="#344450" rx="0"/>
+<text x="390.00" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="20" fill="#b5c7d0">1</text>
+<rect x="500.00" y="94" width="1.50" height="336" fill="#344450" rx="0"/>
+<text x="500.00" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="20" fill="#b5c7d0">2</text>
+<rect x="555.00" y="94" width="1.50" height="336" fill="#6de9d9" rx="0"/>
+<text x="555.00" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="20" fill="#6de9d9">2.5</text>
+<rect x="610.00" y="94" width="1.50" height="336" fill="#344450" rx="0"/>
+<text x="610.00" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="20" fill="#b5c7d0">3</text>
+<rect x="720.00" y="94" width="1.50" height="336" fill="#344450" rx="0"/>
+<text x="720.00" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="20" fill="#b5c7d0">4</text>
+<rect x="830.00" y="94" width="1.50" height="336" fill="#6de9d9" rx="0"/>
+<text x="830.00" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="20" fill="#6de9d9">5</text>
+<rect x="940.00" y="94" width="1.50" height="336" fill="#344450" rx="0"/>
+<text x="940.00" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="20" fill="#b5c7d0">6</text>
+<rect x="1050.00" y="94" width="1.50" height="336" fill="#344450" rx="0"/>
+<text x="1050.00" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="20" fill="#b5c7d0">7</text>
+<text x="45.00" y="153" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="22" fill="#eef6fb">270 Ω ±5%</text>
+<rect x="642.79" y="142" width="351.25" height="8" fill="#ffcb85" rx="4"/>
+<rect x="639.79" y="134" width="6.00" height="24" fill="#6de9d9" rx="2"/>
+<text x="632.79" y="153" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="21" fill="#6de9d9">3.298</text>
+<rect x="991.04" y="134" width="6.00" height="24" fill="#ffcb85" rx="2"/>
+<text x="1004.04" y="153" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="21" fill="#ffcb85">6.491</text>
+<text x="45.00" y="233" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="22" fill="#eef6fb">330 Ω ±5%</text>
+<rect x="576.83" y="222" width="287.39" height="8" fill="#ffcb85" rx="4"/>
+<rect x="573.83" y="214" width="6.00" height="24" fill="#6de9d9" rx="2"/>
+<text x="566.83" y="233" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="21" fill="#6de9d9">2.698</text>
+<rect x="861.21" y="214" width="6.00" height="24" fill="#ffcb85" rx="2"/>
+<text x="874.21" y="233" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="21" fill="#ffcb85">5.311</text>
+<text x="45.00" y="393" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="22" fill="#eef6fb">360 Ω ±1%</text>
+<rect x="562.87" y="382" width="231.02" height="8" fill="#6de9d9" rx="4"/>
+<rect x="559.87" y="374" width="6.00" height="24" fill="#6de9d9" rx="2"/>
+<text x="552.87" y="393" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="21" fill="#6de9d9">2.572</text>
+<rect x="790.89" y="374" width="6.00" height="24" fill="#6de9d9" rx="2"/>
+<text x="803.89" y="393" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="21" fill="#6de9d9">4.672</text>
+<text x="45.00" y="313" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="22" fill="#eef6fb">360 Ω ±5%</text>
+<rect x="552.09" y="302" width="263.44" height="8" fill="#ffcb85" rx="4"/>
+<rect x="549.09" y="294" width="6.00" height="24" fill="#ffcb85" rx="2"/>
+<text x="542.09" y="313" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="21" fill="#ffcb85">2.474</text>
+<rect x="812.53" y="294" width="6.00" height="24" fill="#6de9d9" rx="2"/>
+<text x="825.53" y="313" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="21" fill="#6de9d9">4.868</text>
+<text x="45.00" y="506" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="19" fill="#b5c7d0">Vs 3.135–3.465 V   /   Vf 1.8–2.2 V   /   Single LED with series resistor</text>
+</svg>

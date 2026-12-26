@@ -15,5 +15,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Find stale connections after rewiring](11-wiring-records.md) · [简体中文](../wiring-records.zh-CN.md). Compare six F1 wiring logs with and without scope probes, then check your own exports offline.
 - [Find the end of an AT+CSQ reply](12-at-csq.md) · [简体中文](../at-csq.zh-CN.md). Step through six RX samples to see how an early OK or missing LF affects line matching.
 - [Decode two Modbus TCP temperatures](13-modbus-float.md) · [简体中文](../modbus-float.zh-CN.md). Use a read-only loopback simulator to distinguish a word-order mismatch from a missing register or a pair spanning two channels.
+- [Check LED current at both tolerance limits](14-led-current.md) · [简体中文](../led-current.zh-CN.md). Compare 24 E24 resistor values and see why the same 360 Ω part passes at ±1% but falls short at ±5%.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

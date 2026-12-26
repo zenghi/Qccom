@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 568" width="1140" height="568" role="img" aria-labelledby="title desc">
+<title id="title">CAN · STD 123 · RX</title>
+<desc id="desc">At host times 0, 10, 60 and 70 ms, the gaps are 10, 50 and 10 ms. Smoothed values are 10, 18 and 16.4 ms. The last reading displays as 16 ms.</desc>
+<rect width="1140" height="568" rx="20" fill="#0b141d"/>
+<g font-family="DejaVu Sans Mono, monospace">
+<text x="44" y="58" fill="#69edd7" font-size="28" font-weight="600" text-anchor="start">CAN   /   STD 123   /   RX</text>
+<text x="1096" y="58" fill="#b7c9d9" font-size="25" font-weight="600" text-anchor="end">QCCOM    ·    BY ID</text>
+<path d="M44 88H1096M44 244H1096M44 440H1096" stroke="#314754" stroke-width="2"/>
+<text x="44" y="159" fill="#b7c9d9" font-size="25" font-weight="600" text-anchor="start">Host time</text>
+<path d="M288 150H398" stroke="#69edd7" stroke-width="4"/>
+<text x="343" y="132" fill="#69edd7" font-size="24" font-weight="600" text-anchor="middle">10 ms</text>
+<path d="M398 150H948" stroke="#ffbf7a" stroke-width="4"/>
+<text x="673" y="132" fill="#ffbf7a" font-size="24" font-weight="600" text-anchor="middle">50 ms</text>
+<path d="M948 150H1058" stroke="#69edd7" stroke-width="4"/>
+<text x="1003" y="132" fill="#69edd7" font-size="24" font-weight="600" text-anchor="middle">10 ms</text>
+<circle cx="288" cy="150" r="9" stroke="#0b141d" stroke-width="3" fill="#f9fcff"/>
+<text x="288" y="201" fill="#edf6ff" font-size="23" font-weight="600" text-anchor="middle">0 ms</text>
+<circle cx="398" cy="150" r="9" stroke="#0b141d" stroke-width="3" fill="#f9fcff"/>
+<text x="398" y="201" fill="#edf6ff" font-size="23" font-weight="600" text-anchor="middle">10 ms</text>
+<circle cx="948" cy="150" r="9" stroke="#0b141d" stroke-width="3" fill="#f9fcff"/>
+<text x="948" y="201" fill="#edf6ff" font-size="23" font-weight="600" text-anchor="middle">60 ms</text>
+<circle cx="1058" cy="150" r="9" stroke="#0b141d" stroke-width="3" fill="#f9fcff"/>
+<text x="1058" y="201" fill="#edf6ff" font-size="23" font-weight="600" text-anchor="middle">70 ms</text>
+<text x="44" y="291" fill="#b7c9d9" font-size="23" font-weight="600" text-anchor="start">RX</text>
+<text x="288" y="291" fill="#b7c9d9" font-size="23" font-weight="600" text-anchor="middle">0 ms</text>
+<text x="520" y="291" fill="#b7c9d9" font-size="23" font-weight="600" text-anchor="middle">10 ms</text>
+<text x="780" y="291" fill="#b7c9d9" font-size="23" font-weight="600" text-anchor="middle">60 ms</text>
+<text x="1010" y="291" fill="#b7c9d9" font-size="23" font-weight="600" text-anchor="middle">70 ms</text>
+<text x="44" y="348" fill="#b7c9d9" font-size="26" font-weight="600" text-anchor="start">Gap (ms)</text>
+<text x="288" y="348" fill="#ffbf7a" font-size="30" font-weight="600" text-anchor="middle">—</text>
+<text x="520" y="348" fill="#ffbf7a" font-size="30" font-weight="600" text-anchor="middle">10</text>
+<text x="780" y="348" fill="#ffbf7a" font-size="30" font-weight="600" text-anchor="middle">50</text>
+<text x="1010" y="348" fill="#ffbf7a" font-size="30" font-weight="600" text-anchor="middle">10</text>
+<text x="44" y="409" fill="#b7c9d9" font-size="26" font-weight="600" text-anchor="start">Smooth (ms)</text>
+<text x="288" y="409" fill="#69edd7" font-size="30" font-weight="600" text-anchor="middle">—</text>
+<text x="520" y="409" fill="#69edd7" font-size="30" font-weight="600" text-anchor="middle">10</text>
+<text x="780" y="409" fill="#69edd7" font-size="30" font-weight="600" text-anchor="middle">18</text>
+<text x="1010" y="409" fill="#69edd7" font-size="30" font-weight="600" text-anchor="middle">16.4</text>
+<text x="44" y="509" fill="#b7c9d9" font-size="26" font-weight="600" text-anchor="start">Display</text>
+<rect x="918" y="460" height="72" width="184" rx="10" fill="#11423e"/>
+<text x="288" y="509" fill="#edf6ff" font-size="30" font-weight="600" text-anchor="middle">—</text>
+<text x="520" y="509" fill="#edf6ff" font-size="30" font-weight="600" text-anchor="middle">10 ms</text>
+<text x="780" y="509" fill="#edf6ff" font-size="30" font-weight="600" text-anchor="middle">18 ms</text>
+<text x="1010" y="509" fill="#edf6ff" font-size="30" font-weight="600" text-anchor="middle">16 ms</text>
+</g></svg>

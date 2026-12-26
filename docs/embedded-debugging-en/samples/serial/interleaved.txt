@@ -1,0 +1,8 @@
+2026-11-18 12:00:00.000 RX [INFO] req=42,event=send
+2026-11-18 12:00:00.080 RX [INFO] req=420,event=send
+2026-11-18 12:00:00.100 RX [ERROR] req=42,event=timeout
+2026-11-18 12:00:00.105 RX [INFO] req=420,event=ack
+2026-11-18 12:00:00.110 RX [WARN] req=42,event=retry
+2026-11-18 12:00:00.125 RX [INFO] req=43,event=send
+2026-11-18 12:00:00.160 RX [INFO] req=42,event=ack
+2026-11-18 12:00:00.170 RX [INFO] req=43,event=ack

@@ -11,5 +11,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Measure PWM pulse width, period and duty cycle](07-vcd-pwm.md) · [简体中文](../vcd-pwm.zh-CN.md). Try four cursor positions on a two-channel VCD trace.
 - [Compare two NTC voltage dividers](08-ntc-divider.md) · [简体中文](../ntc-divider.zh-CN.md). Check how the same ADC code can give two different temperatures using a 121-row reference table.
 - [Compare parallel I²C pull-ups](09-i2c-pullups.md) · [简体中文](../i2c-pullups.zh-CN.md). Check rise time and sink current across 216 combinations of bus speed, capacitance and resistor count.
+- [Compare Intel HEX addresses and BIN offsets](10-intel-hex.md) · [简体中文](../intel-hex.zh-CN.md). Use four tiny files to distinguish a record split, a one-byte change and a 64 KiB move.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

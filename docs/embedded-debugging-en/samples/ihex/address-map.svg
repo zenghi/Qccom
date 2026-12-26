@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" width="1120" height="462" viewBox="0 0 1120 462">
+<title id="title">Intel HEX · A / D</title>
+<desc id="desc">Each file stores DE AD BE EF. The data in D starts 64 KiB higher. Eight addresses differ, while the four offsets in the separately exported binary files match.</desc>
+<rect width="1120" height="462" rx="21" fill="#0b131b"/>
+<g font-family="DejaVu Sans Mono,Consolas,monospace">
+<text x="38" y="50" text-anchor="start" font-size="29" fill="#aac8fe">Intel HEX</text>
+<text x="1080" y="50" text-anchor="end" font-size="22" fill="#becfdb">QCCOM</text>
+<path d="M36 76H1084 M36 276H1084" stroke="#324451"/>
+<text x="39" y="113" text-anchor="start" font-size="22" fill="#becfdb">Address</text>
+<text x="302" y="113" text-anchor="start" font-size="22" fill="#becfdb">A.hex</text>
+<text x="656" y="113" text-anchor="start" font-size="22" fill="#becfdb">D.hex</text>
+<text x="38" y="168" text-anchor="start" font-size="24" fill="#aac8fe">0x08000010</text>
+<rect x="302" y="134" width="64" height="52" rx="7" fill="#3e2b1d"/>
+<text x="334" y="169" text-anchor="middle" font-size="26" fill="#ffc075">DE</text>
+<rect x="374" y="134" width="64" height="52" rx="7" fill="#3e2b1d"/>
+<text x="406" y="169" text-anchor="middle" font-size="26" fill="#ffc075">AD</text>
+<rect x="446" y="134" width="64" height="52" rx="7" fill="#3e2b1d"/>
+<text x="478" y="169" text-anchor="middle" font-size="26" fill="#ffc075">BE</text>
+<rect x="518" y="134" width="64" height="52" rx="7" fill="#3e2b1d"/>
+<text x="550" y="169" text-anchor="middle" font-size="26" fill="#ffc075">EF</text>
+<rect x="656" y="134" width="64" height="52" rx="7" fill="none" stroke="#4c5f6e" stroke-dasharray="5 4"/>
+<text x="688" y="169" text-anchor="middle" font-size="25" fill="#8499aa">--</text>
+<rect x="728" y="134" width="64" height="52" rx="7" fill="none" stroke="#4c5f6e" stroke-dasharray="5 4"/>
+<text x="760" y="169" text-anchor="middle" font-size="25" fill="#8499aa">--</text>
+<rect x="800" y="134" width="64" height="52" rx="7" fill="none" stroke="#4c5f6e" stroke-dasharray="5 4"/>
+<text x="832" y="169" text-anchor="middle" font-size="25" fill="#8499aa">--</text>
+<rect x="872" y="134" width="64" height="52" rx="7" fill="none" stroke="#4c5f6e" stroke-dasharray="5 4"/>
+<text x="904" y="169" text-anchor="middle" font-size="25" fill="#8499aa">--</text>
+<text x="38" y="234" text-anchor="start" font-size="24" fill="#aac8fe">0x08010010</text>
+<rect x="302" y="200" width="64" height="52" rx="7" fill="none" stroke="#4c5f6e" stroke-dasharray="5 4"/>
+<text x="334" y="235" text-anchor="middle" font-size="25" fill="#8499aa">--</text>
+<rect x="374" y="200" width="64" height="52" rx="7" fill="none" stroke="#4c5f6e" stroke-dasharray="5 4"/>
+<text x="406" y="235" text-anchor="middle" font-size="25" fill="#8499aa">--</text>
+<rect x="446" y="200" width="64" height="52" rx="7" fill="none" stroke="#4c5f6e" stroke-dasharray="5 4"/>
+<text x="478" y="235" text-anchor="middle" font-size="25" fill="#8499aa">--</text>
+<rect x="518" y="200" width="64" height="52" rx="7" fill="none" stroke="#4c5f6e" stroke-dasharray="5 4"/>
+<text x="550" y="235" text-anchor="middle" font-size="25" fill="#8499aa">--</text>
+<rect x="656" y="200" width="64" height="52" rx="7" fill="#3e2b1d"/>
+<text x="688" y="235" text-anchor="middle" font-size="26" fill="#ffc075">DE</text>
+<rect x="728" y="200" width="64" height="52" rx="7" fill="#3e2b1d"/>
+<text x="760" y="235" text-anchor="middle" font-size="26" fill="#ffc075">AD</text>
+<rect x="800" y="200" width="64" height="52" rx="7" fill="#3e2b1d"/>
+<text x="832" y="235" text-anchor="middle" font-size="26" fill="#ffc075">BE</text>
+<rect x="872" y="200" width="64" height="52" rx="7" fill="#3e2b1d"/>
+<text x="904" y="235" text-anchor="middle" font-size="26" fill="#ffc075">EF</text>
+<text x="1080" y="113" text-anchor="end" font-size="22" fill="#becfdb">Diff</text>
+<text x="1080" y="168" text-anchor="end" font-size="24" fill="#ffc075">4 B</text>
+<text x="1080" y="234" text-anchor="end" font-size="24" fill="#ffc075">4 B</text>
+<text x="38" y="316" text-anchor="start" font-size="22" fill="#becfdb">BIN offset</text>
+<text x="302" y="316" text-anchor="start" font-size="22" fill="#becfdb">A.bin</text>
+<text x="656" y="316" text-anchor="start" font-size="22" fill="#becfdb">D.bin</text>
+<text x="38" y="372" text-anchor="start" font-size="24" fill="#aac8fe">0x00000000</text>
+<rect x="302" y="338" width="64" height="52" rx="7" fill="#103633"/>
+<text x="334" y="373" text-anchor="middle" font-size="26" fill="#64efda">DE</text>
+<rect x="374" y="338" width="64" height="52" rx="7" fill="#103633"/>
+<text x="406" y="373" text-anchor="middle" font-size="26" fill="#64efda">AD</text>
+<rect x="446" y="338" width="64" height="52" rx="7" fill="#103633"/>
+<text x="478" y="373" text-anchor="middle" font-size="26" fill="#64efda">BE</text>
+<rect x="518" y="338" width="64" height="52" rx="7" fill="#103633"/>
+<text x="550" y="373" text-anchor="middle" font-size="26" fill="#64efda">EF</text>
+<rect x="656" y="338" width="64" height="52" rx="7" fill="#103633"/>
+<text x="688" y="373" text-anchor="middle" font-size="26" fill="#64efda">DE</text>
+<rect x="728" y="338" width="64" height="52" rx="7" fill="#103633"/>
+<text x="760" y="373" text-anchor="middle" font-size="26" fill="#64efda">AD</text>
+<rect x="800" y="338" width="64" height="52" rx="7" fill="#103633"/>
+<text x="832" y="373" text-anchor="middle" font-size="26" fill="#64efda">BE</text>
+<rect x="872" y="338" width="64" height="52" rx="7" fill="#103633"/>
+<text x="904" y="373" text-anchor="middle" font-size="26" fill="#64efda">EF</text>
+<text x="1080" y="372" text-anchor="end" font-size="24" fill="#64efda">0 B</text>
+<text x="38" y="433" text-anchor="start" font-size="20" fill="#becfdb">0x08010010 − 0x08000010 = 64 KiB</text>
+<text x="1080" y="433" text-anchor="end" font-size="21" fill="#ffc075">HEX   4 + 4 = 8 B</text>
+</g></svg>

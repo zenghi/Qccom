@@ -129,7 +129,7 @@ fn branches(root: &Path, hash: &str, scope: Scope, query: &str) -> Result<(Vec<R
 }
 
 // 将差异直接通过管道交给 Git，内存中只保留短小的 patch-id / commit-id 对。
-fn patch_ids(root: &Path, tip: &str, single: bool) -> Option<Vec<(String, String)>> {
+pub(super) fn patch_ids(root: &Path, tip: &str, single: bool) -> Option<Vec<(String, String)>> {
     let git = || {
         let mut cmd = Command::new("git");
         cmd.arg("-C").arg(root).env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_LAZY_FETCH", "1").stderr(Stdio::null());

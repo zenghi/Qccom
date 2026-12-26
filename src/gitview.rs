@@ -28,11 +28,14 @@ mod split;
 mod stashes;
 
 use inspector::{Inspector, Tool};
+mod atlas;
 mod divergence;
+mod firmware;
 mod history_checkout;
 mod history_compare;
 mod history_ui;
 mod ops;
+mod panorama;
 mod svn;
 mod watch;
 
@@ -40,8 +43,7 @@ pub(crate) use inspector::Tool as GuideTool;
 pub(crate) use watch::watch_dirs;
 
 const BRANCH_ROW_H: f32 = 28.0;
-const LANE_W: f32 = 14.0;
-const MAX_LANES: usize = 14;
+const LANE_W: f32 = 29.0;
 const PAGE: usize = 1500;
 
 fn lane_colors() -> [Color32; 8] {
@@ -63,6 +65,7 @@ pub struct GitSettings {
     pub root: String,
     pub side_width: f32,
     pub detail_width: f32,
+    layout: atlas::Layout,
 }
 
 impl Default for GitSettings {
@@ -70,12 +73,16 @@ impl Default for GitSettings {
         Self {
             root: String::new(),
             side_width: 270.0,
-            detail_width: 420.0,
+            detail_width: 388.0,
+            layout: Default::default(),
         }
     }
 }
 
 pub enum GitEvt {
+    ReleaseSerial,
+    ReleaseMqtt,
+    ReleaseReview(String),
     TraceSelection,
     Toast(String, Color32),
     /// 写操作已结束。即使命令报错，索引或工作区也可能已经变化。
@@ -92,7 +99,8 @@ pub enum GitEvt {
 
 enum Msg {
     Branches(u64, Result<Vec<Branch>, String>),
-    Log(u64, Result<Vec<Commit>, String>, Option<divergence::Divergence>),
+    Log(u64, Result<atlas::Prepared, String>, Option<divergence::Divergence>),
+    Atlas(atlas::Reply),
     Info(String, Result<history_ui::Details, String>),
     Comparison(u64, Result<(String, git::ComparedFiles), String>),
     Diff(u64, Result<DiffContent, String>),
@@ -201,6 +209,9 @@ pub struct GitView {
     commits: Vec<Commit>,
     history_refs: history_ui::RefIndex,
     rows: Vec<GraphRow>,
+    atlas: atlas::State,
+    panorama: panorama::State,
+    firmware: firmware::Firmware,
     graph_w: usize,
     log_gen: u64,
     log_scroll_id: u64,
@@ -270,6 +281,9 @@ impl GitView {
             commits: vec![],
             history_refs: Default::default(),
             rows: vec![],
+            atlas: Default::default(),
+            panorama: Default::default(),
+            firmware: Default::default(),
             graph_w: 1,
             log_gen: 0,
             log_scroll_id: 0,
@@ -351,6 +365,10 @@ impl GitView {
         self.blame_target = None;
         self.inspector = None;
         self.repo_gen += 1;
+        self.clear_history();
+        self.atlas = Default::default();
+        self.panorama = Default::default();
+        self.firmware = Default::default();
         self.s.root = root.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         self.show_narrow_commit = false;
         self.root = root;
@@ -375,9 +393,7 @@ impl GitView {
         self.info = None;
         self.diff = None;
         self.file_sel = None;
-        self.commits.clear();
         self.history_refs = Default::default();
-        self.rows.clear();
         self.limit = PAGE;
         self.confirm = None;
         self.history_click = None;
@@ -544,6 +560,8 @@ impl GitView {
     fn reset_log(&mut self) {
         self.history_refs.follow = false;
         self.log_scroll_id += 1;
+        self.panorama.reset();
+        self.atlas.lane_start = 0;
         self.limit = PAGE;
         self.load_log();
     }
@@ -579,6 +597,7 @@ impl GitView {
         if changing {
             self.set_repo(Some(target.root.clone()), false);
         }
+        self.s.layout = atlas::Layout::History;
         self.show_narrow_commit = true;
         self.history_click = None;
         self.scroll_to_sel = true;
@@ -595,9 +614,9 @@ impl GitView {
 
     // A line can originate outside the history filter, or before the first loaded page.
     fn visible_commit(&self, hash: &str) -> Option<&Commit> {
-        self.commits
-            .iter()
-            .find(|c| c.hash == hash)
+        self.commit_index(hash)
+            .and_then(|i| self.commits.get(i))
+            .or_else(|| self.atlas.external.as_ref().filter(|c| c.hash == hash))
             .or_else(|| self.blame_target.as_ref().map(|b| &b.commit).filter(|c| c.hash == hash))
     }
 
@@ -608,9 +627,11 @@ impl GitView {
             self.history_refs.follow = false;
         }
         if self.sel == Sel::Commit(hash.into()) {
+            self.atlas.cancel_reveal();
             return;
         }
         self.blame_target = None;
+        self.atlas.on_select(hash);
         self.sel = Sel::Commit(hash.into());
         self.info = None;
         self.diff = None;
@@ -676,6 +697,9 @@ impl GitView {
     fn poll(&mut self) {
         while let Ok((repo_gen, m)) = self.rx.try_recv() {
             if repo_gen != self.repo_gen {
+                if let Msg::Log(_, Ok(prepared), _) = m {
+                    Self::retire_history(prepared.commits.len(), prepared);
+                }
                 continue;
             }
             match m {
@@ -689,7 +713,7 @@ impl GitView {
                     }
                     self.branches_loading = false;
                     self.branches_error = None;
-                    self.history_refs.refresh_branches(&branches, &self.commits);
+                    self.history_refs.refresh_indexed(&branches, &self.commits, &self.atlas);
                     self.branches = branches;
                 }
                 Msg::Branches(g, Err(e)) if g == self.branches_gen => {
@@ -713,6 +737,7 @@ impl GitView {
                 }
                 Msg::SvnCompare(Ok(event)) => self.events.push(event),
                 Msg::SvnCompare(Err(error)) => self.toast(error, ERR()),
+                Msg::Atlas(reply) => self.atlas_reply(reply),
                 Msg::Log(g, r, delta) if g == self.log_gen => {
                     self.loading_log = false;
                     self.divergence = delta;
@@ -721,10 +746,7 @@ impl GitView {
                     }
                     match r {
                         Ok(c) => {
-                            self.rows = git::graph(&c);
-                            self.graph_w = self.rows.iter().map(|r| r.width).max().unwrap_or(1).clamp(1, MAX_LANES);
-                            self.history_refs.locate_head(&self.branches, &c);
-                            self.commits = c;
+                            self.install_history(c);
                             // A filtered-out commit must not leave a permanent loading panel.
                             if matches!(&self.sel, Sel::Commit(hash) if self.visible_commit(hash).is_none()) {
                                 self.sel = Sel::None;
@@ -734,7 +756,7 @@ impl GitView {
                                 self.show_narrow_commit = false;
                                 self.history_click = None;
                             }
-                            if self.sel == Sel::None {
+                            if self.sel == Sel::None && !self.atlas.revealing {
                                 if let Some(c) = self.commits.first() {
                                     let h = c.hash.clone();
                                     self.select_commit(&h);
@@ -744,6 +766,7 @@ impl GitView {
                         Err(e) => self.err = Some(e),
                     }
                 }
+                Msg::Log(_, Ok(prepared), _) => Self::retire_history(prepared.commits.len(), prepared),
                 Msg::Log(..) => {}
                 Msg::Info(h, r) => {
                     if self.sel == Sel::Commit(h) {
@@ -800,7 +823,7 @@ impl GitView {
                             self.branches_gen += 1;
                             self.branches_loading = false;
                             self.branches_error = None;
-                            self.history_refs.refresh_branches(&branches, &self.commits);
+                            self.history_refs.refresh_indexed(&branches, &self.commits, &self.atlas);
                             self.branches = branches;
                             self.resolve_history_checkout(&hash);
                         }
@@ -813,6 +836,9 @@ impl GitView {
                         Ok(_) => {
                             // Ignore status and ref reads started before checkout finished.
                             self.repo_gen += 1;
+                            self.atlas.cancel_reveal();
+                            self.atlas.external = None;
+                            self.panorama = Default::default();
                             self.compare_anchor = None;
                             if matches!(self.sel, Sel::Compare(_)) {
                                 self.sel = Sel::None;
@@ -844,8 +870,14 @@ impl GitView {
             if at.elapsed().as_millis() > 350 {
                 self.query_at = None;
                 if self.query != self.query_sent {
-                    self.query_sent = self.query.clone();
-                    self.reset_log();
+                    if let Err(message) = git::HistoryFilter::parse(&self.query).dates() {
+                        self.toast(message, WARN());
+                    } else {
+                        self.atlas.cancel_reveal();
+                        self.atlas.external = None;
+                        self.query_sent = self.query.clone();
+                        self.reset_log();
+                    }
                 }
             } else {
                 self.ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -930,6 +962,15 @@ impl GitView {
                     Act::GitRefresh => self.refresh(),
                     Act::GitFetch => self.run_op(t("拉取"), vec!["fetch".into(), "--all".into(), "--prune".into()]),
                     Act::GitFind => {
+                        if !matches!(self.sel, Sel::Work | Sel::Compare(_)) && (self.s.layout == atlas::Layout::Firmware || self.show_narrow_commit || self.diff.is_some() || self.sel == Sel::Sizes) {
+                            self.s.layout = atlas::Layout::History;
+                            self.show_narrow_commit = false;
+                            if self.sel == Sel::Sizes {
+                                self.sel = Sel::None;
+                            }
+                        }
+                        self.diff = None;
+                        self.file_sel = None;
                         let hint = if matches!(self.sel, Sel::Work | Sel::Compare(_)) {
                             t("筛选文件名…")
                         } else {
@@ -946,84 +987,106 @@ impl GitView {
             return;
         }
         let w = ui.available_width();
-        let sidebar = w >= if compact { 1100.0 } else { 960.0 };
-        if sidebar {
-            egui::SidePanel::left("git-side")
-                .frame(egui::Frame::new().fill(BG1()))
-                .default_width(self.s.side_width)
-                .width_range(220.0..=(w * 0.26).clamp(220.0, 460.0))
-                .resizable(true)
-                .show_inside(ui, |ui| {
-                    self.s.side_width = ui.available_width();
-                    self.side_panel(ui);
-                });
-        }
-        let narrow = w <= 760.0;
-        if self.sel != Sel::None && !narrow {
-            egui::SidePanel::right("git-detail")
-                .frame(egui::Frame::new().fill(BG1()))
-                .default_width(self.s.detail_width)
-                .width_range(300.0..=(ui.available_width() - 310.0).clamp(300.0, 760.0))
-                .resizable(true)
-                .show_inside(ui, |ui| {
-                    self.s.detail_width = ui.available_width();
-                    match self.sel.clone() {
-                        Sel::Work => self.work_panel(ui, false),
-                        Sel::Commit(h) => self.commit_panel(ui, &h),
-                        Sel::Compare(c) => self.comparison_panel(ui, c),
-                        Sel::Sizes => self.sizes_panel(ui),
-                        Sel::None => {}
-                    }
-                });
-        }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0())).show_inside(ui, |ui| {
-            if !sidebar {
-                ui.horizontal(|ui| {
-                    self.compact_branch_picker(ui);
-                    let head = self.head_name();
-                    let compact_menu = ui.available_width() < 242.;
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let menu = if compact_menu { "⋯".to_owned() } else { t("更多 Git 操作") };
-                        ui.menu_button(menu, |ui| {
-                            ui.set_width(270.0);
-                            ui.set_max_height(440.0);
-                            self.side_panel(ui);
-                        })
-                        .response
-                        .on_hover_text(if compact_menu { t("更多 Git 操作") } else { t("全部分支") });
-                        if !head.is_empty() && ui.available_width() > 36. {
-                            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
-                            draw_ref_name(ui.painter(), rect, &head, FontId::monospace(12.), ACCENT());
-                            response.on_hover_text(tf("当前分支：{}", &[&head]));
+        self.atlas_toolbar(ui, compact);
+        let history = self.s.layout == atlas::Layout::History || !matches!(self.sel, Sel::None | Sel::Commit(_)) || self.diff.is_some();
+        let sidebar = history && self.atlas.sidebar;
+        if !history {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0())).show_inside(ui, |ui| {
+                if self.s.layout == atlas::Layout::Panorama {
+                    self.panorama_ui(ui);
+                } else {
+                    self.firmware_ui(ui);
+                }
+            });
+        } else {
+            let dragging = ui.input(|i| i.pointer.primary_down());
+            if sidebar {
+                let max = (w * 0.26).clamp(220., 460.);
+                let want = self.s.side_width.clamp(220., max);
+                egui::SidePanel::left("git-side")
+                    .frame(egui::Frame::new().fill(BG1()))
+                    .default_width(want)
+                    .width_range(if dragging { 220. } else { want }..=max)
+                    .resizable(true)
+                    .show_inside(ui, |ui| {
+                        if dragging && (ui.available_width() - want).abs() > 0.5 {
+                            self.s.side_width = ui.available_width();
+                        }
+                        self.side_panel(ui);
+                    });
+            }
+            let narrow = self.atlas.narrow;
+            if self.sel != Sel::None && !narrow {
+                let max = (ui.available_width() - 310.).clamp(300., 760.);
+                let want = self.s.detail_width.clamp(300., max);
+                egui::SidePanel::right("git-detail")
+                    .frame(egui::Frame::new().fill(BG1()))
+                    .default_width(want)
+                    .width_range(if dragging { 300. } else { want }..=max)
+                    .resizable(true)
+                    .show_inside(ui, |ui| {
+                        if dragging && (ui.available_width() - want).abs() > 0.5 {
+                            self.s.detail_width = ui.available_width();
+                        }
+                        match self.sel.clone() {
+                            Sel::Work => self.work_panel(ui),
+                            Sel::Commit(h) => self.commit_panel(ui, &h),
+                            Sel::Compare(c) => self.comparison_panel(ui, c),
+                            Sel::Sizes => self.sizes_panel(ui),
+                            Sel::None => {}
                         }
                     });
-                });
             }
-            if self.diff.is_some() {
-                self.diff_view(ui);
-            } else if narrow && matches!(self.sel, Sel::Compare(_)) {
-                if let Sel::Compare(c) = self.sel.clone() {
-                    self.comparison_panel(ui, c);
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0())).show_inside(ui, |ui| {
+                if narrow && self.diff.is_none() && matches!(self.sel, Sel::None | Sel::Work | Sel::Commit(_)) && !(self.show_narrow_commit && matches!(self.sel, Sel::Commit(_))) {
+                    let work = self.sel == Sel::Work;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        let w = ((ui.available_width() - 4.) / 2.).min(174.);
+                        let count = self.dirty_count();
+                        let mut changes = t("工作区更改").to_owned();
+                        if count > 0 {
+                            changes.push_str(&format!("  {count}"));
+                        }
+                        for (target, label) in [(false, t("提交历史").to_owned()), (true, changes)] {
+                            let button = egui::Button::new(&label).selected(work == target).truncate();
+                            if ui.add_sized(vec2(w, 26.), button).on_hover_text(label).clicked() && target != work {
+                                if target {
+                                    self.show_work();
+                                } else {
+                                    self.show_history();
+                                }
+                            }
+                        }
+                    });
                 }
-            } else if narrow && self.sel == Sel::Sizes {
-                if icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
-                    self.show_history();
+                if self.diff.is_some() {
+                    self.diff_view(ui);
+                } else if narrow && matches!(self.sel, Sel::Compare(_)) {
+                    if let Sel::Compare(c) = self.sel.clone() {
+                        self.comparison_panel(ui, c);
+                    }
+                } else if narrow && self.sel == Sel::Sizes {
+                    if icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
+                        self.show_history();
+                    }
+                    self.sizes_panel(ui);
+                } else if narrow && self.show_narrow_commit && matches!(self.sel, Sel::Commit(_)) {
+                    if icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
+                        self.show_narrow_commit = false;
+                    }
+                    if let Sel::Commit(hash) = self.sel.clone() {
+                        self.commit_panel(ui, &hash);
+                    }
+                } else if narrow && self.sel == Sel::Work {
+                    self.work_panel(ui);
+                } else {
+                    self.commit_list(ui, !sidebar && !narrow, narrow);
                 }
-                self.sizes_panel(ui);
-            } else if narrow && self.show_narrow_commit && matches!(self.sel, Sel::Commit(_)) {
-                if icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
-                    self.show_narrow_commit = false;
-                }
-                if let Sel::Commit(hash) = self.sel.clone() {
-                    self.commit_panel(ui, &hash);
-                }
-            } else if narrow && self.sel == Sel::Work {
-                self.work_panel(ui, true);
-            } else {
-                self.commit_list(ui, !sidebar, narrow);
-            }
-        });
-        let had_dialog = self.inspector.is_some() || self.checkout_error.is_some() || self.confirm.is_some() || self.occupied_worktree.is_some() || !self.history_choices.is_empty();
+            });
+        }
+        let had_dialog =
+            self.merge_preview_ui(ctx) || self.inspector.is_some() || self.checkout_error.is_some() || self.confirm.is_some() || self.occupied_worktree.is_some() || !self.history_choices.is_empty();
         self.checkout_error_panel(ctx);
         self.history_choice_window(ctx);
         self.occupied_worktree_modal(ctx);
@@ -1045,7 +1108,7 @@ impl GitView {
         let r = ui.max_rect();
         let p = ui.painter();
         hgrad_line(p, r.top() + 0.5, r.x_range(), VIOLET().gamma_multiply(0.4));
-        let c = r.center() - vec2(0.0, 90.0);
+        let c = r.center() - vec2(0.0, (r.height() * 0.5 - 76.).clamp(20., 90.));
         let ic = Rect::from_center_size(c - vec2(0.0, 40.0), vec2(56.0, 56.0));
         p.rect(ic, CornerRadius::same(14), BG2(), st(1.0, VIOLET().gamma_multiply(0.4)), egui::StrokeKind::Inside);
         draw_icon(p, ic.shrink(12.0), Icon::Branch, VIOLET());
@@ -1057,7 +1120,7 @@ impl GitView {
             FontId::proportional(13.0),
             TEXT3(),
         );
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(r.center() + vec2(0.0, 80.0), vec2(420.0, 160.0))));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(c + vec2(0.0, 164.0), vec2(r.width().min(420.0), 160.0))));
         let ui = &mut child;
         ui.vertical_centered(|ui| {
             if ui
@@ -1314,6 +1377,7 @@ impl GitView {
     }
 
     fn show_work(&mut self) {
+        self.atlas.cancel_reveal();
         self.history_refs.follow = false;
         self.blame_target = None;
         self.history_click = None;
@@ -1325,6 +1389,7 @@ impl GitView {
     }
 
     fn show_history(&mut self) {
+        self.atlas.cancel_reveal();
         self.history_click = None;
         self.show_narrow_commit = false;
         let scoped = self.scope.take().is_some();
@@ -1349,7 +1414,8 @@ impl GitView {
     fn compact_branch_picker(&mut self, ui: &mut Ui) {
         ui.menu_button(t("切换分支"), |ui| {
             ui.set_width(260.0);
-            search_box(ui, &mut self.branch_filter, &t("筛选分支…"), ui.available_width());
+            let hint = t("筛选分支…");
+            search_with_id(ui, ui.make_persistent_id("branch-popup-search"), &mut self.branch_filter, &hint, ui.available_width());
             egui::ScrollArea::vertical().id_salt("git-branch-picker").max_height(280.0).show(ui, |ui| {
                 self.branch_sections(ui, true);
             });
@@ -1404,9 +1470,7 @@ impl GitView {
                 }
                 if !stacked {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if search_box(ui, &mut self.query, &t("提交说明、author: 或 path:"), 230.0) {
-                            self.query_at = Some(Instant::now());
-                        }
+                        self.history_search(ui, 230.);
                     });
                 }
             });
@@ -1423,8 +1487,8 @@ impl GitView {
                 });
                 self.branch_comparison(ui, &branch);
             }
-            if stacked && search_box(ui, &mut self.query, &t("提交说明、author: 或 path:"), ui.available_width()) {
-                self.query_at = Some(Instant::now());
+            if stacked {
+                self.history_search(ui, ui.available_width());
             }
         });
         if self.commits.is_empty() {
@@ -1448,7 +1512,7 @@ impl GitView {
         let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
         if (up || down) && ui.ctx().memory(|m| m.focused().is_none()) && self.confirm.is_none() && !self.inspecting() {
             let sel_idx = match &self.sel {
-                Sel::Commit(h) => self.commits.iter().position(|c| &c.hash == h),
+                Sel::Commit(h) => self.commit_index(h),
                 _ => None,
             };
             let next = match (sel_idx, up, down) {
@@ -1465,20 +1529,21 @@ impl GitView {
         }
 
         let now = now_secs();
-        let layout = history_ui::HistoryLayout::new(ui.available_width(), self.graph_w);
+        let mut layout = history_ui::HistoryLayout::new(ui.available_width(), self.graph_w);
+        self.graph_header(ui, &mut layout);
         let mut clicked: Option<usize> = None;
         let mut menu: Option<(usize, u8)> = None;
         let mut compare = None;
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("git-log", self.log_scroll_id));
         let offset_id = ui.make_persistent_id(("git-log-offset", self.log_scroll_id));
         let previous = ui.data(|d| d.get_temp::<history_ui::ScrollAnchor>(offset_id)).unwrap_or_default();
-        let offset = previous.offset(&self.commits, layout.height);
+        let offset = previous.offset(self, layout.height);
         if (offset - previous.offset_y).abs() > 0.1 {
             sa = sa.vertical_scroll_offset(offset);
         }
         if std::mem::take(&mut self.scroll_to_sel) {
             if let Sel::Commit(hash) = &self.sel {
-                if let Some(i) = self.commits.iter().position(|c| &c.hash == hash) {
+                if let Some(i) = self.commit_index(hash) {
                     let vh = ui.available_height();
                     let y = i as f32 * layout.height;
                     if y < offset || y + layout.height > offset + vh {
@@ -1503,6 +1568,10 @@ impl GitView {
                     }
                 }
                 resp.context_menu(|ui| {
+                    if ui.button(t("合并预览")).clicked() {
+                        menu = Some((i, 5));
+                        ui.close_menu();
+                    }
                     if ui.button(tr("浏览此版本")).clicked() {
                         menu = Some((i, 3));
                         ui.close_menu();
@@ -1532,7 +1601,7 @@ impl GitView {
                 });
             }
             // 滚到底自动加载更多
-            if range.end >= total && total >= self.limit && !self.loading_log {
+            if range.end >= total && self.atlas.has_more && total >= self.limit && !self.loading_log {
                 self.limit += PAGE;
                 self.load_log();
             }
@@ -1572,6 +1641,7 @@ impl GitView {
                     ui.ctx().copy_text(c.subject.clone());
                     self.toast(t("已复制"), OK());
                 }
+                5 => self.start_merge_preview(c.hash.clone()),
                 3 | 4 => self.open_tool(if what == 3 { Tool::Archive } else { Tool::Matrix }, Some(c.hash.clone())),
                 _ => {
                     self.request_history_checkout(c.hash.clone());
@@ -1638,6 +1708,13 @@ impl GitView {
                         if icon_button(ui, Icon::Relations, tr("分支修复矩阵"), false).clicked() {
                             self.open_tool(Tool::Matrix, Some(c.hash.clone()));
                         }
+                        if ui.small_button(t("合并预览")).clicked() {
+                            self.start_merge_preview(c.hash.clone());
+                        }
+                        if ui.small_button(RichText::new(t("AI 评审")).color(VIOLET())).clicked() {
+                            self.review_selected();
+                        }
+                        self.evidence_button(ui, hash);
                         if ui.small_button(t("检出此提交…")).clicked() {
                             self.request_history_checkout(c.hash.clone());
                         }
@@ -1651,6 +1728,13 @@ impl GitView {
                     if !c.refs.is_empty() {
                         ui.add_space(6.0);
                         self.history_refs.detail_labels(ui, &c.refs);
+                    }
+                    if let Some(point) = self.ops.sizes.iter().rev().find(|p| p.hash == c.hash) {
+                        ui.add_space(6.);
+                        let footprint = format!("ROM {:.1} KiB   RAM {:.1} KiB", point.rom as f64 / 1024., point.ram as f64 / 1024.);
+                        if hash_chip(ui, &footprint, VIOLET()).on_hover_text(t("固件发布")).clicked() {
+                            self.release_commit(hash);
+                        }
                     }
                     if let Some(detail) = &self.info {
                         let body = detail.info.body.trim();
@@ -1700,6 +1784,25 @@ impl GitView {
                 });
             }
             ui.add_space((info.files.len() - visible.end) as f32 * history_ui::FILE_HEIGHT);
+            // Read the first patch only when its preview actually scrolls into
+            // view. Reuse the map's cache and background read limit.
+            if self.diff.is_none() && ui.next_widget_position().y < ui.clip_rect().bottom() {
+                if let Some(path) = info.files.first().map(|f| f.path.clone()) {
+                    ui.add_space(12.);
+                    egui::Frame::new().fill(BG0()).corner_radius(7.).inner_margin(8.).outer_margin(8.).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if icon_button(ui, Icon::Maximize, &t("文件差异"), false).clicked() {
+                                open = Some((path.clone(), None));
+                            }
+                            ui.add(egui::Label::new(RichText::new(&path).monospace().color(TEXT2())).truncate()).on_hover_text(&path);
+                        });
+                        ui.add_space(6.);
+                        self.ensure_snippet(hash.to_owned(), path.clone());
+                        self.render_snippet(ui, hash, &path, 174.);
+                    });
+                }
+            }
         });
         if let (Some(f), Some(root)) = (cmp, self.root.clone()) {
             // 父提交的版本 ↔ 这个提交的版本；新增 / 删除的一边是空文件
@@ -1713,12 +1816,7 @@ impl GitView {
             self.events.push(GitEvt::Compare(pa, Some(format!("{name} ({short}^)")), pb, Some(format!("{name} ({short})"))));
         }
         if let Some(h) = jump {
-            if self.commits.iter().any(|c| c.hash == h) {
-                self.select_commit(&h);
-                self.scroll_to_sel = true;
-            } else {
-                self.toast(t("父提交不在当前列表里（可能被筛选掉了）"), WARN());
-            }
+            self.reveal_commit(&h);
         }
         if let Some(action) = compare {
             self.compare_action(hash.to_owned(), action);
@@ -1734,7 +1832,7 @@ impl GitView {
 
     // ------------------------------------------------------------ 右侧：工作区更改
 
-    fn work_panel(&mut self, ui: &mut Ui, back_to_history: bool) {
+    fn work_panel(&mut self, ui: &mut Ui) {
         let mut open: Option<StatusFile> = None;
         let mut to_code: Option<String> = None;
         let mut work_cmp: Option<(String, bool)> = None;
@@ -1747,9 +1845,6 @@ impl GitView {
             })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if back_to_history && icon_button(ui, Icon::Back, &t("提交历史"), false).clicked() {
-                        self.show_history();
-                    }
                     ui.label(RichText::new(t("工作区更改")).font(FontId::new(15.0, bold())).color(TEXT()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icon_button(ui, Icon::Refresh, &t("刷新"), false).clicked() {
@@ -2109,49 +2204,69 @@ impl GitView {
 // ---------------------------------------------------------------- 绘制
 
 fn draw_graph_row(p: &egui::Painter, rect: Rect, g: &GraphRow, merge: bool, head: bool, active: bool, step: f32) {
-    let x = |l: usize| rect.left() + 15.0 + l.min(MAX_LANES - 1) as f32 * step;
+    use egui::emath::GuiRounding;
+    let x = |l: usize| (rect.left() + 15. + l as f32 * step).round_to_pixels(p.pixels_per_point());
     let palette = lane_colors();
-    let lane_col = |lane: usize| palette[lane % palette.len()];
+    let lane_col = |l: usize| palette[l % palette.len()];
     let (y0, yc, y1) = (rect.top(), rect.center().y, rect.bottom());
-    let w = if active { 2.25 } else { 1.7 };
+    let inside = |lane| x(lane) >= p.clip_rect().left() - 8. && x(lane) <= p.clip_rect().right() + 8.;
     for &l in &g.pass {
-        if l < MAX_LANES {
-            p.vline(x(l), egui::Rangef::new(y0, y1), st(1.7, lane_col(l).gamma_multiply(0.68)));
+        if inside(l) {
+            p.vline(x(l), y0..=y1, st(2.1, lane_col(l).gamma_multiply(0.86)));
         }
     }
-    let curve = |a: egui::Pos2, b: egui::Pos2, col: Color32| {
+    let w = if active || g.first_parent { 2.65 } else { 2.1 };
+    let curve = |a: egui::Pos2, b: egui::Pos2, l: usize| {
+        if a.x.max(b.x) < p.clip_rect().left() || a.x.min(b.x) > p.clip_rect().right() {
+            return;
+        }
+        let tone = lane_col(if l == 0 { g.lane } else { l });
         if (a.x - b.x).abs() < 0.5 {
-            p.line_segment([a, b], st(w, col));
+            p.line_segment([a, b], st(w, tone));
         } else {
-            let dy = (b.y - a.y) * 0.7;
-            p.add(CubicBezierShape::from_points_stroke(
-                [a, pos2(a.x, a.y + dy), pos2(b.x, b.y - dy), b],
-                false,
-                Color32::TRANSPARENT,
-                st(w, col),
-            ));
+            let dy = (b.y - a.y) * 0.67;
+            let points = [a, pos2(a.x, a.y + dy), pos2(b.x, b.y - dy), b];
+            for stroke in [st(w + 3., BG0()), st(w, tone)] {
+                p.add(CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke));
+            }
         }
     };
+    let c = pos2(x(g.lane), yc);
     for &l in &g.into {
-        curve(pos2(x(l), y0), pos2(x(g.lane), yc), lane_col(l).gamma_multiply(0.85));
+        curve(pos2(x(l), y0), c, l);
     }
     for &l in &g.out {
-        let col = if l == g.lane { lane_col(g.lane) } else { lane_col(l) };
-        curve(pos2(x(g.lane), yc), pos2(x(l), y1), col.gamma_multiply(0.85));
+        curve(c, pos2(x(l), y1), l);
     }
-    let c = pos2(x(g.lane), yc);
-    let col = if head { ACCENT() } else { lane_col(g.lane) };
+    if g.missing > 0 {
+        for n in [10., 15.] {
+            p.vline(c.x + if g.out.is_empty() { 0. } else { 5. }, yc + n..=(yc + n + 2.).min(y1), st(1.5, TEXT3()));
+        }
+    }
+    let tone = if head { ACCENT() } else { lane_col(g.lane) };
+    if inside(g.lane) {
+        paint_commit(p, c, tone, g.tag, merge, head, active);
+    }
+}
+
+fn paint_commit(p: &egui::Painter, c: egui::Pos2, tone: Color32, tag: bool, merge: bool, head: bool, active: bool) {
     if active {
-        p.circle_filled(c, 9.0, col.gamma_multiply(0.19));
-        p.circle_stroke(c, 8.5, st(1.0, col.gamma_multiply(0.42)));
+        p.circle_filled(c, 15., tone.gamma_multiply(0.08));
+        p.circle(c, 10.8, tone.gamma_multiply(0.14), st(1., tone.gamma_multiply(0.51)));
     }
-    if head {
-        p.circle(c, 6.5, BG0(), st(2.0, col));
-        p.circle_filled(c, 3.0, col);
-    } else if merge {
-        p.circle(c, 4.5, BG0(), st(1.8, col));
+    if tag {
+        p.add(egui::Shape::convex_polygon(
+            vec![c + vec2(0., -8.), c + vec2(8., 0.), c + vec2(0., 8.), c + vec2(-8., 0.)],
+            BG0(),
+            st(2., tone),
+        ));
+        p.circle_filled(c, 2.35, tone);
+    } else if head || active || merge {
+        let radius = if head || active { 7.2 } else { 5.8 };
+        p.circle(c, radius, BG0(), st(2.2, tone));
+        p.circle_filled(c, radius - 3.4, tone);
     } else {
-        p.circle(c, 4.5, col, st(2.0, BG0()));
+        p.circle(c, 5., tone, st(1.4, BG0()));
     }
 }
 
@@ -2165,8 +2280,11 @@ fn avatar(p: &egui::Painter, c: egui::Pos2, name: &str, r: f32) {
 
 /// 带放大镜图标的搜索框，返回内容是否改变
 fn search_box(ui: &mut Ui, v: &mut String, hint: &str, w: f32) -> bool {
+    search_with_id(ui, egui::Id::new(("search-box", hint)), v, hint, w)
+}
+
+fn search_with_id(ui: &mut Ui, id: egui::Id, v: &mut String, hint: &str, w: f32) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
-    let id = egui::Id::new(("search-box", hint));
     let focused = ui.memory(|m| m.has_focus(id));
     ui.painter()
         .rect(rect, R_WIDGET, BG2(), st(1.0, if focused { ACCENT().gamma_multiply(0.7) } else { LINE() }), egui::StrokeKind::Inside);
@@ -2575,7 +2693,7 @@ mod branch_layout_tests {
         let hash = target.commit.hash.clone();
         view.sel = Sel::Commit(hash.clone());
         view.blame_target = Some(target);
-        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![]), None))).unwrap();
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(Vec::new().into()), None))).unwrap();
         view.poll();
         assert!(view.sel == Sel::Commit(hash.clone()));
         assert!(view.visible_commit(&hash).is_some());
@@ -2608,7 +2726,8 @@ mod branch_layout_tests {
                     Ok(vec![Commit {
                         hash: "new".into(),
                         ..Default::default()
-                    }]),
+                    }]
+                    .into()),
                     None,
                 ),
             ))
@@ -2616,11 +2735,11 @@ mod branch_layout_tests {
         view.poll();
         assert!(view.sel == Sel::Commit("new".into()));
         assert!(view.file_sel.is_none() && !view.show_narrow_commit);
-        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![]), None))).unwrap();
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(Vec::new().into()), None))).unwrap();
         view.poll();
         assert!(view.sel == Sel::None);
         view.sel = Sel::Work;
-        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(vec![]), None))).unwrap();
+        view.tx.send((view.repo_gen, Msg::Log(view.log_gen, Ok(Vec::new().into()), None))).unwrap();
         view.poll();
         assert!(view.sel == Sel::Work);
     }

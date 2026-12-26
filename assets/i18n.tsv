@@ -4186,3 +4186,450 @@ BIT 取当前差异块首对可识别常量。多处赋值时用右键指定，�
 只搜索本机最近 2000 条引用日志。已过期或从未在本机出现的记录可能找不到。	Search covers the latest 2,000 local reflog entries. Expired or missing records may be unavailable.	只搜尋本機最近 2,000 筆 reflog 記錄。已過期或本機從未記錄的項目可能找不到。	検索対象はローカルの reflog の最新 2,000 件です。期限切れの記録やこの端末にない記録は見つからないことがあります。	로컬 reflog의 최근 2,000개 항목만 검색합니다. 만료되었거나 이 컴퓨터에 기록된 적 없는 항목은 찾지 못할 수 있습니다.	Die Suche erfasst die letzten 2.000 lokalen Reflog-Einträge. Abgelaufene oder lokal nie erfasste Einträge sind möglicherweise nicht auffindbar.	La recherche porte sur les 2 000 dernières entrées du reflog local. Les entrées expirées ou absentes de cet ordinateur peuvent être introuvables.	Solo se buscan las últimas 2000 entradas del reflog local. Es posible que no aparezcan las que caducaron o nunca se registraron en este equipo.	Поиск ограничен последними 2 000 записями локального reflog. Устаревшие или отсутствующие на этом компьютере записи могут не найтись.	A pesquisa abrange os últimos 2.000 registros do reflog local. Entradas expiradas ou nunca registradas neste computador podem não aparecer.
 切换记录可能指向切换后的分支。按原分支名筛选时，优先核对「切走前」标记。	Checkout events may point to the destination. Look for the entry before the switch when searching the old name.	切換記錄可能指向切換後的分支。以原分支名稱篩選時，請先核對「切換前」標記。	切り替えの記録は移動先を指すことがあります。元のブランチ名で絞り込んだら「切り替え前」の印を先に確認してください。	전환 기록은 이동한 브랜치를 가리킬 수 있습니다. 이전 브랜치 이름으로 필터링할 때는 「전환 전」 표시를 먼저 확인하세요.	Ein Wechsel kann auf den Zielbranch verweisen. Prüfen Sie beim Filtern nach dem alten Namen zuerst den Hinweis „Vor dem Wechsel“.	Une entrée de changement peut désigner la branche d’arrivée. Après avoir filtré par l’ancien nom, vérifiez d’abord le repère « Avant de quitter ».	El registro del cambio puede apuntar a la rama de destino. Al filtrar por el nombre anterior, comprueba primero la marca «Antes del cambio».	Запись о переключении может указывать на целевую ветку. При поиске по старому имени сначала проверьте отметку «До переключения».	O registro da troca pode apontar para o branch de destino. Ao filtrar pelo nome antigo, confira primeiro a indicação «Antes da troca».
 只会新建分支。当前分支和本地改动保持不变，可回分支列表检查新分支的提交。	Recovery creates a branch and preserves your current branch and local edits. Inspect the new tip in the branch list.	只會建立新分支。目前的分支和本機修改都會保留。可回到分支清單查看新分支的提交。	新しいブランチだけを作成し、現在のブランチとローカルの変更は保持します。ブランチ一覧で新しいブランチの先端を確認できます。	새 브랜치만 생성합니다. 현재 브랜치와 로컬 변경 사항은 유지됩니다. 브랜치 목록에서 새 브랜치의 마지막 커밋을 확인하세요.	Die Wiederherstellung erstellt nur einen neuen Branch. Der aktuelle Branch und lokale Änderungen bleiben erhalten. Prüfen Sie den letzten Commit in der Branchliste.	La récupération crée une branche et conserve la branche actuelle et vos modifications locales. Vérifiez le dernier commit de la nouvelle branche dans la liste.	La recuperación crea una rama y conserva la rama actual y los cambios locales. Comprueba el último commit de la nueva rama en la lista.	Восстановление создаст новую ветку. Текущая ветка и локальные изменения сохранятся. Проверьте последний коммит новой ветки в списке веток.	A recuperação cria um branch e mantém o branch atual e as alterações locais. Confira na lista o último commit do novo branch.
+发送选项	Send options	傳送選項	送信オプション	전송 옵션	Sendeoptionen	Options d’envoi	Opciones de envío	Параметры отправки	Opções de envio
+自定义日志标签	Customize log filters	自訂日誌標籤	ログフィルターの編集	로그 필터 사용자 지정	Logfilter anpassen	Personnaliser les filtres de journal	Personalizar filtros de registro	Настроить фильтры журнала	Personalizar filtros de log
+标签配置共用，筛选只影响当前会话。	Tags are shared. Each session has its own filter.	標籤設定共用，篩選只影響目前工作階段。	タグ設定は共通です。選択はセッションごとに適用されます。	태그 설정은 공유되며 필터는 현재 세션에만 적용됩니다.	Tags sind gemeinsam. Die Filterauswahl gilt nur für die aktuelle Sitzung.	Les étiquettes sont communes. Chaque session a son propre filtre.	Las etiquetas se comparten. Cada sesión tiene su propio filtro.	Метки общие. Выбор фильтра действует в текущем сеансе.	As etiquetas são compartilhadas. Cada sessão tem seu próprio filtro.
+首个标签始终保留，用于清除标签筛选。	The first tag always clears the tag filter.	第一個標籤始終保留，用於清除標籤篩選。	先頭のタグで常にフィルターを解除できます。	첫 번째 태그는 항상 태그 필터를 해제합니다.	Das erste Tag hebt den Tagfilter auf.	La première étiquette efface le filtre actif.	La primera etiqueta borra el filtro activo.	Первая метка всегда сбрасывает фильтр.	A primeira etiqueta limpa o filtro ativo.
+仅此级别	This level only	僅此等級	このレベルのみ	이 수준만	Nur diese Stufe	Ce niveau uniquement	Solo este nivel	Только этот уровень	Somente este nível
+显示计数	Show counts	顯示計數	件数を表示	개수 표시	Anzahl anzeigen	Afficher les compteurs	Mostrar recuentos	Показывать счётчики	Mostrar contagens
+简洁模式显示标签栏	Show tags in simple mode	簡潔模式顯示標籤列	簡易モードでタグを表示	간단 모드에 태그 표시	Tags im einfachen Modus anzeigen	Afficher les étiquettes en mode simple	Mostrar etiquetas en modo sencillo	Показывать метки в простом режиме	Exibir etiquetas no modo simples
+请输入匹配内容	Enter a pattern	請輸入比對內容	パターンを入力	패턴을 입력하세요	Suchmuster eingeben	Saisissez un motif	Escribe un patrón	Введите шаблон	Insira um padrão
+标签名称重复	Duplicate tag name	標籤名稱重複	タグ名が重複しています	태그 이름이 중복됩니다	Doppelter Tagname	Nom d’étiquette en double	Nombre de etiqueta duplicado	Имя метки уже занято	Nome de etiqueta duplicado
+关键字忽略英文大小写，正则表达式可加 (?i)。	Keywords ignore ASCII case. For regex, use (?i).	關鍵字忽略英文大小寫，正規表示式可加 (?i)。	キーワードは英字の大小を区別しません。正規表現には (?i) を付けます。	키워드는 영문 대소문자를 구분하지 않습니다. 정규식에는 (?i)를 사용하세요.	Bei Schlüsselwörtern ist die Großschreibung egal. Bei Regex hilft (?i).	Les mots-clés ignorent la casse ASCII. Utilisez (?i) pour les expressions régulières.	Las palabras clave ignoran las mayúsculas ASCII. Para regex, usa (?i).	Ключевые слова без учёта регистра ASCII. Для регулярных выражений добавьте (?i).	As palavras-chave ignoram maiúsculas ASCII. Use (?i) em regex.
+黑曜石	Obsidian	黑曜石	オブシディアン	옵시디언	Obsidian	Obsidienne	Obsidiana	Обсидиан	Obsidiana
+白瓷	White porcelain	白瓷	純白磁	순백자	Weißes Porzellan	Porcelaine blanche	Porcelana blanca	Белый фарфор	Porcelana branca
+界面密度	Interface density	介面密度	表示密度	화면 밀도	Oberflächendichte	Densité de l’interface	Densidad de la interfaz	Плотность интерфейса	Densidade da interface
+精简	Simple	精簡	シンプル	간결	Einfach	Simple	Sencilla	Простой	Simples
+标准	Standard	標準	標準	표준	Standard	Standard	Estándar	Стандартный	Padrão
+专业	Professional	專業	プロ	전문가	Professionell	Professionnelle	Profesional	Профессиональный	Profissional
+沉浸	Immersive	沉浸	集中	몰입	Immersiv	Immersive	Inmersiva	Иммерсивный	Imersiva
+减少动态效果	Reduce motion	減少動態效果	動きを減らす	동작 줄이기	Bewegung reduzieren	Réduire les animations	Reducir movimiento	Уменьшить анимацию	Reduzir movimento
+加大常用控件和间距，方便点选。	Larger controls with more room between them.	加大常用控制項和間距，方便點選。	ボタンと間隔を広げ、選びやすくします。	컨트롤과 간격을 늘려 선택하기 쉽게 합니다.	Größere Bedienelemente mit mehr Abstand.	Commandes plus grandes et espacées.	Controles más grandes y espaciados.	Крупные элементы управления с увеличенными отступами.	Controles maiores e com mais espaço.
+均衡的留白与信息量，适合日常调试。	Balanced spacing for everyday debugging.	均衡的留白與資訊量，適合日常除錯。	日常のデバッグに適した間隔です。	일상적인 디버깅에 적합한 균형 잡힌 간격입니다.	Ausgewogene Abstände für das tägliche Debuggen.	Espacement équilibré pour le débogage quotidien.	Espaciado equilibrado para depuración diaria.	Удобные отступы для повседневной отладки.	Espaçamento equilibrado para depuração diária.
+缩短控件间距，让双窗容纳更多内容。	Tighter controls fit more content in split windows.	縮短控制項間距，讓雙視窗容納更多內容。	間隔を狭めて分割画面に多くの情報を表示します。	간격을 줄여 분할 창에 더 많은 내용을 표시합니다.	Engere Abstände für geteilte Fenster.	Espacement réduit pour les fenêtres côte à côte.	Menos espacio entre controles para ventanas divididas.	Уменьшенные отступы для разделённых окон.	Espaçamento menor para janelas divididas.
+收窄导航栏，只显示图标。悬停查看名称。	Narrow icon rail. Hover to see names.	縮窄導覽列，只顯示圖示。懸停查看名稱。	ナビをアイコンだけに絞ります。ホバーで名前を表示します。	좁은 아이콘 막대입니다. 마우스를 올려 이름을 봅니다.	Schmale Symbolleiste. Namen bei Mauszeigerkontakt anzeigen.	Barre compacte. Survolez les icônes pour voir les noms.	Barra de iconos estrecha. Pasa el cursor para ver nombres.	Узкая панель значков. Наведите курсор, чтобы увидеть названия.	Barra estreita de ícones. Passe o mouse para ver nomes.
+关闭导航、按钮与开关的过渡，保留焦点和选中状态。	Turn off transitions for navigation, buttons and switches. Focus and selection stay visible.	關閉導覽、按鈕與開關的過渡，保留焦點和選取狀態。	ナビ、ボタン、スイッチのアニメーションを無効にし、フォーカスと選択状態は維持します。	탐색, 버튼 및 스위치 전환을 끕니다. 초점과 선택 상태는 표시됩니다.	Animationen für Navigation und Schalter deaktivieren. Fokus und Auswahl bleiben sichtbar.	Désactive les transitions des boutons et de la navigation. Le focus et la sélection restent visibles.	Desactiva las transiciones de navegación, botones e interruptores. Se mantiene el foco y la selección.	Отключить переходы навигации и кнопок. Фокус и выделение остаются видимыми.	Desativa transições de navegação e botões. O foco e a seleção continuam visíveis.
+界面性能	UI performance	介面效能	UI パフォーマンス	UI 성능	UI-Leistung	Performances de l’interface	Rendimiento de interfaz	Быстродействие интерфейса	Desempenho da interface
+慢帧	Slow frames	慢幀	低速フレーム	느린 프레임	Langsame Frames	Images lentes	Fotogramas lentos	Медленные кадры	Quadros lentos
+帧耗时	Frame time	幀耗時	フレーム時間	프레임 시간	Frame-Zeit	Temps de trame	Tiempo de fotograma	Время кадра	Tempo do quadro
+仅本机统计最近 3600 帧。打开设置时暂停采样，返回工作区后继续。	Only the latest 3,600 frames are kept in memory. Sampling pauses in Settings and resumes in the workspace.	僅本機統計最近 3600 幀。開啟設定時暫停取樣，返回工作區後繼續。	直近 3600 フレームをローカル集計。設定画面では停止し、作業画面で再開します。	최근 3600 프레임을 로컬에 기록합니다. 설정에서 일시 중지하고 작업 영역에서 재개합니다.	Nur die letzten 3600 Frames im Speicher. Messung pausiert in den Einstellungen.	Les 3600 dernières images restent en mémoire. La mesure est suspendue dans les paramètres.	Solo los últimos 3600 fotogramas en memoria. La medición se pausa en Ajustes.	В памяти хранятся последние 3600 кадров. При открытии настроек сбор приостанавливается.	Apenas os últimos 3600 quadros em memória. A medição pausa nas configurações.
+请返回工作区操作片刻，再查看帧耗时。	Use the workspace for a moment, then return to view frame times.	請返回工作區操作片刻，再檢視幀耗時。	作業画面で操作してから再度確認してください。	작업 영역을 잠시 사용한 후 다시 확인하세요.	Arbeiten Sie kurz im Arbeitsbereich und prüfen Sie die Werte erneut.	Utilisez l’espace de travail puis revenez consulter les mesures.	Usa el área de trabajo un momento y vuelve para ver los tiempos.	Поработайте с приложением и вернитесь для просмотра измерений.	Use a área de trabalho por um momento e volte para ver os tempos.
+UI 为主窗口更新耗时。eframe CPU 含绘制，排除垂直同步等待。慢帧以 60 Hz 的 16.67 ms 为参考。	UI measures the main window update. eframe CPU includes rendering, excluding VSync wait. Slow frames exceed the 60 Hz budget of 16.67 ms.	UI 為主視窗更新耗時。eframe CPU 含繪製，排除垂直同步等待。慢幀以 60 Hz 的 16.67 ms 為參考。	UI はメイン画面更新、eframe CPU は描画を含み垂直同期待ちを除きます。低速の目安は 60 Hz で 16.67 ms です。	UI는 기본 창 업데이트 시간입니다. eframe CPU에는 그리기가 포함되며 수직 동기화 대기는 제외됩니다. 기준은 60 Hz에서 16.67 ms입니다.	UI misst das Hauptfenster. eframe CPU umfasst Zeichnen ohne VSync-Wartezeit. Grenze bei 60 Hz sind 16,67 ms.	UI mesure la fenêtre principale. eframe CPU inclut le rendu hors attente VSync. Seuil à 60 Hz de 16,67 ms.	UI mide la ventana principal. eframe CPU incluye renderizado sin la espera de VSync. Límite de 16,67 ms a 60 Hz.	UI измеряет обновление главного окна. eframe CPU включает отрисовку без ожидания VSync. Порог при 60 Гц — 16,67 мс.	UI mede a janela principal. eframe CPU inclui a renderização sem a espera de VSync. Limite de 16,67 ms a 60 Hz.
+AI 评审	AI review	AI 評審							Revisão com IA
+AI 评审选区	Review selection with AI	AI 評審選取範圍							Revisar seleção com IA
+ELF / AXF 可读取 ROM 和 RAM，BIN / HEX / S19 仅绑定摘要。	ELF and AXF provide ROM and RAM sizes. BIN, HEX and S19 only provide a digest.	ELF / AXF 可讀取 ROM 和 RAM，BIN / HEX / S19 僅綁定摘要。							ELF e AXF informam o tamanho da ROM e da RAM. Para BIN, HEX e S19, apenas o hash é registrado.
+MQTT 重连	MQTT reconnect	MQTT 重連							Reconexão MQTT
+ROM 变化	ROM delta	ROM 變化							Variação de ROM
+ROM 变化按第一父提交计算	ROM delta is relative to the first parent	ROM 變化按第一父提交計算							Variação de ROM em relação ao primeiro pai
+{} 个父提交在筛选或分页范围外	{} parent commits outside the current filter or page	{} 個父提交在篩選或分頁範圍外							{} commits pai fora do filtro ou da página atual
+丢弃计划	Discard plan	丟棄計劃							Descartar plano
+个文件	files	個檔案							arquivos
+串口回放	Serial replay	序列埠回放							Reprodução serial
+为选中提交绑定板型和产物	Link a board and artifact to this commit	為選中提交綁定板型和產物							Vincular placa e artefato ao commit selecionado
+主线占用	Mainline usage	主線佔用							Uso na linha principal
+产物在读取时发生变化，请重试	The artifact changed while it was being read. Try again.	產物在讀取時發生變化，請重試							O artefato mudou durante a leitura. Tente novamente.
+人工记录。注明测试条件、日志编号或实测结果，勿填写密钥。	Record test conditions, a log ID or measured results. Omit credentials.	人工記錄。注明測試條件、記錄編號或實測結果，勿填寫金鑰。							Registre manualmente as condições de teste, o ID do log ou os resultados medidos. Não inclua chaves.
+仅准备评审草稿，不包含验证备注	Prepare a review draft without test notes	僅準備評審草稿，不包含驗證備注							Preparar rascunho de revisão sem notas dos testes
+仅列出前 {} 次提交和基线	Showing the first {} commits and the baseline	僅列出前 {} 次提交和基線							Exibindo os primeiros {} commits e a referência
+仅在点击请求时联网	Connect only when you send a request	僅在點選請求時聯網							Conectar apenas ao enviar uma solicitação
+仅显示最近 {} 条祖先提交	Showing the latest {} ancestors	僅顯示最近 {} 條祖先提交							Exibindo os {} ancestrais mais recentes
+仅限本地	Local only	僅限本機							Apenas local
+从可用模型中选择	Choose an available model	從可用模型中選擇							Escolher um modelo disponível
+从工程中最新的 ELF / MAP 文件读取，仅用于趋势参考	Read the latest ELF or MAP in this project for trend estimates only	從專案中最新的 ELF / MAP 檔案讀取，僅用於趨勢參考							Ler o ELF ou MAP mais recente do projeto apenas para estimar tendências
+仓库还没有提交	This repository has no commits yet.	倉庫還沒有提交							Este repositório ainda não tem commits.
+代码位置	Code location	程式碼位置							Local do código
+任务输出	Task output	任務輸出							Saída da tarefa
+使用 Windows 帐户加密保存密钥	Encrypt the saved key with your Windows account	使用 Windows 帳戶加密儲存金鑰							Criptografar a chave salva com a conta do Windows
+保存并返回	Save and return	儲存並返回							Salvar e voltar
+保存现场	Save snapshot	儲存現場							Salvar captura
+保留布局、串口参数、日志位置、MQTT 订阅、已打开文件和 Git 选中提交。不会主动连接设备、切换分支或保存密码。	Saves the layout, serial settings, log position, MQTT subscriptions, open files and selected commit. It never connects to devices, switches branches or stores passwords.	保留佈局、序列埠參數、記錄位置、MQTT 訂閱、已打開檔案和 Git 選中提交。不會主動連接設備、切換分支或儲存密碼。							Salva o layout, as configurações seriais, a posição do log, as assinaturas MQTT, os arquivos abertos e o commit selecionado. Não conecta dispositivos, troca de ramo nem salva senhas.
+停止任务	Stop task	停止任務							Parar tarefa
+停止接收	Stop streaming	停止接收							Parar de receber
+允许提出电脑操作	Allow desktop action proposals	允許提出電腦操作							Permitir sugestões de ações no computador
+先检查敏感信息	Check for sensitive data first	先檢查敏感資訊							Verifique se há dados confidenciais
+全屏图谱	Expand graph	全屏圖譜							Grafo em tela cheia
+全景	Map	全景							Panorama
+共享调试会话	Share debug session	共享偵錯會話							Compartilhar sessão de depuração
+共同祖先	Merge base	共同祖先							Ancestral comum
+关联提交	Related commits	關聯提交							Commits relacionados
+关联日志与 Git	Find related logs and commits	關聯記錄與 Git							Localizar logs e commits relacionados
+函数或选区	Function or selection	函式或選取範圍							Função ou seleção
+分支全景	Branch map	分支全景							Panorama de ramos
+切换目标	Switch target	切換目標							Trocar destino
+列出窗口	List windows	列出視窗							Listar janelas
+加入 AI 草稿	Add to AI draft	加入 AI 草稿							Adicionar ao rascunho de IA
+单击查看验证，双击查看提交详情	Click to review checks. Double-click for commit details.	按一下查看驗證，按兩下查看提交詳情							Clique para ver verificações. Clique duas vezes para detalhes do commit.
+历史体积 · 未绑定产物	Historical sizes · No linked artifact	歷史體積 · 未綁定產物							Tamanhos históricos · Sem artefato vinculado
+历史体积仅供参考。绑定板型和 ELF / AXF 后，可按目标核对。	Historical sizes are estimates. Link a board and ELF or AXF to compare builds for a specific target.	歷史體積僅供參考。綁定板型和 ELF / AXF 後，可按目標核對。							Os tamanhos históricos são estimativas. Vincule a placa e o ELF ou AXF para comparar por destino.
+历史采样，未核对板型与构建产物。	Historical samples. The board and build artifact were not verified.	歷史採樣，未核對板型與建置產物。							Amostras históricas sem verificação da placa e do artefato.
+原基线不在当前历史范围，已自动重新选择	The baseline is outside the current history. A new one was selected.	原基線不在當前歷史範圍，已自動重新選擇							A referência está fora do histórico atual. Outra foi selecionada.
+原始选区	Original selection	原始選取範圍							Seleção original
+双方均修改了 {} 个路径	Both revisions changed {} paths	雙方均修改了 {} 個路徑							Ambas as versões alteraram {} caminhos
+发布验证	Release checks	發佈驗證							Verificação da versão
+只在本机查找近期日志和已跟踪代码。相关提交按首条命中的归属及文本增减查找，包含标签不代表故障起点。	Search recent logs and tracked code locally. Related commits come from the first matching line’s history and changes to the search text. A tag containing a commit does not establish when the issue began.	只在本機查找近期記錄和已跟蹤程式碼。相關提交按首條命中的歸屬及文本增減查找，包含標籤不代表故障起點。							Busca local nos logs recentes e no código rastreado. Os commits vêm do histórico da primeira linha encontrada e das alterações do texto. Uma tag que contém o commit não identifica o início da falha.
+只对比两个已提交版本的路径，不执行合并。重叠仅提示风险，实际冲突还取决于内容。	This check compares committed paths only. It leaves the worktree untouched. Overlapping paths may merge cleanly depending on their contents.	只對比兩個已提交版本的路徑，不執行合併。重疊僅提示風險，實際衝突還取決於內容。							Compara apenas os caminhos dos commits, sem mesclar. Caminhos em comum indicam risco, mas os conflitos dependem do conteúdo.
+可以快进合并	Fast-forward possible	可以快進合併							Avanço rápido possível
+合并预览	Merge preview	合併預覽							Prévia da mesclagem
+固件发布	Firmware release	韌體發佈							Versão do firmware
+图谱	Graph	圖譜							Grafo
+复制完整哈希	Copy full hash	複製完整哈希							Copiar hash completo
+外部窗口	External windows	外部視窗							Janelas externas
+实机验证	Device test	實機驗證							Teste no dispositivo
+密钥仅本次会话有效	Keep the key for this session only	金鑰僅本次會話有效							Manter a chave apenas nesta sessão
+导出 JSON	Export JSON	匯出 JSON							Exportar JSON
+导出包含构建摘要和人工验证记录的本地文本报告	Save a text report with build details and manual test results	匯出包含建置摘要和人工驗證記錄的本機文本報告							Salvar relatório de texto com dados da compilação e resultados dos testes manuais
+导出报告	Export report	匯出報告							Exportar relatório
+工程已变更，请重新查找	The project changed. Search again.	專案已變更，請重新查找							O projeto mudou. Pesquise novamente.
+左右翻页查看其余轨道，全景模式可自由平移	Page across lanes or pan in the branch map	左右翻頁查看其餘軌道，全景模式可自由平移							Mude de página para ver outras faixas ou arraste o panorama
+已保存到本机	Saved locally	已儲存到本機							Salvo localmente
+已导出发布报告	Release report exported	已匯出發佈報告							Relatório de versão exportado
+已通过	Passed	已通過							Aprovado
+应用到当前编辑器，可撤销。若已开启自动保存，将遵循原有设置。	Apply to the current editor. You can undo the edit. Your existing autosave settings apply.	應用到當前編輯器，可撤銷。若已開啓自動儲存，將遵循原有設置。							Aplicar no editor atual. É possível desfazer a edição. As configurações de salvamento automático continuam valendo.
+当前分支已包含此提交	Already in the current branch	當前分支已包含此提交							O ramo atual já contém este commit
+录制位置	Recording location	錄制位置							Local da gravação
+待验证	Pending	待驗證							Pendente
+快照名称	Snapshot name	快照名稱							Nome da captura
+恢复现场	Restore snapshot	恢復現場							Restaurar captura
+恢复缩放	Reset zoom	恢復縮放							Redefinir zoom
+拖动缩略图定位提交	Drag the minimap to navigate	拖曳縮略圖定位提交							Arraste o minimapa para navegar
+描述故障或粘贴代码。只会发送此处的内容和已勾选的操作说明。	Describe the issue or paste code. Only this text and any action instructions you enable will be sent.	描述故障或粘貼程式碼。只會發送此處的內容和已勾選的操作說明。							Descreva a falha ou cole código. Só serão enviados este texto e as instruções de ação que você ativar.
+提交 ID	Commit ID	提交 ID							ID do commit
+提交与版本	Commits and versions	提交與版本							Commits e versões
+提交详情	Commit details	提交詳情							Detalhes do commit
+提交说明	Subject	提交說明							Assunto
+搜索基线	Find a baseline	搜索基線							Buscar referência
+故障追溯 · 关联代码与 Git	Trace issue · Find related code and commits	故障追溯 · 關聯程式碼與 Git							Rastrear falha · Código e commits relacionados
+无法定位提交	Cannot locate commit	無法定位提交							Não foi possível localizar o commit
+无法读取提交数量	Could not read the commit count.	無法讀取提交數量							Não foi possível ler o número de commits.
+暂无主线采样	No mainline samples yet	暫無主線採樣							Sem amostras da linha principal
+更换基线	Change baseline	更換基線							Alterar referência
+未发现两边同时修改的路径	No paths modified on both sides	未發現兩邊同時修改的路徑							Nenhum caminho alterado nos dois lados
+未通过	Failed	未通過							Reprovado
+本地运行	Run locally	本機運行							Executar localmente
+本机人工记录	Manual entry on this computer	本機人工記錄							Registro manual local
+本机工程	Local project	本機專案							Projeto local
+本机恢复仅定位仍在缓冲区中的日志。导出前请确认文件路径和主题可以分享。	Local restore can only locate logs still in the buffer. Before exporting, check that file paths and MQTT topics are safe to share.	本機恢復僅定位仍在緩衝區中的記錄。匯出前請確認檔案路徑和主題可以分享。							A restauração local só localiza logs no buffer. Antes de exportar, confira se os caminhos e tópicos podem ser compartilhados.
+本次操作记录	Session activity	本次操作記錄							Atividade da sessão
+构建和测试会运行工程中的程序，可能写入文件。仅对可信工程执行。	Builds and tests run project code and may write files. Continue only if you trust this project.	建置和測試會運行專案中的程序，可能寫入檔案。僅對可信專案執行。							Compilações e testes executam código do projeto e podem gravar arquivos. Prossiga apenas se confiar no projeto.
+构建配置	Build configuration	建置設定							Configuração de compilação
+查看 MQTT	View MQTT	查看 MQTT							Ver MQTT
+查看未绑定的历史体积	View historical sizes without a linked artifact	查看未綁定的歷史體積							Ver tamanhos históricos sem artefato vinculado
+查看版本文件差异	Compare files between versions	查看版本檔案差異							Comparar arquivos entre versões
+模型回复	Model response	模型回復							Resposta do modelo
+模型建议	Model suggestions	模型建議							Sugestões do modelo
+模型或部署 ID	Model or deployment ID	模型或部署 ID							ID do modelo ou da implantação
+模型服务	Model provider	模型服務							Provedor de modelos
+次提交	commits	次提交							commits
+此提交尚未绑定该目标的产物。	No artifact linked to this commit for the selected target.	此提交尚未綁定該目標的產物。							Este commit não tem artefato vinculado para o destino selecionado.
+没有匹配的基线	No matching baseline	沒有匹配的基線							Nenhuma referência encontrada
+没有改动的文件	No changed files	沒有改動的檔案							Nenhum arquivo alterado
+流式输出	Stream responses	流式輸出							Resposta em fluxo
+清除密钥	Clear key	清除金鑰							Limpar chave
+滚轮缩放 · 拖动平移 · 双击查看详情	Wheel to zoom · Drag to pan · Double-click for details	滾輪縮放 · 拖曳平移 · 按兩下查看詳情							Role para ampliar · Arraste para mover · Clique duas vezes para ver detalhes
+点击验证列查看记录，双击提交查看详情	Click the Checks column for results. Double-click a commit for details.	點選驗證列查看記錄，按兩下提交查看詳情							Clique na coluna de verificações para ver resultados. Clique duas vezes no commit para ver detalhes.
+版本对比	Compare versions	版本對比							Comparar versões
+版本路径	Release history	版本路徑							Histórico de versões
+现场快照	Workspace snapshots	現場快照							Capturas do ambiente
+目标板型	Target board	目標板型							Placa de destino
+目标硬件	Target hardware	目標硬體							Hardware de destino
+研发助手	Developer assistant	研發助手							Assistente de desenvolvimento
+研发助手 · 故障追溯、现场快照和电脑操作	Developer assistant · Trace issues, save workspace snapshots and review desktop actions	研發助手 · 故障追溯、現場快照和電腦操作							Assistente de desenvolvimento · Falhas, capturas do ambiente e ações no computador
+研发助手 · 现场快照	Developer assistant · Workspace snapshots	研發助手 · 現場快照							Assistente de desenvolvimento · Capturas do ambiente
+确认执行一次	Approve once	確認執行一次							Autorizar uma vez
+突出显示 HEAD 的第一父提交路径	Highlight the first-parent chain of HEAD	突出顯示 HEAD 的第一父提交路徑							Destacar a cadeia de primeiros pais de HEAD
+窗口标题仅在本地显示。切换窗口后需再次预览。	Window titles stay on this computer. Preview again after switching windows.	視窗標題僅在本機顯示。切換視窗後需再次預覽。							Os títulos ficam neste computador. Veja a prévia novamente após trocar de janela.
+等待本次授权	Awaiting approval	等待本次授權							Aguardando autorização
+经典历史	History	經典歷史							Histórico clássico
+绑定产物	Link artifact	綁定產物							Vincular artefato
+绑定构建产物	Link build artifact	綁定建置產物							Vincular artefato de compilação
+自动选择最近的标签或上一条提交	Use the latest tag or previous commit	自動選擇最近的標籤或上一條提交							Usar a tag mais recente ou o commit anterior
+记录 HEAD 体积	Record HEAD size	記錄 HEAD 體積							Registrar tamanho de HEAD
+记录验证	Record checks	記錄驗證							Registrar verificações
+设为对比基线	Set as baseline	設為對比基線							Definir como referência
+请为已验证的项目填写依据	Add evidence for each completed check.	請為已驗證的項目填寫依據							Informe evidências para cada verificação concluída.
+请先填写板型和构建配置	Enter the target board and build configuration first.	請先填寫板型和建置設定							Informe a placa e a configuração de compilação.
+请分析以下固件版本差异、验证缺口与回归测试建议。	Review the firmware changes, identify missing checks and suggest regression tests.	請分析以下韌體版本差異、驗證缺口與回歸測試建議。							Analise as diferenças entre as versões do firmware, identifique verificações pendentes e sugira testes de regressão.
+请确认产物来自此提交。仅在本机保留文件名、SHA-256、体积和验证记录。	Confirm the artifact is from this commit. Only its name, SHA-256, size and test records are stored locally.	請確認產物來自此提交。僅在本機保留檔案名、SHA-256、體積和驗證記錄。							Confirme que o artefato pertence a este commit. Apenas o nome, SHA-256, tamanho e registros de testes ficam salvos localmente.
+请绑定 ELF、AXF、BIN、HEX 或 S19 产物	Choose an ELF, AXF, BIN, HEX or S19 artifact.	請綁定 ELF、AXF、BIN、HEX 或 S19 產物							Vincule um artefato ELF, AXF, BIN, HEX ou S19.
+请选择 1 B 至 128 MiB 的构建产物	Select a build artifact between 1 B and 128 MiB.	請選擇 1 B 至 128 MiB 的建置產物							Escolha um artefato de 1 B a 128 MiB.
+读取模型	List models	讀取模型							Listar modelos
+近期日志	Recent logs	近期記錄							Logs recentes
+追溯	Trace	追溯							Rastrear
+追踪主线	Mainline	追蹤主線							Seguir linha principal
+选中提交	Selected commit	選中提交							Commit selecionado
+选择文件并绑定	Choose file and link	選擇檔案並綁定							Escolher arquivo e vincular
+选择目标硬件	Choose hardware	選擇目標硬體							Escolher hardware
+选择目标窗口	Choose a window	選擇目標視窗							Escolher janela
+逐项确认	Review each step	逐項確認							Revisar cada etapa
+部分轨道已省略，可在全景查看	Open the branch map to see hidden lanes	部分軌道已省略，可在全景查看							Abra o panorama para ver as faixas ocultas
+配置 API Key	Set up API key	設定 API Key							Configurar chave de API
+错误码、关键字、函数、Topic	Error code, keyword, function or topic	錯誤碼、關鍵字、函式、Topic							Código de erro, palavra-chave, função ou tópico
+附加操作说明 · 每步都需本地确认	Attach instructions · Confirm each step locally	附加操作說明 · 每步都需本機確認							Anexar instruções · Confirme cada etapa localmente
+预览操作	Preview actions	預覽操作							Prévia das ações
+预设模型可手动更改。部分账户需要部署 ID。切换服务或修改地址后需重新填写密钥。模型列表只发送鉴权请求。	You can change the default model. Some accounts require a deployment ID. Re-enter the key after changing the provider or URL. Listing models sends only an authenticated request.	預設模型可手動更改。部分賬戶需要部署 ID。切換服務或修改地址後需重新填寫金鑰。模型列表只發送鑒權請求。							É possível alterar o modelo padrão. Algumas contas exigem um ID de implantação. Insira novamente a chave ao mudar de provedor ou URL. A lista de modelos usa apenas uma solicitação autenticada.
+验证	Checks	驗證							Verificações
+验证依据	Evidence	驗證依據							Evidência
+验证结论为本机人工记录。未记录的数据用 — 表示。	Check results were entered manually on this computer. Missing data is shown as —.	驗證結論為本機人工記錄。未記錄的數據用 — 表示。							Resultados inseridos manualmente neste computador. Dados ausentes aparecem como —.
+验证详情	Check details	驗證詳情							Detalhes da verificação
+AI 助手	AI assistant	AI 助手							Assistente de IA
+故障追溯	Trace issues	故障追溯							Rastrear problemas
+电脑操作	Desktop actions	電腦操作							Ações no computador
+模型 API	Model API	模型 API							API do modelo
+靠左半屏	Tile left	靠左半屏							Lado esquerdo
+靠右半屏	Tile right	靠右半屏							Lado direito
+激活窗口	Focus window	啟用視窗							Ativar janela
+最小化	Minimize	最小化							Minimizar
+最大化	Maximize	最大化							Maximizar
+还原窗口	Restore window	還原視窗							Restaurar janela
+在编辑器打开	Open in editor	在編輯器開啟							Abrir no editor
+改写编辑器草稿	Edit draft	改寫編輯器草稿							Editar rascunho
+打开工程目录	Open project folder	開啟專案目錄							Abrir pasta do projeto
+此工程的研发助手仅使用本机模型	Only use local models for this project	此專案的研發助手僅使用本機模型							Usar apenas modelos locais neste projeto
+仅限本机模型	Local models only	僅限本機模型							Somente modelos locais
+查看操作原文	View original actions	檢視操作原文							Ver ações originais
+重命名标识符…	Rename identifier…	重新命名識別字…	識別子の名前を変更…	식별자 이름 바꾸기…	Bezeichner umbenennen…	Renommer l’identifiant…	Cambiar nombre del identificador…	Переименовать идентификатор…	Renomear identificador…
+仅当前文件的同名标识符，不区分作用域。跳过注释、字符串、预处理指令和续行。	Only matching names in this file, across all scopes. Skips comments, literals, preprocessor directives and continued lines.	僅目前檔案中的同名識別字，不區分作用域。略過註解、字串、預處理指令和接續行。							Apenas nomes iguais neste arquivo, em todos os escopos. Ignora comentários, literais, diretivas e linhas continuadas.
+请在 C/C++ 代码中的标识符上操作。	Place the cursor on a C/C++ identifier in code.	請將游標放在 C/C++ 程式碼中的識別字上。							Posicione o cursor em um identificador C/C++ no código.
+使用英文字母、数字或下划线，不能以数字开头或使用关键字。	Use ASCII letters, digits or underscores. Avoid keywords and leading digits.	使用英文字母、數字或底線，不能以數字開頭或使用關鍵字。							Use letras ASCII, dígitos ou sublinhados. Evite palavras reservadas e dígitos no início.
+重命名预览支持 1 MiB 以内的文件和最多 512 处匹配。	Rename preview supports files up to 1 MiB and 512 matches.	重新命名預覽支援 1 MiB 以內的檔案和最多 512 處相符項目。							A prévia aceita arquivos de até 1 MiB e 512 correspondências.
+文件或草稿已变化，请重新预览。	The file or draft changed. Preview again.	檔案或草稿已變更，請重新預覽。							O arquivo ou rascunho mudou. Revise novamente.
+已重命名 {} 处，可一次撤销。	Renamed {} occurrences. Undo in one step.	已重新命名 {} 處，可一次復原。							{} ocorrências renomeadas. Desfaça em uma etapa.
+新名字在文件中已存在，请核对作用域。	This name already appears in the file. Check the scopes before applying.	新名稱已存在於檔案中，請檢查作用域。							O nome já existe no arquivo. Confira os escopos antes de aplicar.
+组合筛选	Combine filters	組合篩選							Combinar filtros
+所有条件同时生效。日期按本地提交时间，含首尾两天。	All conditions apply. Dates include both days in local commit time.	所有條件同時生效。日期按本機提交時間，含首尾兩天。							Aplicar todos os filtros. Datas inclusivas no horário local do commit.
+开始日期	Start date	開始日期							Data inicial
+结束日期	End date	結束日期							Data final
+请使用有效日期 YYYY-MM-DD	Enter a valid date in YYYY-MM-DD format	請使用有效日期 YYYY-MM-DD							Use uma data válida no formato AAAA-MM-DD
+开始日期不能晚于结束日期	The start date must not follow the end date	開始日期不能晚於結束日期							A data inicial não pode ser posterior à data final
+请重新填写当前地址的 API Key	Re-enter the API key for this address.	請重新填寫目前位址的 API Key							Insira novamente a chave API deste endereço
+电路助手仅支持 Chat Completions	Circuit Assistant supports Chat Completions only.	電路助手僅支援 Chat Completions							O assistente de circuitos aceita apenas Chat Completions
+使用研发助手配置	Use developer assistant settings	使用研發助手設定							Usar configurações do assistente de desenvolvimento
+已载入配置，尚未连接	Settings loaded. Not connected yet.	已載入設定，尚未連線							Configurações carregadas. Ainda sem conexão.
+载入环境密钥	Load key from environment	載入環境金鑰							Carregar chave do ambiente
+未设置 QCCOM_AI_API_KEY	QCCOM_AI_API_KEY is not set.	未設定 QCCOM_AI_API_KEY							QCCOM_AI_API_KEY não definida
+不支持该编辑。仅支持工程内文本文件，不执行命令或文件操作。	Only text edits within the project are supported. Commands and file operations are blocked.								Edição não compatível. Apenas arquivos de texto do projeto podem ser editados. Comandos e operações de arquivos são bloqueados.
+仅在可信工程启用。语言服务读取本机工程，缺失时使用内置索引。	Enable only for trusted projects. Language servers read local files. If unavailable, the built-in index takes over.								Ative apenas em projetos confiáveis. Os servidores de linguagem leem arquivos locais. Se indisponíveis, será usado o índice interno.
+代码诊断	Diagnostics								Diagnósticos de código
+停用本工程语言服务	Disable for this project								Desativar o servidor de linguagem deste projeto
+光标引用	References at cursor								Referências no cursor
+单击定位诊断，再从语言服务中选择快速修复。	Click a diagnostic to jump to it. Choose Quick fix in Language services.								Clique para localizar o diagnóstico e selecione uma correção rápida no servidor de linguagem.
+参数提示	Signature help								Dicas de parâmetros
+启动本工程语言服务	Start for this project								Iniciar o servidor de linguagem deste projeto
+已应用到编辑器草稿	Applied to editor drafts								Aplicado ao rascunho do editor
+应用到编辑器草稿，遵循自动保存设置。可从语言服务菜单整体撤销。	Edit drafts using your autosave settings. Undo the entire change from Language services.								Aplicar ao rascunho seguindo as preferências de salvamento automático. Desfaça tudo pelo menu do servidor de linguagem.
+当前文件暂无诊断。	No diagnostics for this file yet.								Nenhum diagnóstico neste arquivo.
+快速修复	Quick fix								Correção rápida
+撤销上次跨文件编辑	Undo last workspace edit								Desfazer a última edição em vários arquivos
+无法启动 {}，请检查安装和 PATH。	Could not start {}. Check the installation and PATH.								Não foi possível iniciar {}. Verifique a instalação e o PATH.
+没有语义引用结果，已改用全字搜索。	No semantic references found. Using whole-word search.								Nenhuma referência semântica encontrada. Usando busca por palavra inteira.
+行内 AI 改码	Edit selection with AI								Editar com IA no código
+语义引用	Semantic references								Referências semânticas
+语义补全	Semantic completion								Conclusão semântica
+语义重命名	Semantic rename								Renomeação semântica
+语言服务	Language services								Servidor de linguagem
+语言服务未就绪，使用内置索引。右键可启用语言服务。	Language service unavailable. Using the built-in index. Right-click to enable language services.								Servidor indisponível. Usando o índice interno. Clique com o botão direito para ativá-lo.
+语言服务没有返回可用结果。	The language service returned no usable results.								O servidor de linguagem não retornou resultados utilizáveis.
+请在工程文件中选择一段代码，最多 24000 个字符。	Select a single block of up to 24,000 characters in a project file.								Selecione até 24000 caracteres de código em um arquivo do projeto.
+跨文件编辑预览	Preview workspace edits								Prévia de alterações em vários arquivos
+自动复测占用串口	Port reserved for retest								Porta reservada para o reteste
+自动复测	Retest								Reteste automático
+请填写完整的 HEX 字节	Enter complete hexadecimal bytes.								Insira bytes HEX completos
+检查查询、次数、时限和 MQTT 主题与期望值	Check the query, count, timing, MQTT topic and expected payload.								Verifique a consulta, as repetições, o prazo, o tópico MQTT e o valor esperado
+每行输入一条有效断言	Enter one valid assertion per line.								Insira uma asserção válida por linha
+无样本或超过 64 KiB	Sample is empty or exceeds 64 KiB.								Amostra ausente ou maior que 64 KiB
+首处差异偏移 {}，期望 {} B，实际 {} B	First difference at offset {}. Expected {} B, received {} B.								Primeira diferença na posição {}, esperado {} B, recebido {} B
+未匹配第 {} 条断言	Assertion {} did not match.								A asserção {} não corresponde
+设备返回错误，已停止	Stopped on device error.								Interrompido por erro do dispositivo
+等待结果	Waiting for result								Aguardando resultado
+通过	Passed								Aprovado
+写入结果未知，不会重发	Write status unknown. No retry.								Resultado de escrita desconhecido. A operação não será repetida.
+未收到完整 OK 行	No complete OK line received.								Linha OK completa não recebida
+MQTT 消息不匹配	MQTT payload mismatch								Mensagem MQTT divergente
+请切换到已连接的实体串口	Select a connected physical serial port.								Selecione uma porta serial física conectada
+请先关闭终端、定时、脚本、自动应答及其他串口任务	Close the terminal, timers, scripts, auto replies and other serial jobs first.								Encerre o terminal, os temporizadores, os scripts, a resposta automática e outras tarefas seriais
+请先连接 MQTT 并订阅目标主题	Connect MQTT and subscribe to the target topic first.								Conecte o MQTT e assine o tópico de destino
+请先通过离线断言，再填写设备标识与实测固件版本	Pass the offline check and enter the device ID and observed firmware version.								Valide primeiro as asserções offline e informe o ID do dispositivo e a versão medida do firmware
+目标或参数已变化，授权失效	Target or parameters changed. Approval revoked.								O alvo ou os parâmetros mudaram. Autorização inválida.
+已授权本次 AT 查询	AT query approved for this run.								Consulta AT autorizada para esta execução
+连接已断开，授权已撤销	Disconnected. Approval revoked.								Conexão encerrada. Autorização revogada.
+复测副本已溢出，原串口采集继续	Retest buffer full. Serial capture continues.								Cópia do reteste excedeu o limite. A captura serial original continua.
+预览已过期或设备已改变，请重新确认	Preview expired or device changed. Confirm again.								A prévia expirou ou o dispositivo mudou. Confirme novamente.
+本轮超时，已停止	Stopped on timeout.								Tempo esgotado. Execução interrompida.
+设备查询与断言完成	Query and assertions completed.								Consulta e asserções concluídas
+请先在串口日志中选中 RX 行	Select RX lines in the serial log first.								Selecione linhas RX no registro serial
+原始日志已不在缓冲区	The original log is no longer buffered.								O registro original não está mais no buffer
+测试模板	Test template								Modelo de teste
+载入模板	Load template								Carregar modelo
+保存模板	Save template								Salvar modelo
+只保存查询和断言，不含样本和设备授权	Save query and assertions only. Samples and permissions are excluded.								Salva apenas consultas e asserções. Exclui amostras e autorizações de dispositivos.
+按行匹配	Match lines								Comparar por linha
+HEX 完全相等	Exact HEX								Correspondência HEX exata
+匹配整段原始 RX，包含回显和换行。	Match all raw RX bytes including echo and line endings.								Compara todo o RX bruto, incluindo eco e quebras de linha.
+每行一条，依次匹配完整行。行尾 * 可匹配非空后缀。	One complete line at a time, in order. A trailing * matches a non-empty suffix.								Uma por linha, na ordem. Um * final corresponde a um sufixo não vazio.
+对照 MQTT 消息	Check MQTT message								Comparar mensagem MQTT
+仅读取当前订阅，核对本轮写入确认后收到的第一条同主题消息。留空关闭。	Observe existing subscriptions only. Match the first message on this topic after write acknowledgement. Leave blank to disable.								Compara a primeira mensagem do tópico após a confirmação de escrita usando a assinatura atual. Deixe em branco para desativar.
+期望消息全文	Expected message in full								Texto completo da mensagem esperada
+离线复测	Offline retest								Reteste offline
+读取选中 RX	Use selected RX								Ler RX selecionado
+原始文件	Raw file								Arquivo bruto
+28 B 示例	28 B sample								Exemplo de 28 B
+内置示例	Built-in sample								Exemplo integrado
+清除样本	Clear sample								Limpar amostra
+粘贴原始 RX，或从日志读取样本	Paste raw RX or select a sample from the log								Cole o RX bruto ou leia uma amostra do registro
+手动输入	Manual input								Entrada manual
+离线 MQTT 实际消息	Actual offline MQTT message								Mensagem MQTT real offline
+运行离线断言	Run offline checks								Executar asserções offline
+不发送数据，实机未验证	No data sent. Hardware unverified.								Nenhum dado será enviado. Hardware não verificado.
+复测证据	Test evidence								Evidências do reteste
+包含原文、设备信息和断言，可能含敏感数据	Include originals, device details and assertions. These may be sensitive.								Inclui conteúdo original, dados do dispositivo e asserções. Pode conter dados confidenciais.
+预览报告	Preview report								Prévia do relatório
+逐轮记录	Round details								Registros por execução
+仅预览前 256 B，完整内容见原文报告	Previewing the first 256 B. Enable originals for the full report.								Prévia dos primeiros 256 B. Consulte o relatório original para o conteúdo completo.
+预览已截短，导出将包含全部记录	Preview truncated. The export includes all records.								Prévia truncada. Todos os registros serão exportados.
+清空记录与样本	Clear records and samples								Limpar registros e amostras
+设备复测进行中	Testing device								Reteste do dispositivo em andamento
+立即停止	Stop now								Parar agora
+已手动停止	Stopped manually								Interrompido manualmente
+核对本次设备授权	Confirm device authorization								Conferir autorização do dispositivo
+仅对核实过的 AT 模组执行。写入不可撤销，异常或切换页面即停止。	Run only on a verified AT module. Writes cannot be undone. Errors or leaving this tab stop the test.								Use apenas em módulos AT verificados. A escrita é irreversível. Erros ou mudança de página interrompem a operação.
+确认并执行本次查询	Approve and run								Confirmar e executar esta consulta
+实机回放	Device replay								Reprodução no dispositivo
+仅发送选定的 AT 查询。每轮均须收到完整 OK 行，失败不重试。	Only the selected AT query will be sent. Each round requires a complete OK line. No retries.								Envia apenas a consulta AT selecionada. Cada execução exige uma linha OK completa. Não há nova tentativa em caso de falha.
+设备标识或板卡序号	Device ID or board serial number								ID do dispositivo ou número de série da placa
+实测固件版本	Observed firmware version								Versão medida do firmware
+预览设备授权	Preview authorization								Prévia da autorização do dispositivo
+FAE 报告包含文件名、板卡身份、日志摘要及人工记录，请检查后再分享。	Review file names, board identifiers, log digests and manual notes in the FAE report before sharing it.								Antes de compartilhar o relatório FAE, revise nomes de arquivos, IDs das placas, resumos dos registros e anotações manuais.
+人工记录，摘要仅识别文件。绑定时工作区不代表构建现场，回放不能替代实机，历史包含不能证明修复仍然生效。	These records are manual. Digests identify files. The workspace observed at binding may differ from the build environment. Replay does not verify hardware. Past inclusion cannot establish whether a fix is still effective.								Registros manuais. Os resumos identificam arquivos. O estado local durante o vínculo pode diferir do ambiente de compilação. A reprodução não valida o hardware. A inclusão no histórico não comprova que a correção continua ativa.
+仅列出前 {} 次独有提交和两个端点	Showing the first {} exclusive commits and both endpoints								Exibindo os primeiros {} commits exclusivos e os dois extremos
+仅回放通过	Replay passed, hardware pending								Reprodução aprovada, hardware pendente
+使用提交	Use commit								Usar commit
+包含原提交的分支及标签	Branches and tags containing the original commit								Branches e tags que contêm o commit original
+只记录日志文件名、大小和 SHA-256，不保存日志内容。	Only the file name, size and SHA-256 of the log are retained. The contents stay in the original file.								Salva apenas o nome, o tamanho e o SHA-256 do registro. O conteúdo permanece no arquivo de origem.
+复测历史	Retest history								Histórico de retestes
+存在多份同配置产物，请通过切换目标选择摘要。	Multiple artifacts use this configuration. Choose one by digest under Switch target.								Vários artefatos com esta configuração. Selecione o resumo em Trocar alvo.
+实机通过	Hardware passed								Hardware aprovado
+工具链及版本	Toolchain and version								Ferramentas e versões
+已核对构建记录中的提交、工具链、配置和工作区改动	I verified the commit, toolchain, configuration and local changes in the build record								Conferi o commit, as ferramentas, a configuração e as alterações locais no registro de compilação
+已核对设备实测版本及实机日志与此产物相符	I verified the device version and hardware log against this artifact								Conferi a versão do dispositivo e o registro de hardware com este artefato
+弱化不匹配的提交，保留真实父子关系。	Dim unmatched commits while preserving actual parent links.								Atenuar commits sem correspondência e manter os vínculos reais com os pais.
+恢复自动选择	Restore automatic selection								Restaurar seleção automática
+搜索分支、标签、提交或粘贴完整 SHA	Search branches, tags and commits or paste a full SHA								Pesquisar branches, tags e commits ou colar o SHA completo
+日志必须是 1 B 至 128 MiB 的普通文件	Select a regular log file between 1 B and 128 MiB								Selecione um arquivo de registro comum entre 1 B e 128 MiB
+暂未找到	Not found								Não encontrado
+更换候选版本	Change candidate								Alterar candidato
+未绑定产物	No linked artifact								Nenhum artefato vinculado
+本机证据记录过大，请先导出报告	The local evidence record is too large. Export a report first.								O registro local de evidências é grande demais. Exporte um relatório primeiro.
+板卡身份、固件版本、用例或实机日志待核对	Verify the board ID, firmware version, test case and hardware log								Verifique o ID da placa, a versão do firmware, o caso de teste e o registro de hardware
+板卡身份或序列号	Board ID or serial number								ID da placa ou número de série
+构建流水号或记录编号	Build number or record ID								Número da compilação ou ID do registro
+构建记录	Build record								Registro de compilação
+构建记录不完整	Incomplete build record								Registro de compilação incompleto
+核对补丁	Check patch								Conferir patch
+浅克隆，历史可能不完整	Shallow clone, history may be incomplete								Clone superficial. O histórico pode estar incompleto.
+测试用例编号	Test case ID								ID do caso de teste
+独有提交	Exclusive commits								Commits exclusivos
+等效补丁仅检查每端最近 128 个非合并提交。历史可达或补丁相同不能排除后续回退。	Patch matching covers the most recent 128 non-merge commits at each endpoint. Reachable or equivalent changes may have been reverted later.								A comparação usa os últimos 128 commits sem mesclagem em cada extremo. Mudanças alcançáveis ou equivalentes podem ter sido revertidas posteriormente.
+绑定日志摘要	Link log digest								Vincular resumo do registro
+绑定时存在未跟踪文件	Untracked files at binding								Arquivos não rastreados no momento do vínculo
+绑定时工作区无可见改动	No visible changes at binding								Nenhuma alteração visível no momento do vínculo
+绑定时有未提交改动	Uncommitted changes at binding								Alterações não confirmadas no momento do vínculo
+绑定时未处于此提交或无法核对工作区	Different commit or unavailable workspace at binding								Commit diferente ou espaço de trabalho indisponível no momento do vínculo
+缺少日志摘要	Missing log digest								Resumo do registro ausente
+补齐构建、板卡、实测版本、用例和各项日志摘要后方可标为已通过。	Complete the build, board, device version, test case and log digests before marking the release as passed.								Complete a compilação, a placa, a versão medida, o caso de teste e os resumos dos registros para aprovar.
+设为候选版本	Set as candidate								Definir como candidato
+设备实测固件版本	Firmware version read from device								Versão do firmware lida no dispositivo
+请先核对提交及构建来源。仅在本机记录产物摘要、目标、绑定时工作区状态及人工证据。	Check the source revision and build first. Artifact digest, target, workspace status at binding and manual evidence are recorded locally.								Verifique o commit e a origem da compilação. O resumo do artefato, o alvo, o estado local e as evidências manuais ficam neste computador.
+串口原始录制	Raw serial recording								Gravação serial bruta
+云端	Cloud								Nuvem
+仅发送此预览。请检查残留的客户标识、附件与密钥。	Only this preview will be sent. Check for customer identifiers, attachments and keys that remain.								Apenas esta prévia será enviada. Confira os identificadores de clientes, anexos e chaves restantes.
+仅复制 Git 跟踪文件和本次目标草稿。检查会执行工程程序，可能访问本机文件和网络，仅对可信工程运行。	Only Git-tracked files and the target drafts are copied. Checks run project code that may access local files and the network. Use trusted projects only.								Somente arquivos rastreados pelo Git e os rascunhos de destino são copiados. A verificação executa código do projeto que pode acessar arquivos locais e a rede. Use apenas projetos confiáveis.
+仅建议改码	Suggest code changes only								Apenas sugerir alterações no código
+仅显示前 4096 字节	Showing the first 4096 bytes								Exibindo os primeiros 4096 bytes
+仅编辑框内的内容	Editor contents only								Apenas o conteúdo do editor
+从哪条日志开始排查？	Which log entry should we investigate first?								Qual registro investigar primeiro?
+例如客户名称，每行一个，仅本次会话有效	For example, customer names. One per line for this session only.								Por exemplo, nomes de clientes. Um por linha, apenas nesta sessão.
+写入编辑器后沿用原来的自动保存设置。	Your current autosave settings apply to edits.								As configurações atuais de salvamento automático serão mantidas.
+加入事件范围	Add event range								Adicionar intervalo de eventos
+加入选中行	Add selected lines								Adicionar linhas selecionadas
+取回上一份草稿	Restore previous draft								Restaurar rascunho anterior
+另存原始接收流	Save raw receive stream as								Salvar fluxo de recepção bruto como
+只记录当前串口收到的字节，不附时间戳。断线或积压时停止，不覆盖已有文件。	Record only received serial bytes, without timestamps. Stops on disconnection or backlog. Existing files are preserved.								Grava apenas os bytes recebidos pela porta serial, sem horários. Para em caso de desconexão ou acúmulo de dados. Preserva os arquivos existentes.
+只读分析	Read-only analysis								Análise somente leitura
+右键日志行可查看前后事件与原始字节。此处分析只在本机进行。	Right-click a log line to see nearby events and raw bytes. Analysis stays on this computer.								Clique com o botão direito em uma linha para ver eventos próximos e bytes brutos. A análise é local.
+复制检查结果	Copy check results								Copiar resultados da verificação
+已核对本次外发范围	I reviewed the data to send								Revisei os dados a enviar
+应用勾选改动	Apply selected changes								Aplicar alterações selecionadas
+当前窗口未授权模型直接写入设备或运行电脑命令。	This window does not authorize the model to write to devices or run computer commands directly.								Esta janela não autoriza o modelo a escrever nos dispositivos ou executar comandos diretamente no computador.
+批准本次检查	Approve this check								Aprovar esta verificação
+按 UTF-8 字节粗估。以服务商账单为准。	Estimate based on UTF-8 bytes. The provider determines actual charges.								Estimativa baseada em bytes UTF-8. O valor real consta na fatura do provedor.
+按日志关键词关联，未核验消息编号或设备实际状态。	Linked by log keywords. Message IDs and device state have not been verified.								Associação por palavras-chave dos registros. Os IDs das mensagens e o estado do dispositivo não foram verificados.
+操作建议 · 逐项确认	Suggested actions · Confirm each step								Ações sugeridas · Confirmar cada etapa
+改码 · 先审阅差异	Edit code · Review the diff first								Editar código · Revisar as diferenças primeiro
+放弃全部	Discard all								Descartar tudo
+日志诊断 · 查看事件与原始字节	Log diagnostics · Events and raw bytes								Diagnóstico de registros · Eventos e bytes brutos
+暂无补丁。在代码页选中内容，按 Ctrl+I 输入要求。	No patch yet. Select code and press Ctrl+I to describe your changes.								Ainda não há patch. Selecione o código e pressione Ctrl+I para descrever as alterações.
+查看近期事件	View recent events								Ver eventos recentes
+模型与权限	Models and permissions								Modelos e permissões
+确认发送一次	Confirm and send once								Confirmar e enviar uma vez
+自动遮盖常见令牌、认证头、设备长号码和证书，请在发送前核对。	Common tokens, authorization headers, long device IDs and certificates are masked automatically. Review before sending.								Tokens comuns, cabeçalhos de autorização, IDs longos de dispositivos e certificados são ocultados automaticamente. Revise antes de enviar.
+行内改码 · 选区限定	Inline edits · Selection only								Edição no código · Apenas seleção
+请求体 · 不含鉴权头	Request body · Excludes authorization headers								Corpo da solicitação · Sem cabeçalhos de autorização
+请求预览	Request preview								Prévia da solicitação
+返回 AI 助手	Back to AI assistant								Voltar ao assistente de IA
+返回编辑	Back to editing								Voltar à edição
+连接设置	Connection settings								Configurações de conexão
+追溯代码	Trace code								Rastrear código
+选择编辑器内已打开的目标文件，勾选要保留的改动。应用时再次检查磁盘和草稿，可一次撤销。	Choose an open editor file and select changes to keep. The draft and disk file are checked again before applying. Undo in one step.								Escolha um arquivo aberto e selecione as alterações a manter. O rascunho e o arquivo em disco serão verificados antes de aplicar. Desfaça em uma etapa.
+逐块审阅	Review each change								Revisar cada alteração
+逐块查看代码建议	Review code suggestions by block								Revisar sugestões de código por bloco
+重新比对当前文档	Compare with current document again								Comparar novamente com o documento atual
+附件范围	Attachment scope								Escopo dos anexos
+预览请求	Preview request								Visualizar solicitação
+额外脱敏词	Additional terms to mask								Termos adicionais a ocultar
+工程外发限制	Project data restrictions								Restrições de dados do projeto
+勾选的内容只可发往本机模型。手动粘贴的内容请自行核对。	Checked items are restricted to local models. Check manually pasted text yourself.								Itens marcados são restritos a modelos locais. Verifique o texto colado manualmente.
+代码与提交	Code and commits								Código e commits
+日志与事件	Logs and events								Logs e eventos
+所有附加内容	All attachments								Todos os anexos
+断线区间写入失败	Could not record the disconnection interval								Falha ao registrar o período desconectado
+BIN 保留原字节。旁边的 JSONL 记录主机接收时间、字节偏移、驱动告警和结束摘要。缺少结束记录时按不完整处理。	BIN preserves raw bytes. The adjacent JSONL records host receipt times, offsets, driver alerts and a final digest. Treat a missing stop record as incomplete.								BIN preserva os bytes originais. O JSONL registra tempos de recepção, posições, avisos do driver e um resumo final. Sem encerramento, trate o arquivo como incompleto.
+驱动告警 / 溢出报告	Driver alerts / overflows								Avisos do driver e estouros
+存在驱动告警，无法确认接收完整性	Driver alerts prevent confirming RX integrity.								Os avisos do driver impedem confirmar a integridade dos dados.
+记录中断	Recording interrupted								Gravação interrompida
+同名端口重开不代表同一设备。录制不会自动继续。	A reopened port can belong to a different device. Recording stays stopped.								A mesma porta pode ser outro dispositivo. A gravação não recomeça automaticamente.
+产物 SHA-256 应为 64 位十六进制	Enter a 64-digit hexadecimal artifact SHA-256.								O SHA-256 do artefato deve ter 64 dígitos hexadecimais
+驱动报告线路异常，复测已停止	Retest stopped on a serial driver fault								O driver relatou uma falha. O teste foi interrompido.
+关联测试用例和构建产物	Link a test case and build artifact								Vincular caso de teste e artefato
+信息由操作者填写。查询通过只代表本次断言成立，无法证明设备身份或烧录版本。	Details are entered manually. A passing query confirms only these assertions. Check the device and installed firmware separately.								Dados fornecidos pelo operador. O resultado confirma apenas a asserção, sem verificar a identidade ou o firmware.
+多个构建	Multiple builds								Várias compilações
+多个构建，请在固件发布中选择目标和产物。	Multiple builds. Select the target and artifact in Firmware.								Várias compilações. Escolha o alvo e o artefato em Firmware.
+精确同名	Exact symbol								Símbolo exato
+按完整名称和大小写查找，优先使用语言服务。	Match the complete name and case. Prefer the language server.								Corresponder nome e maiúsculas, priorizando o servidor de linguagem.
+语言服务 · 精确同名	Language server · Exact symbol								Servidor de linguagem · Símbolo exato
+语言服务不可用，已按内置索引精确匹配。	Language service unavailable. Showing exact matches from the built-in index.								Serviço de linguagem indisponível. Correspondências exatas do índice interno.
+符号位置已变化，请重新搜索。	The symbol moved. Search again.								O símbolo foi movido. Pesquise novamente.
+单击定位诊断，快速修复会先显示修改预览。	Click a diagnostic to go to its location. Quick fixes open a preview first.								Clique num diagnóstico para navegar. As correções rápidas exibem uma prévia antes da aplicação.
+8 位循环计数	8-bit wrapping counter								Contador circular de 8 bits
+仅反映采样时的信号，无法推断之前的网络状态。	Signal at sampling time only. Earlier network conditions are unknown.								Sinal apenas no instante da amostra. As condições anteriores são desconhecidas.
+从第 {} 次重试起保持 {} 秒	From retry {} the interval stays at {} s								A partir da tentativa {} o intervalo fica em {} s
+仿真串口 {} 可以在调试页打开	Open simulated port {} in Debug								Abra a porta simulada {} em Depuração
+停止检测	Stop test								Parar teste
+初始间隔	Initial interval								Intervalo inicial
+到达上限后停止递增	Stop counting at the limit								Parar a contagem no limite
+含范围内的器件标识、连线和检查结果。模型可继续请求本地仿真数据，最多 5 轮。	Includes component IDs, wiring and checks in scope. The model may request local simulation results for up to 5 rounds.								Inclui IDs, ligações e verificações no escopo. O modelo pode solicitar simulações locais por até 5 rodadas.
+导入电路助手的地址与模型	Import circuit endpoint and model								Importar endereço e modelo do assistente de circuitos
+工具检测未通过，仅可问答或审阅代码	Tool check failed. Chat and code review available.								Verificação de ferramentas falhou. Conversa e revisão de código disponíveis.
+工程里找不到 {}	Cannot find {} in this project								Não foi possível encontrar {} neste projeto
+日志里有 {}:{} · 在旁边看代码	Log contains {}:{} · Show code alongside								Log contém {}:{} · Ver código ao lado
+未检测	Untested								Não testado
+未知	Unknown								Desconhecido
+本机模拟连续失败 300 次。不会发出指令，也不会读取固件。	Simulate 300 consecutive failures locally. No commands or firmware access.								Simule 300 falhas consecutivas localmente. Sem comandos nem acesso ao firmware.
+每次点击仅发送一个固定测试请求。工具探测使用空操作，不发送工程内容。	One fixed request per test. The tool probe does nothing and sends no project data.								Uma solicitação fixa por teste. A ferramenta não executa ações ou envia dados do projeto.
+流式检测未通过，使用普通回复	Streaming test failed. Using standard replies.								Teste de streaming falhou. Usando respostas comuns.
+电路快照	Circuit snapshot								Instantâneo do circuito
+确认本次分析	Confirm this analysis								Confirmar esta análise
+第 {} 次重试回落至 {} 秒	Retry {} drops to {} s								Na tentativa {} o intervalo cai para {} s
+能力检测 · 可能产生费用	Capability checks · charges may apply								Testes de recursos · podem gerar custos
+重试间隔实验	Retry backoff lab								Laboratório de intervalos de repetição
+间隔上限	Interval limit								Limite do intervalo
+可识别的设备标识	Recognized device identifiers								Identificadores de dispositivo detectados

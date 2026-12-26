@@ -85,6 +85,9 @@ pub enum Cmd {
     Send(Vec<u8>),
     /// Log this transmission after the transport confirms the write.
     SendObserved(Vec<u8>),
+    /// The UI alone owns this round's permit. A stopped, expired or replaced
+    /// run must not leave a queued serial write behind.
+    Retest(Vec<u8>, std::sync::Weak<()>, Instant),
     Reapply,
     SetDtr(bool),
     SetRts(bool),
@@ -108,6 +111,7 @@ pub enum Evt {
     Opened(u64, String),
     Data(u64, Vec<u8>),
     Sent(u64, Vec<u8>),
+    RetestSent(u64, Vec<u8>, std::sync::Weak<()>),
     /// 一整包数据，带来源标签（MQTT 主题、UDP 对方地址）
     Packet(String, Vec<u8>),
     /// 网络连接的状态提示（客户端上线、订阅成功等）
@@ -119,6 +123,8 @@ pub enum Evt {
     /// 输入信号线状态变化：(连接代号, [CTS, DSR, RI, CD])
     Signals(u64, [bool; 4]),
     LineNotice(u64, String),
+    /// One observed set of Win32 line flags. Never infer a dropped byte count.
+    DriverFault(u64, u32, i64),
     /// 双口监听时第二个串口（B）收到的数据
     DataB(u64, Vec<u8>),
     AutoBaudProgress(u32),
@@ -314,6 +320,10 @@ fn open_sim(gen: u64, name: &str, cfg: PortConfig, side_b: bool, tx: Sender<Evt>
     Ok(Connection { cmd: cmd_tx })
 }
 
+pub(crate) fn retest_allowed(permit: &std::sync::Weak<()>, until: Instant) -> bool {
+    permit.strong_count() > 0 && Instant::now() < until
+}
+
 fn read_signals(port: &mut NativePort) -> [bool; 4] {
     [
         port.read_clear_to_send().unwrap_or(false),
@@ -335,6 +345,11 @@ fn io_loop(gen: u64, mut port: NativePort, name: String, side_b: bool, cmd_rx: R
         if let Some(message) = monitor.poll(&mut port) {
             let _ = tx.send(Evt::LineNotice(gen, message));
             ctx.request_repaint();
+        }
+        #[cfg(windows)]
+        if monitor.faults != 0 && !side_b {
+            let _ = tx.send(Evt::DriverFault(gen, monitor.faults, chrono::Utc::now().timestamp_micros()));
+            ctx.request_repaint_after(Duration::from_millis(35));
         }
         // 输入信号线每 250 ms 看一次，有变化才通知
         if !side_b && sig_at.elapsed() >= Duration::from_millis(250) {
@@ -362,10 +377,16 @@ fn io_loop(gen: u64, mut port: NativePort, name: String, side_b: bool, cmd_rx: R
         }
         loop {
             match first.take().map_or_else(|| cmd_rx.try_recv(), Ok) {
-                Ok(cmd @ (Cmd::Send(_) | Cmd::SendObserved(_))) => {
-                    let (data, observed) = match cmd {
-                        Cmd::Send(data) => (data, false),
-                        Cmd::SendObserved(data) => (data, true),
+                Ok(cmd @ (Cmd::Send(_) | Cmd::SendObserved(_) | Cmd::Retest(..))) => {
+                    let (data, observed, retest) = match cmd {
+                        Cmd::Send(data) => (data, false, None),
+                        Cmd::SendObserved(data) => (data, true, None),
+                        Cmd::Retest(data, permit, until) => {
+                            if side_b || !retest_allowed(&permit, until) {
+                                continue;
+                            }
+                            (data, true, Some(permit))
+                        }
                         _ => unreachable!(),
                     };
                     if let Err(e) = port.write_all(&data).and_then(|_| port.flush()) {
@@ -375,6 +396,9 @@ fn io_loop(gen: u64, mut port: NativePort, name: String, side_b: bool, cmd_rx: R
                             ctx.request_repaint();
                             return;
                         }
+                    } else if let Some(permit) = retest {
+                        let _ = tx.send(Evt::RetestSent(gen, data, permit));
+                        ctx.request_repaint();
                     } else if observed {
                         let _ = tx.send(Evt::Sent(gen, data));
                         ctx.request_repaint_after(Duration::from_millis(33));

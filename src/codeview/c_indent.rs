@@ -59,7 +59,7 @@ fn word(b: u8) -> bool {
 }
 
 impl Lexer {
-    fn scan(&mut self, s: &str, joins: &[usize], depth: &mut Depth) -> Line {
+    fn scan(&mut self, s: &str, joins: &[usize], depth: &mut Depth, mut visit: impl FnMut(usize, &str)) -> Line {
         let mut line = Line {
             protected: self.off || self.block || !self.raw_end.is_empty(),
             ..Line::default()
@@ -126,6 +126,11 @@ impl Lexer {
                 // Apostrophes within preprocessing numbers are C++ digit separators.
                 while i < bytes.len() && (word(bytes[i]) || (b.is_ascii_digit() && bytes[i] == b'\'')) {
                     i += 1;
+                }
+                // Never report literal prefixes or user-defined literal suffixes.
+                let literal = matches!(bytes.get(i), Some(b'\'' | b'"')) && matches!(&bytes[start..i], b"R" | b"u8R" | b"uR" | b"UR" | b"LR" | b"L" | b"u" | b"u8" | b"U");
+                if !line.directive && !literal && !(start > 0 && matches!(bytes[start - 1], b'\'' | b'"')) {
+                    visit(start, &s[start..i]);
                 }
                 if matches!(&bytes[start..i], b"R" | b"u8R" | b"uR" | b"UR" | b"LR") {
                     if let Some(delimiter) = raw_open(&s[i - 1..]) {
@@ -224,7 +229,7 @@ pub(super) fn format(source: &str, indent: &str, lines: Option<(usize, usize)>, 
             content
         };
         let before = depth;
-        let line = lexer.scan(logical, &joins, &mut depth);
+        let line = lexer.scan(logical, &joins, &mut depth, |_, _| {});
         if line.directive && !trim_only {
             // Start each conditional arm at the same level. An inactive arm may
             // contain unmatched braces, so do not accumulate both arms' depths.
@@ -365,5 +370,32 @@ return 1;
         let value = format!("{}\nx();\n", "{".repeat(10_000));
         assert!(format(&value, "    ", None, false).is_err());
         assert_eq!(format(&value, "    ", None, true).unwrap(), value);
+    }
+}
+
+/// Maintain the same comment and raw-string state as indentation. A spliced
+/// group can change that state, but its logical offsets cannot safely be used
+/// to modify physical lines, so offer no edits within the group.
+pub(super) fn visit_identifiers(source: &str, mut visit: impl FnMut(usize, &str)) {
+    let mut lexer = Lexer::default();
+    let mut depth = Depth::default();
+    let mut splice = String::new();
+    let mut joins = Vec::new();
+    let mut offset = 0;
+    for physical in source.split_inclusive('\n') {
+        let line = physical.trim_end_matches(['\r', '\n']);
+        let trimmed = line.trim_end_matches([' ', '\t']);
+        if let Some(part) = trimmed.strip_suffix('\\').or_else(|| trimmed.strip_suffix("??/")) {
+            splice.push_str(part);
+            joins.push(splice.len());
+        } else if joins.is_empty() {
+            lexer.scan(line, &[], &mut depth, |at, word| visit(offset + at, word));
+        } else {
+            splice.push_str(line);
+            lexer.scan(&splice, &joins, &mut depth, |_, _| {});
+            splice.clear();
+            joins.clear();
+        }
+        offset += physical.len();
     }
 }

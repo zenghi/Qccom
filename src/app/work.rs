@@ -207,6 +207,33 @@ pub(super) fn builtin_schemes(terminal_open: bool) -> Vec<Scheme> {
             },
         },
         Scheme {
+            name: format!("Git + {}", t("代码")),
+            lay: Layout {
+                main: Some(Pane::Git),
+                tabs: vec![SavedPane::Code],
+                frac: 0.5,
+                ..Default::default()
+            },
+        },
+        Scheme {
+            name: format!("Git + {}", t("串口")),
+            lay: Layout {
+                main: Some(Pane::Git),
+                tabs: vec![SavedPane::Debug],
+                frac: 0.5,
+                ..Default::default()
+            },
+        },
+        Scheme {
+            name: "Git + MQTT".into(),
+            lay: Layout {
+                main: Some(Pane::Git),
+                tabs: vec![SavedPane::Tool(Tool::Mqtt)],
+                frac: 0.5,
+                ..Default::default()
+            },
+        },
+        Scheme {
             name: t("调固件").into(),
             lay: Layout {
                 main: Some(Pane::Code),
@@ -240,7 +267,7 @@ pub(super) fn builtin_schemes(terminal_open: bool) -> Vec<Scheme> {
 
 pub(super) const DEFAULT_FRAC: f32 = 0.35;
 /// 副页面最窄（再窄就收起）
-pub(super) const MIN_SIDE: f32 = 280.0;
+pub(super) const MIN_SIDE: f32 = 388.0;
 pub(super) const LAYOUT_SAVE_DELAY: Duration = Duration::from_millis(650);
 
 /// 设置里存的部分
@@ -352,6 +379,8 @@ pub(super) struct Work {
     /// 键盘焦点在副页面
     pub focus_side: bool,
     pub side_maximized: bool,
+    /// Transient fallback when neither split fits. Never save it as a layout.
+    pub tabbed: bool,
     pub rect: Option<Rect>,
     pub main_rect: Option<Rect>,
     pub serial_tab_rect: Option<Rect>,
@@ -376,8 +405,6 @@ pub(super) struct Work {
     window_layout: Option<WindowLayout>,
     pub layout_changed_at: Option<Instant>,
     pub proj_key: String,
-    /// 打开动画
-    pub opened_at: Option<Instant>,
     /// 串口连上了仿真口（调试页 + 电路）
     pub sim_opened: bool,
     /// 电路生成的代码写在哪个文件（代码页里打开，规则改了自动更新）
@@ -403,6 +430,7 @@ impl Default for Work {
             manual: false,
             focus_side: false,
             side_maximized: false,
+            tabbed: false,
             rect: None,
             main_rect: None,
             serial_tab_rect: None,
@@ -424,7 +452,6 @@ impl Default for Work {
             window_layout: None,
             layout_changed_at: None,
             proj_key: String::new(),
-            opened_at: None,
             sim_opened: false,
             gen_file: None,
             gen_at: None,
@@ -612,12 +639,23 @@ impl App {
             Some(DockPos::Right)
         } else if w >= 1000.0 {
             Some(if self.s.work.narrow_bottom { DockPos::Bottom } else { DockPos::Right })
+        } else if w >= 2.0 * MIN_SIDE + density().rail_width() {
+            Some(DockPos::Right)
         } else {
             None
         }
     }
 
     /// 在副页面打开。manual = 用户自己放的（拖动、右键、命令面板）
+    fn release_pane(&mut self, p: Pane) {
+        // Keep the release view in sight if it is already in the dock.
+        if self.side_pane() == Some(Pane::Git) {
+            self.goto_pane(p);
+        } else {
+            self.open_side(p, Some(DockPos::Right), true);
+        }
+    }
+
     pub(super) fn open_side(&mut self, p: Pane, pos: Option<DockPos>, manual: bool) {
         if let Pane::Serial(slot) = p {
             if !self.serial_tabs.contains(&slot) {
@@ -640,7 +678,6 @@ impl App {
             return;
         }
         if self.work.tabs.is_empty() {
-            self.work.opened_at = Some(Instant::now());
             self.work.manual = false;
         }
         if let Some(i) = self.work.tabs.iter().position(|&pane| self.same_pane(pane, p)) {
@@ -656,6 +693,14 @@ impl App {
             self.work.pos = pos;
         }
         if manual {
+            if self.work.tabbed
+                || self
+                    .work
+                    .main_rect
+                    .is_some_and(|r| super::workui::placement(r.size(), self.work.pos).is_none() && self.work.rect.is_none())
+            {
+                self.work.focus_side = true;
+            }
             self.work.manual = true;
             self.work.auto = None;
             // 用户自己开的：进后退记录，但不出「← 返回」胶囊
@@ -801,6 +846,7 @@ impl App {
 
     /// 把某个页面放到主区域
     pub(super) fn goto_pane(&mut self, p: Pane) {
+        self.work.focus_side = false;
         self.work.side_maximized = false;
         if let Pane::Serial(slot) = p {
             if !self.serial_tabs.contains(&slot) {
@@ -976,17 +1022,20 @@ impl App {
             }
             self.work.last_main = main;
         }
-        // 焦点：在哪一边按下鼠标，键盘就归哪一边
+        // Only clicks in a pane transfer its keyboard shortcuts. In particular,
+        // a popup over the other pane, the terminal and the rail are not panes.
         if let Some(p) = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None }) {
-            self.work.focus_side = self.work.rect.is_some_and(|r| r.contains(p)) && !self.work.tabs.is_empty();
-            if self.work.focus_side {
-                self.work.serial_devices_side = self.serial_split_active();
-            } else if self.main_pane() == Some(Pane::Debug)
-                && self.work.main_rect.is_some_and(|r| r.contains(p))
-                && !self.work.serial_device_rect.is_some_and(|r| r.contains(p))
-                && !ctx.memory(|m| m.any_popup_open())
-            {
-                self.work.serial_devices_side = false;
+            let overlay = ctx.memory(|m| m.any_popup_open()) || ctx.layer_id_at(p).is_some_and(|layer| layer.order != egui::Order::Background);
+            if !overlay && !self.work.tabs.is_empty() {
+                if self.work.rect.is_some_and(|r| r.contains(p)) {
+                    self.work.focus_side = true;
+                    self.work.serial_devices_side = self.serial_split_active();
+                } else if self.work.main_rect.is_some_and(|r| r.contains(p)) {
+                    self.work.focus_side = false;
+                    if self.main_pane() == Some(Pane::Debug) && !self.work.serial_device_rect.is_some_and(|r| r.contains(p)) {
+                        self.work.serial_devices_side = false;
+                    }
+                }
             }
         }
         if self.work.tabs.is_empty() {
@@ -1451,6 +1500,9 @@ impl App {
                 CodeEvt::Struct(src) => self.open_struct(src),
                 CodeEvt::Tool(kind, text) => self.code_to_tool(kind, text),
                 CodeEvt::Compare(a, la, b, lb) => self.compare_sides(a, la, b, lb),
+                CodeEvt::Inline { path, text } => self.inline_review(path, text),
+                CodeEvt::Studio(text) => self.studio_review(text),
+                CodeEvt::Trace(text) => self.studio_trace(text),
                 CodeEvt::Ask(text, lang) => {
                     self.comm.ask_with(&text, &lang);
                     self.reveal(Pane::Community, "ask", Strength::Strong);
@@ -1481,6 +1533,9 @@ impl App {
         for e in std::mem::take(&mut self.gitv.events) {
             match e {
                 GitEvt::Toast(m, c) => self.toast(m, c),
+                GitEvt::ReleaseSerial => self.release_pane(Pane::Debug),
+                GitEvt::ReleaseMqtt => self.release_pane(Pane::Tool(Tool::Mqtt)),
+                GitEvt::ReleaseReview(text) => self.studio_git_review(text),
                 GitEvt::TraceSelection => {
                     if let Some((path, start, end, text)) = self.code.evolution_range() {
                         self.gitv.open_evolution(path, start, end, text);

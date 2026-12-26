@@ -278,28 +278,115 @@ pub struct Commit {
     pub subject: String,
 }
 
+/// Inline form shared by the list and timeline. Preserve legacy unquoted
+/// multi-word author and literal path searches when used on their own.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub(crate) struct HistoryFilter {
+    pub message: String,
+    pub author: String,
+    pub path: String,
+    pub since: String,
+    pub until: String,
+}
+
+impl HistoryFilter {
+    pub fn parse(input: &str) -> Self {
+        let mut out = Self::default();
+        let fields = ["author:", "path:", "since:", "until:", "msg:"];
+        let mut rest = input.trim();
+        if !rest.split_whitespace().any(|word| fields.iter().any(|p| word.starts_with(p))) {
+            out.message = rest.into();
+            return out;
+        }
+        while !rest.is_empty() {
+            let field = fields.iter().copied().find(|p| rest.starts_with(p));
+            if let Some(prefix) = field {
+                rest = rest[prefix.len()..].trim_start();
+            }
+            let (value, tail) = if let Some(quoted) = rest.strip_prefix('"') {
+                quoted.split_once('"').unwrap_or((quoted, ""))
+            } else if matches!(field, Some("path:" | "author:")) && out == Self::default() && !rest.split_whitespace().any(|word| fields.iter().any(|p| word.starts_with(p))) {
+                (rest, "")
+            } else {
+                rest.split_once(char::is_whitespace).unwrap_or((rest, ""))
+            };
+            match field {
+                Some("author:") => out.author = value.into(),
+                Some("path:") => out.path = value.into(),
+                Some("since:") => out.since = value.into(),
+                Some("until:") => out.until = value.into(),
+                _ => {
+                    if !out.message.is_empty() {
+                        out.message.push(' ');
+                    }
+                    out.message.push_str(value);
+                }
+            }
+            rest = tail.trim_start();
+        }
+        out
+    }
+
+    pub fn query(&self) -> String {
+        let mut tokens = Vec::new();
+        for (prefix, value) in [("msg", &self.message), ("author", &self.author), ("path", &self.path), ("since", &self.since), ("until", &self.until)] {
+            let v = value.trim();
+            if !v.is_empty() {
+                tokens.push(if v.contains(char::is_whitespace) { format!("{prefix}:\"{v}\"") } else { format!("{prefix}:{v}") });
+            }
+        }
+        tokens.join(" ")
+    }
+
+    pub fn dates(&self) -> Result<(), String> {
+        let parse = |s: &str| {
+            if s.is_empty() {
+                return Ok(None);
+            }
+            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .ok()
+                .filter(|d| d.to_string() == s)
+                .map(Some)
+                .ok_or_else(|| t("请使用有效日期 YYYY-MM-DD"))
+        };
+        let (from, to) = (parse(&self.since)?, parse(&self.until)?);
+        if from.zip(to).is_some_and(|(a, b)| a > b) {
+            return Err(t("开始日期不能晚于结束日期").to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// scope 为 None 时看所有分支，否则只看某个引用能到达的提交
 pub fn log(root: &Path, scope: Option<&str>, limit: usize, grep: &str) -> Result<Vec<Commit>, String> {
     let n = format!("-n{limit}");
     let mut args = vec!["log", "--date-order", "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%D%x00%s", n.as_str()];
-    let query = grep.trim();
-    let path = query.strip_prefix("path:").map(str::trim).filter(|p| !p.is_empty());
-    let pattern;
-    if let Some(author) = query.strip_prefix("author:").map(str::trim).filter(|a| !a.is_empty()) {
-        pattern = format!("--author={author}");
-        args.extend(["-i", "--fixed-strings", pattern.as_str()]);
-    } else if path.is_none() && !query.is_empty() {
-        pattern = format!("--grep={query}");
-        args.extend(["-i", pattern.as_str()]);
+    let filter = HistoryFilter::parse(grep);
+    filter.dates()?;
+    let mut options = vec![];
+    if !filter.author.is_empty() {
+        args.extend(["-i", "--fixed-strings"]);
+        options.push(format!("--author={}", filter.author));
     }
+    if !filter.message.is_empty() {
+        args.push("-i");
+        options.push(format!("--grep={}", filter.message));
+    }
+    if !filter.since.is_empty() {
+        options.push(format!("--since={}T00:00:00", filter.since));
+    }
+    if !filter.until.is_empty() {
+        options.push(format!("--until={}T23:59:59", filter.until));
+    }
+    args.extend(options.iter().map(String::as_str));
     match scope {
         Some(s) => args.push(s),
         None => args.extend(["--branches", "--remotes", "--tags", "HEAD"]),
     }
     // Match the repository path literally, including spaces, leading dashes and brackets.
     let spec;
-    if let Some(path) = path {
-        spec = format!(":(literal){}", path.replace('\\', "/"));
+    if !filter.path.is_empty() {
+        spec = format!(":(literal){}", filter.path.replace('\\', "/"));
         args.extend(["--", spec.as_str()]);
     }
     let out = git(root, &args)?;
@@ -324,73 +411,99 @@ pub fn log(root: &Path, scope: Option<&str>, limit: usize, grep: &str) -> Result
 
 #[derive(Clone, Debug, Default)]
 pub struct GraphRow {
-    /// 这个提交所在的车道
     pub lane: usize,
-    /// 从上方穿过、不经过本提交的车道
+    /// Ordered lanes in use across this row.
     pub pass: Vec<usize>,
-    /// 从上方汇入本提交的车道
     pub into: Vec<usize>,
-    /// 从本提交往下连到父提交的车道
+    /// The k-th line starts here, aims at out[k], and ends at parents[k].
     pub out: Vec<usize>,
+    pub parents: Vec<usize>,
     pub width: usize,
+    /// An omitted parent is a boundary, not a connection to the next result.
+    pub missing: usize,
+    pub first_parent: bool,
+    pub tag: bool,
 }
 
+/// Assign lanes in Git's --date-order. The primary path stays on lane zero,
+/// even when a newer topic branch reaches one of its ancestors first.
 pub fn graph(commits: &[Commit]) -> Vec<GraphRow> {
-    let mut lanes: Vec<Option<&str>> = vec![];
+    let tip = commits.iter().position(|c| c.refs.iter().any(|r| r == "HEAD" || r.starts_with("HEAD -> ")));
+    graph_with_tip(commits, tip)
+}
+
+pub(crate) fn graph_with_tip(commits: &[Commit], mut tip: Option<usize>) -> Vec<GraphRow> {
+    use std::collections::HashMap;
+    let ids: HashMap<&str, usize> = commits.iter().enumerate().map(|(i, c)| (c.hash.as_str(), i)).collect();
+    let mut main = vec![false; commits.len()];
+
+    while let Some(i) = tip {
+        main[i] = true;
+        tip = commits[i].parents.first().and_then(|p| ids.get(p.as_str()).copied()).filter(|&j| j > i);
+    }
+    let mut lanes: Vec<Option<usize>> = vec![];
     let mut rows = Vec::with_capacity(commits.len());
-    for c in commits {
-        let mut row = GraphRow::default();
-        let mine: Vec<usize> = lanes.iter().enumerate().filter(|(_, l)| **l == Some(c.hash.as_str())).map(|(i, _)| i).collect();
-        let lane = match mine.first() {
-            Some(&i) => i,
-            None => match lanes.iter().position(Option::is_none) {
-                Some(i) => i,
-                None => {
-                    lanes.push(None);
-                    lanes.len() - 1
-                }
-            },
+    let mut reserved = main.contains(&true);
+    for (i, c) in commits.iter().enumerate() {
+        let mut row = GraphRow {
+            first_parent: main[i],
+            tag: c.refs.iter().any(|r| r.starts_with("tag: ")),
+            ..GraphRow::default()
         };
-        row.lane = lane;
-        row.into = mine.clone();
-        for (i, l) in lanes.iter().enumerate() {
-            if l.is_some() && !mine.contains(&i) {
-                row.pass.push(i);
+        for (l, target) in lanes.iter_mut().enumerate() {
+            if *target == Some(i) {
+                row.into.push(l);
+                *target = None;
+            } else if target.is_some() {
+                row.pass.push(l);
             }
         }
-        for &i in &mine {
-            lanes[i] = None;
+        let free = |lanes: &[Option<usize>], reserve: bool| {
+            lanes
+                .iter()
+                .enumerate()
+                .skip(usize::from(reserve))
+                .find_map(|(l, slot)| slot.is_none().then_some(l))
+                .unwrap_or_else(|| lanes.len().max(usize::from(reserve)))
+        };
+        row.lane = if main[i] { 0 } else { row.into.first().copied().unwrap_or_else(|| free(&lanes, reserved)) };
+        if lanes.len() <= row.lane {
+            lanes.resize(row.lane + 1, None);
         }
-        // 父提交：第一个父亲沿用本车道，其余的找已有车道或开新车道
-        for (k, p) in c.parents.iter().enumerate() {
-            let target = if let Some(i) = lanes.iter().position(|l| *l == Some(p.as_str())) {
-                i
-            } else if k == 0 {
-                lanes[lane] = Some(p.as_str());
-                lane
-            } else {
-                match lanes.iter().position(Option::is_none) {
-                    Some(i) => {
-                        lanes[i] = Some(p.as_str());
-                        i
-                    }
-                    None => {
-                        lanes.push(Some(p.as_str()));
-                        lanes.len() - 1
-                    }
-                }
+        // Branches with filtered-out parents must not squat on a lane for
+        // the rest of the log. The continuation marker can resolve on paging.
+        for (k, parent) in c.parents.iter().enumerate() {
+            let Some(j) = ids.get(parent.as_str()).copied().filter(|&j| j > i) else {
+                row.missing += 1;
+                continue;
             };
-            row.out.push(target);
+            let l = if main[i] && k == 0 {
+                0
+            } else if let Some(existing) = lanes.iter().position(|&target| target == Some(j)) {
+                existing
+            } else if k == 0 {
+                row.lane
+            } else {
+                free(&lanes, reserved)
+            };
+            if l == lanes.len() {
+                lanes.push(None);
+            }
+            lanes[l] = Some(j);
+            row.out.push(l);
+            row.parents.push(j);
+        }
+        if main[i] && lanes[0].is_none() {
+            reserved = false;
         }
         while lanes.last() == Some(&None) {
             lanes.pop();
         }
-        row.width = lanes.len().max(lane + 1).max(row.pass.iter().chain(&row.into).max().map_or(0, |m| m + 1));
+        row.width = lanes.len().max(row.lane + 1).max(row.pass.iter().chain(&row.into).max().map_or(0, |m| m + 1));
         rows.push(row);
     }
     rows
 }
-
 // ---------------------------------------------------------------- 提交详情 / 差异
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -450,7 +563,7 @@ pub fn commit_info(root: &Path, hash: &str) -> Result<CommitInfo, String> {
 }
 
 /// Net changes between two immutable snapshots. Binary files have no line counts.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComparedFiles {
     pub files: Vec<FileChange>,
     pub adds: u64,
@@ -727,6 +840,57 @@ mod tests {
     }
 
     #[test]
+    fn primary_chain_is_not_displaced_by_newer_topic_commits() {
+        let mut cs = vec![c("tip", &["base"]), c("head", &["main", "topic"]), c("topic", &["base"]), c("main", &["base"]), c("base", &[])];
+        cs[1].refs.push("HEAD -> main".into());
+        let rows = graph(&cs);
+        assert_ne!(rows[0].lane, 0);
+        for i in [1, 3, 4] {
+            assert!(rows[i].first_parent);
+            assert_eq!(rows[i].lane, 0);
+        }
+        assert_eq!(rows[1].parents, vec![3, 2]);
+        assert!(rows[4].into.len() > 1);
+        assert!(rows[4].into.contains(&0));
+    }
+
+    #[test]
+    fn filtered_or_paged_out_parents_do_not_create_false_tracks() {
+        let cs: Vec<_> = (0..3000).map(|i| c(&format!("hit{i}"), &[&format!("omitted{i}")])).collect();
+        let rows = graph(&cs);
+        assert!(rows.iter().all(|r| r.width == 1 && r.missing == 1 && r.into.is_empty() && r.out.is_empty() && r.pass.is_empty()));
+        let full = graph(&[c("hit", &["omitted"]), c("omitted", &[])]);
+        assert_eq!((full[0].missing, full[0].parents.as_slice()), (0, &[1][..]));
+    }
+
+    #[test]
+    fn all_parallel_routes_arrive_at_their_true_parent() {
+        for n in [32, 64, 83] {
+            let mut cs = vec![c("merge", &[])];
+            cs[0].refs.push("HEAD -> main".into());
+            for i in 0..n {
+                let name = format!("branch-{i}");
+                cs[0].parents.push(name.clone());
+                cs.push(c(&name, &["base"]));
+            }
+            cs.push(c("base", &[]));
+            let rows = graph(&cs);
+            assert_eq!(rows[0].width, n);
+            assert_eq!(rows[0].out, (0..n).collect::<Vec<_>>());
+            assert_eq!(rows[0].parents, (1..=n).collect::<Vec<_>>());
+            for (i, row) in rows.iter().enumerate() {
+                assert!(!row.pass.contains(&row.lane));
+                assert_eq!(row.missing, 0);
+                assert_eq!(row.parents.len(), cs[i].parents.len());
+                for (&j, &l) in row.parents.iter().zip(&row.out) {
+                    assert!(rows[j].into.contains(&l));
+                    assert!(rows[i + 1..j].iter().all(|r| r.pass.contains(&l)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn track() {
         assert_eq!(parse_track("[ahead 2, behind 13]"), (2, 13, false));
         assert_eq!(parse_track("[behind 1]"), (0, 1, false));
@@ -790,6 +954,35 @@ mod tests {
         assert_eq!(search("path:uart[0].c").len(), 1);
         assert_eq!(search("path:uart[0].c")[0].subject, "uart[0].c");
         assert_eq!(search("uart0").len(), 1);
+    }
+
+    #[test]
+    fn combined_history_filters_keep_true_parents_and_validate_dates() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| git(root, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Demo Engineer"]);
+        run(&["config", "user.email", "demo@example.invalid"]);
+        for (name, msg) in [("uart [0].c", "repair one"), ("other.c", "repair two"), ("uart [0].c", "repair three")] {
+            std::fs::write(root.join(name), msg).unwrap();
+            run(&["add", "."]);
+            run(&["commit", "-qm", msg]);
+        }
+        let q = r#"repair author:"Demo Engineer" path:"uart [0].c" since:2001-01-01 until:2099-12-31"#;
+        let filter = HistoryFilter::parse(q);
+        assert_eq!(HistoryFilter::parse(&filter.query()), filter);
+        let find = |q: &str| log(root, Some("HEAD"), 50, q);
+        let rows = find(q).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].parents[0], run(&["rev-parse", "HEAD^"]).trim());
+        assert_eq!(graph(&rows)[0].missing, 1);
+        assert!(find("repair author:other").unwrap().is_empty());
+        assert!(find("author:Demo repair path:other.c").unwrap().len() == 1);
+        assert!(find("until:2001-01-01").unwrap().is_empty());
+        assert!(find("since:2099-01-01").unwrap().is_empty());
+        assert!(find("since:2025-02-29").is_err());
+        assert!(find("since:2026-01-02 until:2026-01-01").is_err());
     }
 
     #[test]

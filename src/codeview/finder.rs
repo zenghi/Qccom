@@ -3,6 +3,7 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::Duration;
 
+mod exact;
 mod preview;
 
 const PATH_LIMIT: usize = 20;
@@ -24,6 +25,7 @@ fn finder_input(ui: &mut Ui, field: egui::TextEdit<'_>, margin: egui::Vec2) -> e
 enum Batch {
     Files(Vec<PathBuf>),
     Text(Vec<Hit>),
+    Semantic(Vec<Hit>, Vec<usize>),
     Error(String),
 }
 
@@ -44,6 +46,7 @@ enum Results {
     All,
     Files,
     Text,
+    Symbols,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -54,6 +57,7 @@ struct Filters {
     case: bool,
     word: bool,
     regex: bool,
+    exact: bool,
 }
 
 fn normalized_rules(s: &str) -> String {
@@ -61,7 +65,18 @@ fn normalized_rules(s: &str) -> String {
 }
 
 impl Filters {
+    fn exact_symbols(&self) -> bool {
+        self.results == Results::Symbols && self.exact
+    }
     fn pattern(&self, q: String) -> Pat {
+        if self.exact_symbols() {
+            return Pat {
+                q: q.trim().to_owned(),
+                case: true,
+                word: true,
+                regex: false,
+            };
+        }
         Pat {
             q,
             case: self.case,
@@ -189,6 +204,7 @@ pub(super) struct Finder {
     task: Option<Task>,
     files: Vec<PathBuf>,
     text: Vec<Hit>,
+    columns: Option<Vec<usize>>,
     error: Option<String>,
     preview: preview::Preview,
     hide_preview: bool,
@@ -206,6 +222,7 @@ impl Finder {
         self.selected = 0;
         self.files.clear();
         self.text.clear();
+        self.columns = None;
         self.preview = Default::default();
         self.error = None;
         self.due = (!self.query.trim().is_empty()).then_some(now + 0.18);
@@ -217,6 +234,10 @@ impl Finder {
             match task.rx.try_recv() {
                 Ok(Batch::Files(files)) => self.files = files,
                 Ok(Batch::Text(text)) => self.text = text,
+                Ok(Batch::Semantic(text, columns)) => {
+                    self.text = text;
+                    self.columns = Some(columns);
+                }
                 Ok(Batch::Error(error)) => self.error = Some(error),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -325,6 +346,15 @@ impl CodeView {
         let root = self.root.clone();
         let mut open = Vec::new();
         let mut overrides = HashMap::new();
+        let mut symbols = Vec::new();
+        let semantic = if filters.exact_symbols() {
+            self.lsp
+                .as_ref()
+                .filter(|l| l.ready())
+                .map(|l| l.request("workspace/symbol", serde_json::json!({"query":query.trim()})))
+        } else {
+            None
+        };
         for doc in self.tabs.iter().filter(|d| !d.virt) {
             let path = match &root {
                 Some(root) => match doc.path.strip_prefix(root) {
@@ -335,6 +365,9 @@ impl CodeView {
             };
             if doc.textual() && doc.dirty() {
                 overrides.insert(path.clone(), Arc::<str>::from(doc.buf.text.as_str()));
+            }
+            if filters.results == Results::Symbols && doc.textual() {
+                symbols.push((path.clone(), doc.lang, doc.buf.text.clone()));
             }
             open.push(path);
         }
@@ -361,7 +394,11 @@ impl CodeView {
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            let paths = if filters.results == Results::Text { vec![] } else { ranked_files(&files, query.trim(), &stop) };
+            let paths = if matches!(filters.results, Results::Text | Results::Symbols) {
+                vec![]
+            } else {
+                ranked_files(&files, query.trim(), &stop)
+            };
             if stop.load(Ordering::Relaxed) || tx.send(Batch::Files(paths)).is_err() {
                 return;
             }
@@ -378,6 +415,75 @@ impl CodeView {
                     return;
                 }
             };
+            if filters.results == Results::Symbols {
+                let allowed: HashSet<_> = files.into_iter().collect();
+                if let (Some(rx), Some(root)) = (semantic, root.as_deref()) {
+                    let start = Instant::now();
+                    while start.elapsed() < Duration::from_secs(4) && !stop.load(Ordering::Relaxed) {
+                        match rx.recv_timeout(Duration::from_millis(65)) {
+                            Ok(value) => {
+                                if let Some((rows, cols)) = exact::collect(&value, &pat.q, root, &allowed, &stop) {
+                                    let _ = tx.send(Batch::Semantic(rows, cols));
+                                    ctx.request_repaint();
+                                    return;
+                                }
+                                break;
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            _ => break,
+                        }
+                    }
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                }
+                let mut results = Vec::new();
+                let mut add = |path: &Path, sym: &Sym| {
+                    if filters.exact_symbols() && sym.name != pat.q {
+                        return stop.load(Ordering::Relaxed);
+                    }
+                    if let Some(m) = re.find(&sym.name).filter(|m| !m.is_empty()) {
+                        results.push(Hit {
+                            path: path.to_owned(),
+                            line: sym.line,
+                            text: format!("{}   {}", sym.name, sym.kind.label()),
+                            m: (m.start(), m.end()),
+                        });
+                    }
+                    results.len() >= TEXT_LIMIT || stop.load(Ordering::Relaxed)
+                };
+                for (path, lang, text) in symbols {
+                    if !allowed.contains(&path) {
+                        continue;
+                    }
+                    let mut parsed = Vec::new();
+                    if matches!(lang, Lang::C | Lang::Asm) {
+                        cindex::parse_c(&text, 0, &mut parsed);
+                    } else if lang.is_code() {
+                        cindex::parse_generic(&text, 0, &mut parsed);
+                    }
+                    if parsed.iter().any(|s| add(&path, s)) {
+                        break;
+                    }
+                }
+                if let Some(idx) = index {
+                    let opened: HashSet<_> = open.iter().collect();
+                    for sym in &idx.syms {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let path = idx.path_of(sym);
+                        let rel = path.strip_prefix(&idx.root).unwrap_or(path);
+                        if allowed.contains(rel) && !opened.contains(&rel.to_path_buf()) && add(rel, sym) {
+                            break;
+                        }
+                    }
+                }
+                results.truncate(TEXT_LIMIT);
+                let _ = tx.send(Batch::Text(results));
+                ctx.request_repaint();
+                return;
+            }
             let job = cindex::SearchJob {
                 root: root.unwrap_or_default(),
                 files,
@@ -409,6 +515,7 @@ impl CodeView {
         let empty = self.root.is_none() && self.tabs.iter().all(|d| d.virt);
         let mut chosen = None;
         let mut pick_folder = false;
+        let mut references = false;
         let mut action = None;
         if !ctx.memory(|m| m.any_popup_open()) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.finder_restore = finder.previous_focus;
@@ -480,11 +587,22 @@ impl CodeView {
             let mut refocus = false;
             let mut save = false;
             ui.horizontal_wrapped(|ui| {
-                for (key, label) in [(Results::All, t("全部")), (Results::Files, t("文件")), (Results::Text, t("文本"))] {
+                for (key, label) in [(Results::All, t("全部")), (Results::Files, t("文件")), (Results::Text, t("文本")), (Results::Symbols, t("符号"))] {
                     refocus |= ui.selectable_value(&mut filters.results, key, label).changed();
                 }
                 ui.separator();
-                if filters.results != Results::Files {
+                if let Some(w) = self.cursor_word() {
+                    if ui.button(t("光标引用")).on_hover_text(format!("{} · {}", w, t("查找引用"))).clicked() {
+                        references = true;
+                    }
+                }
+                if filters.results == Results::Symbols {
+                    refocus |= ui
+                        .toggle_value(&mut filters.exact, t("精确同名"))
+                        .on_hover_text(t("按完整名称和大小写查找，优先使用语言服务。"))
+                        .changed();
+                }
+                if filters.results != Results::Files && !filters.exact_symbols() {
                     refocus |= ui.toggle_value(&mut filters.case, "Aa").on_hover_text(t("区分大小写")).changed();
                     refocus |= ui.toggle_value(&mut filters.word, "ab").on_hover_text(t("全字匹配")).changed();
                     refocus |= ui.toggle_value(&mut filters.regex, ".*").on_hover_text(t("正则表达式")).changed();
@@ -587,6 +705,13 @@ impl CodeView {
                 }
             }
             finder.poll();
+            if finder.filters.exact_symbols() && finder.task.is_none() && finder.due.is_none() && !finder.query.trim().is_empty() && finder.error.is_none() {
+                if finder.columns.is_some() {
+                    ui.colored_label(ACCENT(), t("语言服务 · 精确同名"));
+                } else {
+                    ui.weak(t("语言服务不可用，已按内置索引精确匹配。"));
+                }
+            }
             let count = finder.files.len() + finder.text.len();
             if up {
                 finder.selected = finder.selected.saturating_sub(1);
@@ -715,7 +840,12 @@ impl CodeView {
                 }
             };
             draw(t("文件"), finder.files.len(), 0, true);
-            draw(t("文本"), finder.text.len(), finder.files.len(), false);
+            draw(
+                if finder.filters.results == Results::Symbols { t("符号") } else { t("文本") },
+                finder.text.len(),
+                finder.files.len(),
+                false,
+            );
             if let Some(scope_action) = action.take() {
                 scope_action.apply(&mut finder.filters.scope);
                 finder.patterns = true;
@@ -746,7 +876,9 @@ impl CodeView {
                 ui.weak(t("没有匹配项"));
             }
         });
-        if let Some(idx) = chosen {
+        if references {
+            self.semantic_keys(ctx, &[Act::FindRefs]);
+        } else if let Some(idx) = chosen {
             let (rel, hit) = match finder.files.get(idx) {
                 Some(path) => (path, None),
                 None => {
@@ -755,7 +887,22 @@ impl CodeView {
                 }
             };
             let path = self.root.as_deref().unwrap_or(Path::new("")).join(rel);
-            self.open_finder_result(&path, hit, &finder.filters.pattern(finder.query));
+            if let (Some(line), Some(&col)) = (hit, finder.columns.as_ref().and_then(|cols| cols.get(idx))) {
+                self.ts.focus = false;
+                self.open_file(&path, None);
+                if let Some(doc) = self.tabs.get_mut(self.active).filter(|d| d.path == path) {
+                    doc.show_special = false;
+                    doc.ed.focus_req = true;
+                    self.finder_restore = Some(doc.ed.id);
+                    if let Some(range) = exact::range(&doc.buf, line, col, finder.query.trim()) {
+                        doc.goto = Some((line, Some(range)));
+                    } else {
+                        self.toast(t("符号位置已变化，请重新搜索。"), WARN());
+                    }
+                }
+            } else {
+                self.open_finder_result(&path, hit, &finder.filters.pattern(finder.query));
+            }
         } else if pick_folder {
             self.pick_folder();
         } else if modal.should_close() {

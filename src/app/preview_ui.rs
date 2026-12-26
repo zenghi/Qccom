@@ -289,18 +289,24 @@ impl App {
 
     pub(super) fn classic_serial_ui(&mut self, ui: &mut egui::Ui, target: SerialTarget, fixed: bool) {
         let id = ui.id().with(self.session_slot);
-        let narrow = ui.available_width() < 620.0;
-        let short = ui.available_height() < 350.0;
+        let area = ui.available_rect_before_wrap();
+        let narrow = area.width() < 720.;
+        let short = ui.available_height() < 490.;
         let small = narrow || short;
         let mut show_search = ui.data(|d| d.get_temp::<bool>(id.with("search"))).unwrap_or(false) || self.focus_search || (self.filter_only && !self.search.is_empty());
         if !fixed {
             self.serial_tab_bar(ui);
         }
         let snapshot = self.s.terminal && self.tv.snapshot_open();
+        let mut hint_area = ui.available_rect_before_wrap();
         egui::TopBottomPanel::bottom(id.with("controls"))
             .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(8, 4)))
             .show_inside(ui, |ui| {
+                hint_area.max.y = ui.max_rect().top() - 8.;
                 ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
+                if !self.s.terminal && self.classic_tags_visible() {
+                    ui.horizontal(|ui| self.tag_strip(ui));
+                }
                 if !small && !snapshot {
                     ui.horizontal_wrapped(|ui| {
                         self.classic_file_controls(ui);
@@ -345,23 +351,59 @@ impl App {
                     if small {
                         ui.menu_button(t("串口参数"), |ui| self.classic_parameters(ui));
                     }
-                    if !narrow && ui.selectable_label(self.classic_commands, t("多条字符串")).clicked() {
+                    let commands = if narrow {
+                        icon_button(ui, Icon::Commands, t("快捷命令面板  Ctrl+J"), self.classic_commands)
+                    } else {
+                        ui.selectable_label(self.classic_commands, t("多条字符串"))
+                    };
+                    if commands.clicked() {
                         self.classic_commands = !self.classic_commands;
                     }
                     ui.menu_button(t("更多"), |ui| {
                         if small {
-                            self.classic_file_controls(ui);
+                            ui.menu_button(t("文件"), |ui| self.classic_file_controls(ui));
                             if !self.s.terminal {
-                                self.classic_display_controls(ui, &mut show_search);
+                                ui.menu_button(t("显示"), |ui| self.classic_display_controls(ui, &mut show_search));
                             }
-                            if narrow {
-                                ui.checkbox(&mut self.classic_commands, t("多条字符串"));
-                            }
+                            self.serial_layout_button(ui);
                             ui.separator();
                         }
                         self.classic_more(ui);
                     });
-                    self.serial_layout_button(ui);
+                    if small && !self.s.terminal {
+                        for (icon, tip) in [
+                            (Icon::Search, t("搜索日志")),
+                            (if self.paused { Icon::Play } else { Icon::Pause }, if self.paused { t("继续") } else { t("暂停") }),
+                            (Icon::Trash, t("清屏")),
+                        ] {
+                            if icon_button(
+                                ui,
+                                icon,
+                                tip,
+                                match icon {
+                                    Icon::Search => show_search,
+                                    Icon::Play => true,
+                                    _ => false,
+                                },
+                            )
+                            .clicked()
+                            {
+                                match icon {
+                                    Icon::Search => {
+                                        show_search = !show_search;
+                                        self.focus_search = show_search;
+                                        if !show_search {
+                                            self.clear_classic_search();
+                                        }
+                                    }
+                                    Icon::Trash => self.clear(),
+                                    _ => self.toggle_pause(),
+                                }
+                            }
+                        }
+                    } else if !small {
+                        self.serial_layout_button(ui);
+                    }
                 });
                 if snapshot {
                     return;
@@ -371,7 +413,7 @@ impl App {
                 }
                 if !self.s.terminal {
                     if small {
-                        self.classic_sender(ui, true);
+                        self.classic_sender(ui, true, hint_area);
                     } else {
                         ui.separator();
                         // Measure both columns from their controls. A vertical separator that
@@ -380,7 +422,7 @@ impl App {
                             let parameters = ui.vertical(|ui| self.classic_parameters(ui)).response.rect;
                             ui.add_space(8.0);
                             ui.painter().vline(parameters.right() + 4.0, parameters.y_range(), st(1.0, LINE()));
-                            ui.vertical(|ui| self.classic_sender(ui, false));
+                            ui.vertical(|ui| self.classic_sender(ui, false, hint_area));
                         });
                     }
                 }
@@ -391,13 +433,14 @@ impl App {
         if self.classic_commands && !snapshot {
             if narrow {
                 let mut open = true;
-                let area = ui.ctx().screen_rect();
                 let mut action = None;
                 egui::Window::new(t("多条字符串"))
                     .id(id.with("command-window"))
                     .open(&mut open)
+                    .default_pos(area.min + vec2(8., 8.))
+                    .constrain_to(area)
                     .default_width(275.0)
-                    .max_width(area.width().max(120.0))
+                    .max_width((area.width() - 20.).max(120.0))
                     .max_height((area.height() - 50.0).max(80.0))
                     .show(ui.ctx(), |ui| action = self.dock_ui(ui));
                 self.classic_commands = open;
@@ -555,7 +598,7 @@ impl App {
         });
     }
 
-    fn classic_parameters(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn classic_parameters(&mut self, ui: &mut egui::Ui) {
         let locked = self.conn.is_some() || self.autobaud.is_some() || self.reconnect.is_some();
         let read_only = |ui: &mut egui::Ui, text: &str| {
             ui.add_sized(vec2(96.0, ui.spacing().interact_size.y), egui::Label::new(RichText::new(text).color(TEXT())).halign(Align::Min))
@@ -604,7 +647,7 @@ impl App {
         });
     }
 
-    fn classic_sender(&mut self, ui: &mut egui::Ui, small: bool) {
+    fn classic_sender(&mut self, ui: &mut egui::Ui, small: bool, hint_area: Rect) {
         if !small {
             ui.spacing_mut().item_spacing = vec2(9.0, 7.0);
             ui.horizontal_wrapped(|ui| {
@@ -639,7 +682,7 @@ impl App {
                 .corner_radius(R_WIDGET)
                 .inner_margin(egui::Margin::symmetric(4, if small { 4 } else { 9 }))
                 .show(ui, |ui| {
-                    self.command_editor(ui, send_id, focused, w);
+                    self.command_editor(ui, send_id, focused, w, hint_area);
                 });
             self.sender_outline(ui, field.response.rect, send_id, R_WIDGET, self.s.target_color());
             let send = egui::Button::new(RichText::new(t("发送")).strong().color(ON_ACCENT()))
@@ -665,6 +708,7 @@ impl App {
     }
 
     fn classic_more(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(t("按级别筛选"), |ui| self.tag_menu(ui));
         ui.menu_button(t("串口自动录制"), |ui| self.record_menu(ui));
         if let Some(key) = self.s.identity_key() {
             ui.menu_button(t("设备身份色"), |ui| self.s.identities.menu(ui, &key));
@@ -695,6 +739,7 @@ impl App {
         ui.menu_button(t("编码"), |ui| {
             for encoding in Encoding::ALL {
                 if ui.selectable_value(&mut self.s.encoding, encoding, encoding.name()).changed() {
+                    self.tag_state.invalidate();
                     self.buf.rerender(encoding);
                     self.view_dirty = true;
                 }
@@ -796,6 +841,45 @@ mod tests {
         assert_eq!(app.rows().0, 3);
         assert_eq!(app.buf.get(3).unwrap().plain, "OK");
         assert!(app.search_hit.is_none());
+    }
+
+    #[test]
+    fn serial_completions_fit_above_the_controls_in_a_short_pane() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::with_settings(
+            &cc,
+            Settings {
+                port: "COM17".into(),
+                auto_update: false,
+                telemetry: false,
+                ..Default::default()
+            },
+            vec![],
+            vec![],
+        );
+        app.send_text = "AT+C".into();
+        app.focus_send = true;
+        let mut shapes = vec![];
+        for _ in 0..8 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(410., 365.))),
+                ..Default::default()
+            };
+            shapes = ctx.run(raw, |ctx| app.debug_page(ctx)).shapes;
+        }
+        let locate = |needle: &str| {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(text) if text.galley.text().contains(needle) => Some(s.clip_rect.intersect(s.shape.visual_bounding_rect())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {needle}"))
+        };
+        let suggestion = locate("AT+CSQ");
+        assert!(suggestion.is_positive() && suggestion.bottom() < locate("COM17").top());
+        assert!(locate(t("↑↓ 选择    Tab 补全")).bottom() < locate("COM17").top());
     }
 
     #[test]

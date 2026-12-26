@@ -173,6 +173,7 @@ pub(crate) fn run(mut args: Vec<String>, explorer: Option<Req>) -> eframe::Resul
         Mode::Tool(_) | Mode::Catalog => [1060.0, 700.0],
     };
     let options = eframe::NativeOptions {
+        renderer: crate::renderer(),
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
             .with_icon(crate::icon())

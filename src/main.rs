@@ -163,6 +163,14 @@ fn reclaim_updated_slot(args: &[String]) {
     }
 }
 
+fn renderer() -> eframe::Renderer {
+    #[cfg(feature = "experimental-wgpu")]
+    if std::env::var("QCCOM_RENDERER").is_ok_and(|s| s.eq_ignore_ascii_case("wgpu")) {
+        return eframe::Renderer::Wgpu;
+    }
+    eframe::Renderer::Glow
+}
+
 fn main() -> eframe::Result {
     if let Some(success) = askpass::run_helper() {
         std::process::exit(i32::from(!success));
@@ -208,6 +216,7 @@ fn main() -> eframe::Result {
     jump::identify(preview::Mode::Workbench);
     let title = if n == 1 { "QCCOM".to_string() } else { format!("QCCOM ({n})") };
     let options = eframe::NativeOptions {
+        renderer: crate::renderer(),
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(window::DEFAULT_SIZE)

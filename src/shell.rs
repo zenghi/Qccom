@@ -1068,8 +1068,11 @@ impl Shells {
         }
         self.poll_launch(ctx);
         let avail = ctx.available_rect().height();
+        // Keep the sender and some log space above a normal terminal. Explicit
+        // maximize can still give the terminal most of the window.
         let limit = (avail - 120.0).max(120.0);
-        let want = if self.maximized { limit } else { self.s.height.clamp(120.0, limit) };
+        let normal_limit = (avail - 340.).max(120.);
+        let want = if self.maximized { limit } else { self.s.height.clamp(120.0, normal_limit) };
         // Keep saved height independent of egui's cached panel size and temporary window clamps.
         egui::TopBottomPanel::bottom("shell")
             .frame(egui::Frame::new().fill(BG0()))
@@ -1078,7 +1081,7 @@ impl Shells {
             .show_separator_line(false)
             .show(ctx, |ui| {
                 ui.set_min_height(ui.available_height());
-                self.resize_handle(ui, limit);
+                self.resize_handle(ui, if self.maximized { limit } else { normal_limit });
                 self.header(ui, cwd, port, ports);
                 let rect = ui.available_rect_before_wrap().shrink2(vec2(6.0, 4.0));
                 self.rect = Some(ui.max_rect());
@@ -1480,18 +1483,28 @@ impl Shells {
                     self.maximized = !self.maximized;
                 }
                 if let Some(sh) = self.tabs.get_mut(self.active) {
-                    if ui.available_width() >= 102. {
+                    let review = sh.tv.snapshot_open();
+                    let mut controls = |ui: &mut egui::Ui| {
                         sh.tv.snapshot_button(ui);
-                    }
-                    if !sh.tv.snapshot_open() && ui.available_width() >= 111. {
-                        if icon_button(ui, Icon::Search, t("查找…"), sh.tv.finding()).clicked() {
-                            sh.tv.open_find();
+                        if !sh.tv.snapshot_open() {
+                            if icon_button(ui, Icon::Search, t("查找…"), sh.tv.finding()).clicked() {
+                                sh.tv.open_find();
+                            }
+                            if icon_button(ui, Icon::Trash, t("清屏"), false).clicked() {
+                                sh.tv.reset();
+                                sh.write(b"\x0c");
+                                sh.tv.focus_req = true;
+                            }
                         }
-                        if ui.available_width() >= 106. && icon_button(ui, Icon::Trash, t("清屏"), false).clicked() {
-                            sh.tv.reset();
-                            sh.write(b"\x0c");
-                            sh.tv.focus_req = true;
-                        }
+                    };
+                    if ui.available_width() >= 178. || review {
+                        controls(ui);
+                    } else {
+                        ui.menu_button("⋯", |ui| {
+                            ui.horizontal(controls);
+                        })
+                        .response
+                        .on_hover_text(t("终端"));
                     }
                     if sh.tv.snapshot_open() {
                         // Review mode has no live commands or toolchain actions.

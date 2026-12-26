@@ -803,8 +803,15 @@ impl App {
     /// 「电路和接线」页
     pub(super) fn circuit_page(&mut self, ui: &mut egui::Ui, compact: bool) {
         let root = self.code.root().map(|r| r.to_path_buf());
+        let restrictions = self.circuit_local_only();
         let cv = self.circ.get_or_insert_with(|| Box::new(crate::circuitview::CircuitView::new()));
-        cv.project = root;
+        cv.bind_assistant(restrictions, root);
         cv.ui_in(ui, compact);
+        if cv.wants_import() {
+            let p = self.circuit_import();
+            if let Some(cv) = &mut self.circ {
+                cv.import_assistant(p);
+            }
+        }
     }
 }

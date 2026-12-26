@@ -1,5 +1,46 @@
 # Changelog
 
+## 3.0.2
+
+- Record host receipt times, byte offsets and serial driver warnings alongside BIN captures. Revoke retest authorization on a transport fault. Add CSQ signal interpretation and a local 300-attempt retry experiment.
+- Show verification states in classic Git history and branch panorama. Link a selected revision to the release view and keep evidence for different builds separate. Preserve the history anchor by hash across refreshes.
+- Add F1 exact symbol matching, severity filters and per-diagnostic quick fixes. Discard obsolete requests across file and project changes.
+- Reuse the active model connection in circuit analysis with explicit import, scope review and three tool protocols. Restrict outbound identifiers per project and fall back when a capability probe fails.
+- Keep existing serial, terminal and networking workflows, including compact dual-pane layouts and custom log labels. See the [user guide](docs/USER_GUIDE.md) for setup and operating limits.
+
+## 3.0.1 preview
+
+- Inspect event timing and raw bytes, record RX to a separate binary file, and run an offline replay or a confirmed serial query with evidence export.
+- Preview masked outbound model requests, restrict code and log attachments per project, and check endpoint capabilities before submitting a task.
+- Use language server completion, signature help, diagnostics, references, rename and quick fixes. Review Ctrl+I suggestions by block and test them on a temporary project copy.
+- Select both firmware revisions, compare their histories and equivalent patches, and export verification results with build evidence.
+
+## 3.0.0 preview
+
+- Preview and select same-name C/C++ identifiers in one document, undo as one change, and combine Git filters for subject, author, path and date.
+- Restrict assistant requests per project to loopback endpoints. Import a saved compatible profile into the circuit assistant explicitly.
+- Open classic history, a pannable branch timeline or the firmware release view from the same Git toolbar. Compare against a baseline and preview paths changed on both sides before merging.
+- Pair Git with code, serial or MQTT. Use the new Obsidian, Aurora and Porcelain themes, four interface densities, reduced motion and local frame statistics.
+- Trace log entries to tracked code and related commits, save a local workspace snapshot, and review selected context in an editable assistant draft.
+- Connect cloud or local model APIs. Review each requested local action before running it, including editor changes, project tasks and selected Windows window controls.
+- Keep Glow as the default renderer. An optional experimental-wgpu feature enables testing with QCCOM_RENDERER=wgpu.
+
+## 2.2.1
+
+- Customize the log filter bar. Rename, recolor, reorder or hide tags, and add keyword, regular expression or exact severity filters.
+- Keep each session's selection and counters independent. Keep the active tag accessible when space is limited and optionally show the bar in simple serial mode.
+
+## 2.2.0
+
+- Fit two panes to the available workspace. Switch to stacked panes or tabs when necessary and restore the preferred split when space returns.
+- Keep serial controls, MQTT publishing and BLE scanning within reach in smaller windows. Open connection and command panels independently per session.
+- Switch between the editor, files and search in narrow panes. Access Git history and changes directly and scroll long commit messages independently.
+- Page through an overflowing activity bar. Keep terminal tools accessible in narrow windows and reserve room above the terminal for the current task.
+
+## 2.1.13
+
+- Keep the serial reply panel at the width you choose, even with long patterns, hit counts and script names.
+
 ## 2.1.12
 
 - Learn all eight Git tools in the offline Feature tour. Each task includes three clickable examples, step-specific tips, a playable and exportable GIF and its own linked manual section.

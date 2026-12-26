@@ -78,7 +78,7 @@ impl GitView {
 
     pub(super) fn comparison_label(&self, hash: &str) -> (String, String) {
         let branch = self.scope.iter().chain(&self.branches).find(|b| b.hash == hash);
-        let commit = self.commits.iter().find(|c| c.hash == hash);
+        let commit = self.visible_commit(hash);
         let title = branch.map(|b| b.name.clone()).or_else(|| commit.and_then(|c| c.refs.first().cloned()));
         let summary = commit.map(|c| &c.subject).or_else(|| branch.map(|b| &b.subject)).cloned().unwrap_or_default();
         match title {
@@ -121,6 +121,7 @@ impl GitView {
     }
 
     pub(super) fn start_comparison(&mut self, base: String, target: String) {
+        self.atlas.cancel_reveal();
         self.history_click = None;
         self.history_refs.follow = false;
         self.compare_anchor = None;
@@ -148,7 +149,7 @@ impl GitView {
         self.diff = None;
         self.file_sel = None;
         self.compare_filter.clear();
-        if self.commits.iter().any(|c| c.hash == target) {
+        if self.visible_commit(&target).is_some() {
             self.select_commit(&target);
         }
     }
@@ -185,6 +186,11 @@ impl GitView {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close = icon_button(ui, Icon::Close, &t("结束比较"), false).clicked();
                     if matches!(c.result, Some(Ok(_))) {
+                        if ui.small_button(t("固件发布")).clicked() {
+                            self.firmware.pair(c.base.clone(), c.target.clone());
+                            self.change_layout(atlas::Layout::Firmware);
+                            return;
+                        }
                         swap = icon_button(ui, Icon::Swap, &t("交换左右"), false).clicked();
                     }
                 });

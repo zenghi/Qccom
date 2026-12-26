@@ -1,12 +1,10 @@
-//! 可选的 clangd 支持。电脑上装了 clangd、工程里又有 compile_commands.json 时，
-//! 跳转定义交给 clangd（能区分同名的 static 函数、看懂宏和类型）；
-//! 否则继续用内置索引。这里只实现用到的几条 LSP 消息，全部异步，不卡界面。
+//! Optional local language services with bounded asynchronous RPC.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -15,7 +13,10 @@ type Pending = Arc<Mutex<HashMap<i64, Sender<Value>>>>;
 
 pub struct Lsp {
     child: Child,
-    stdin: Arc<Mutex<ChildStdin>>,
+    writer: Writer,
+    diagnostics: Diagnostics,
+    pub server: Server,
+    sequence: i64,
     next: AtomicI64,
     pending: Pending,
     ready: Arc<AtomicBool>,
@@ -69,21 +70,26 @@ pub fn to_uri(p: &Path) -> String {
 
 pub fn from_uri(u: &str) -> Option<PathBuf> {
     let rest = u.strip_prefix("file://")?;
+    if !rest.starts_with('/') || rest.starts_with("//") {
+        return None;
+    }
     let b = rest.as_bytes();
     let mut v = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(x) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+        if b[i] == b'%' {
+            let digits = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            if let Ok(x) = u8::from_str_radix(digits, 16) {
                 v.push(x);
                 i += 3;
                 continue;
             }
+            return None;
         }
         v.push(b[i]);
         i += 1;
     }
-    let s = String::from_utf8_lossy(&v).to_string();
+    let s = String::from_utf8(v).ok()?;
     // Windows：/C:/x → C:/x
     let s = if s.len() > 2 && s.as_bytes()[0] == b'/' && s.as_bytes()[2] == b':' {
         s[1..].to_string()
@@ -95,7 +101,7 @@ pub fn from_uri(u: &str) -> Option<PathBuf> {
 
 /// 一行里的字节偏移 ↔ LSP 的 UTF-16 列号
 pub fn utf16_col(line: &str, byte: usize) -> usize {
-    line[..byte.min(line.len())].encode_utf16().count()
+    line[..line.floor_char_boundary(byte.min(line.len()))].encode_utf16().count()
 }
 
 pub fn byte_col(line: &str, col16: usize) -> usize {
@@ -111,130 +117,246 @@ pub fn byte_col(line: &str, col16: usize) -> usize {
 
 fn lang_id(p: &Path) -> &'static str {
     match p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("rs") => "rust",
+        Some("py" | "pyw" | "pyi") => "python",
         Some("c") => "c",
         Some("h") => "c",
         _ => "cpp",
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Server {
+    Clang,
+    Rust,
+    Python,
+}
+impl Server {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clang => "clangd",
+            Self::Rust => "rust-analyzer",
+            Self::Python => "pyright-langserver",
+        }
+    }
+    pub fn find(self, custom: &str) -> Option<PathBuf> {
+        if self == Self::Clang {
+            return find_clangd(custom);
+        }
+        let path = std::env::var_os("PATH")?;
+        let names: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
+        for dir in std::env::split_paths(&path).filter(|p| p.is_absolute()) {
+            for suffix in names {
+                let candidate = dir.join(format!("{}{suffix}", self.name()));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+}
+
+type Writer = mpsc::SyncSender<Value>;
+type Diagnostics = Arc<Mutex<HashMap<PathBuf, (i64, Option<Value>)>>>;
+
+fn publish(store: &Diagnostics, params: &Value) -> bool {
+    let Some(path) = params["uri"].as_str().and_then(from_uri) else { return false };
+    let mut docs = store.lock().unwrap();
+    let Some((current, out)) = docs.get_mut(&path) else { return false };
+    if params["version"].as_i64().is_some_and(|v| v != *current) {
+        return false;
+    }
+    let Some(list) = params["diagnostics"].as_array() else { return false };
+    *out = Some(Value::Array(list.iter().take(250).cloned().collect()));
+    true
+}
+
 impl Lsp {
-    pub fn start(exe: &Path, root: &Path, db: Option<&Path>) -> std::io::Result<Lsp> {
+    pub fn start(server: Server, exe: &Path, root: &Path, db: Option<&Path>, ctx: eframe::egui::Context) -> std::io::Result<Lsp> {
         let mut c = Command::new(exe);
-        c.args(["--background-index", "--log=error", "--header-insertion=never", "--pch-storage=memory"]);
-        if let Some(d) = db {
-            c.arg(format!("--compile-commands-dir={}", d.display()));
+        match server {
+            Server::Clang => {
+                c.args(["--background-index", "--log=error", "--header-insertion=never", "--pch-storage=memory"]);
+                if let Some(d) = db {
+                    c.arg(format!("--compile-commands-dir={}", d.display()));
+                }
+            }
+            Server::Python => {
+                c.arg("--stdio");
+            }
+            Server::Rust => {}
         }
         c.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            c.creation_flags(0x0800_0000);
         }
         let mut child = c.spawn()?;
-        let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        let mut pipe = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
+        let (writer, queue) = mpsc::sync_channel::<Value>(16);
         let pending: Pending = Arc::default();
-        let ready = Arc::new(AtomicBool::new(false));
+        let diagnostics: Diagnostics = Arc::default();
         let dead = Arc::new(AtomicBool::new(false));
+        let ready = Arc::new(AtomicBool::new(false));
+        let lost = dead.clone();
+        // Keep serialization, backpressure and pipe IO off the UI thread.
+        std::thread::spawn(move || {
+            for msg in queue {
+                let Ok(bytes) = serde_json::to_vec(&msg) else { break };
+                if write!(pipe, "Content-Length: {}\r\n\r\n", bytes.len())
+                    .and_then(|_| pipe.write_all(&bytes))
+                    .and_then(|_| pipe.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            lost.store(true, Ordering::Relaxed);
+        });
+        let root_uri = to_uri(root);
+        let folders = json!([{"uri":root_uri,"name":root.file_name().unwrap_or_default().to_string_lossy()}]);
         {
-            let (pending, dead) = (pending.clone(), dead.clone());
+            let (pending, dead, diagnostics, writer, ctx, folders) = (pending.clone(), dead.clone(), diagnostics.clone(), writer.clone(), ctx.clone(), folders.clone());
             std::thread::spawn(move || {
                 let mut r = BufReader::new(stdout);
-                while let Some(msg) = read_msg(&mut r) {
-                    if let Some(id) = msg.get("id").and_then(|v| v.as_i64()) {
-                        if msg.get("method").is_none() {
-                            if let Some(tx) = pending.lock().unwrap().remove(&id) {
-                                let _ = tx.send(msg.get("result").cloned().unwrap_or(Value::Null));
+                while let Some(mut msg) = read_msg(&mut r) {
+                    if let Some(method) = msg["method"].as_str() {
+                        if method == "textDocument/publishDiagnostics" && publish(&diagnostics, &msg["params"]) {
+                            ctx.request_repaint();
+                        }
+                        if let Some(id) = msg.get("id") {
+                            let response = match method {
+                                "workspace/configuration" => json!({"result":vec![json!({});msg["params"]["items"].as_array().map_or(0,|a|a.len().min(100))]}),
+                                "workspace/workspaceFolders" => json!({"result":folders}),
+                                "workspace/applyEdit" => json!({"result":{"applied":false}}),
+                                "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability" => json!({"result":Value::Null}),
+                                _ => json!({"error":{"code":-32601,"message":"Unsupported client request"}}),
+                            };
+                            let mut response = response;
+                            response["id"] = id.clone();
+                            response["jsonrpc"] = json!("2.0");
+                            if writer.try_send(response).is_err() {
+                                break;
                             }
+                        }
+                    } else if let Some(id) = msg["id"].as_i64() {
+                        if let Some(tx) = pending.lock().unwrap().remove(&id) {
+                            let _ = tx.send(if msg.get("result").is_some() { msg["result"].take() } else { msg });
+                            ctx.request_repaint();
                         }
                     }
                 }
                 dead.store(true, Ordering::Relaxed);
                 pending.lock().unwrap().clear();
+                ctx.request_repaint();
             });
         }
         let lsp = Lsp {
+            server,
             child,
-            stdin,
+            writer: writer.clone(),
             next: AtomicI64::new(1),
             pending,
             ready: ready.clone(),
-            dead,
+            dead: dead.clone(),
             open: HashMap::new(),
+            diagnostics,
             exe: exe.to_path_buf(),
+            sequence: 0,
         };
         let rx = lsp.request(
             "initialize",
             json!({
-                "processId": std::process::id(),
-                "rootUri": to_uri(root),
-                "capabilities": {
-                    "textDocument": { "definition": { "linkSupport": false }, "synchronization": { "didSave": false } },
-                    "general": { "positionEncodings": ["utf-16"] }
+                // Advertise the single fixed workspace explicitly. Pyright
+                // otherwise has no workspace index for workspace/symbol.
+                "processId":std::process::id(),"rootUri":root_uri,"workspaceFolders":folders,
+                "capabilities":{
+                    "textDocument":{
+                        "definition":{"linkSupport":false},"synchronization":{"didSave":false},
+                        "completion":{"completionItem":{"snippetSupport":false}},
+                        "signatureHelp":{"signatureInformation":{"parameterInformation":{"labelOffsetSupport":true}}},
+                        "publishDiagnostics":{"versionSupport":true,"dataSupport":true},
+                        "codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix"]}}}
+                    },
+                    "general":{"positionEncodings":["utf-16"]},
+                    "workspace":{"configuration":true,"workspaceEdit":{"documentChanges":true},"workspaceFolders":false}
                 },
-                "clientInfo": { "name": "QCCOM", "version": env!("CARGO_PKG_VERSION") }
+                "initializationOptions": if server==Server::Rust {json!({"cargo":{"buildScripts":{"enable":false}},"procMacro":{"enable":false},"checkOnSave":false})}else{Value::Null},
+                "clientInfo":{"name":"QCCOM","version":env!("CARGO_PKG_VERSION")}
             }),
         );
-        let stdin = lsp.stdin.clone();
         std::thread::spawn(move || {
-            if rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok() {
-                let _ = write_msg(&stdin, &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+            let initialized = rx
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .is_ok_and(|reply| reply["capabilities"].is_object() && reply["capabilities"]["positionEncoding"].as_str().is_none_or(|x| x == "utf-16"));
+            if initialized && writer.try_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}})).is_ok() {
                 ready.store(true, Ordering::Relaxed);
+            } else {
+                dead.store(true, Ordering::Relaxed)
             }
+            ctx.request_repaint();
         });
         Ok(lsp)
     }
-
     pub fn ready(&self) -> bool {
-        self.ready.load(Ordering::Relaxed) && !self.dead.load(Ordering::Relaxed)
+        self.ready.load(Ordering::Relaxed) && !self.dead()
     }
-
     pub fn dead(&self) -> bool {
         self.dead.load(Ordering::Relaxed)
     }
-
-    fn notify(&self, method: &str, params: Value) {
-        let _ = write_msg(&self.stdin, &json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    fn send(&self, v: Value) {
+        if self.writer.try_send(v).is_err() {
+            self.dead.store(true, Ordering::Relaxed);
+            self.pending.lock().unwrap().clear();
+        }
     }
-
-    fn request(&self, method: &str, params: Value) -> Receiver<Value> {
+    fn notify(&self, method: &str, params: Value) {
+        self.send(json!({"jsonrpc":"2.0","method":method,"params":params}));
+    }
+    pub fn request(&self, method: &str, params: Value) -> Receiver<Value> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.pending.lock().unwrap().insert(id, tx);
-        let _ = write_msg(&self.stdin, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let mut queue = self.pending.lock().unwrap();
+        queue.retain(|&k, _| id - k <= 64);
+        queue.insert(id, tx);
+        drop(queue);
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
         rx
     }
-
-    /// 把编辑器里的内容同步给 clangd（第一次 didOpen，之后内容变了就整份 didChange）
+    pub fn revision(&self, path: &Path) -> Option<i64> {
+        self.open.get(path).map(|x| x.1)
+    }
+    pub fn synced(&self, path: &Path, version: u64) -> bool {
+        self.open.get(path).is_some_and(|x| x.0 == version)
+    }
+    pub fn take_diagnostics(&self, path: &Path) -> Option<Value> {
+        self.diagnostics.lock().unwrap().get_mut(path)?.1.take()
+    }
     pub fn sync(&mut self, path: &Path, ver: u64, text: &str) {
+        if self.synced(path, ver) {
+            return;
+        }
+        self.sequence += 1;
+        let n = self.sequence;
         let uri = to_uri(path);
-        match self.open.get_mut(path) {
-            None => {
-                self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": lang_id(path), "version": 1, "text": text}}));
-                self.open.insert(path.to_path_buf(), (ver, 1));
-            }
-            Some((v, n)) if *v != ver => {
-                *v = ver;
-                *n += 1;
-                let n = *n;
-                self.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": n}, "contentChanges": [{"text": text}]}));
-            }
-            _ => {}
+        self.diagnostics.lock().unwrap().insert(path.to_owned(), (n, None));
+        if self.open.insert(path.to_owned(), (ver, n)).is_none() {
+            self.notify("textDocument/didOpen", json!({"textDocument":{"uri":uri,"languageId":lang_id(path),"version":n,"text":text}}))
+        } else {
+            self.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":n},"contentChanges":[{"text":text}]}))
         }
     }
-
     pub fn close(&mut self, path: &Path) {
+        self.diagnostics.lock().unwrap().remove(path);
         if self.open.remove(path).is_some() {
-            self.notify("textDocument/didClose", json!({"textDocument": {"uri": to_uri(path)}}));
+            self.notify("textDocument/didClose", json!({"textDocument":{"uri":to_uri(path)}}));
         }
     }
-
-    /// 跳转定义；line 从 0 开始，col 是 UTF-16 列
     pub fn definition(&self, path: &Path, line: usize, col16: usize) -> Receiver<Value> {
-        self.request(
-            "textDocument/definition",
-            json!({"textDocument": {"uri": to_uri(path)}, "position": {"line": line, "character": col16}}),
-        )
+        self.request("textDocument/definition", json!({"textDocument":{"uri":to_uri(path)},"position":{"line":line,"character":col16}}))
     }
 }
 
@@ -267,13 +389,6 @@ pub fn locations(v: &Value) -> Vec<(PathBuf, usize, usize)> {
         .collect()
 }
 
-fn write_msg(w: &Mutex<ChildStdin>, v: &Value) -> std::io::Result<()> {
-    let body = v.to_string();
-    let mut w = w.lock().unwrap();
-    write!(w, "Content-Length: {}\r\n\r\n{}", body.len(), body)?;
-    w.flush()
-}
-
 fn read_msg(r: &mut impl BufRead) -> Option<Value> {
     let mut len = None;
     loop {
@@ -289,7 +404,7 @@ fn read_msg(r: &mut impl BufRead) -> Option<Value> {
             len = v.trim().parse::<usize>().ok();
         }
     }
-    let mut buf = vec![0; len?];
+    let mut buf = vec![0; len.filter(|n| *n <= 16 * 1024 * 1024)?];
     r.read_exact(&mut buf).ok()?;
     serde_json::from_slice(&buf).ok()
 }
@@ -319,5 +434,46 @@ mod tests {
     fn parse_locations() {
         let v = json!([{"uri": "file:///x/a.c", "range": {"start": {"line": 3, "character": 5}, "end": {"line": 3, "character": 9}}}]);
         assert_eq!(locations(&v), vec![(PathBuf::from("/x/a.c"), 3, 5)]);
+    }
+}
+
+#[cfg(test)]
+mod integration {
+    use super::*;
+
+    #[test]
+    fn reject_stale_diagnostics_and_malformed_uris() {
+        let store: Diagnostics = Arc::default();
+        let path = PathBuf::from("/tmp/pin.c");
+        let uri = to_uri(&path);
+        store.lock().unwrap().insert(path, (2, None));
+        assert!(!publish(&store, &json!({"uri":uri,"version":1,"diagnostics":[]})));
+        assert!(publish(&store, &json!({"uri":uri,"version":2,"diagnostics":[]})));
+        assert!(from_uri("file:///tmp/%中").is_none());
+        assert!(from_uri("file://example.com/foo").is_none());
+        assert!(from_uri("file:///bad%").is_none());
+    }
+
+    #[test]
+    fn pyright_member_completion_with_local_server_if_configured() {
+        let Some(exe) = std::env::var_os("QCCOM_TEST_PYRIGHT") else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("main.py");
+        let text = "class Client:\n    retries: int = 3\n\nclient = Client()\nclient.\n";
+        std::fs::write(&path, text).unwrap();
+        let mut server = Lsp::start(Server::Python, Path::new(&exe), tmp.path(), None, Default::default()).unwrap();
+        for _ in 0..200 {
+            if server.ready() || server.dead() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(server.ready());
+        server.sync(&path, 0, text);
+        let v = server
+            .request("textDocument/completion", json!({"textDocument":{"uri":to_uri(&path)},"position":{"line":4,"character":7}}))
+            .recv_timeout(std::time::Duration::from_secs(12))
+            .unwrap();
+        assert!(v["items"].as_array().unwrap().iter().any(|i| i["label"] == "retries"));
     }
 }

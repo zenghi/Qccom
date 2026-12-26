@@ -16,6 +16,7 @@ use crate::binview::{BinEvt, Special};
 use crate::cindex::{self, Hit, Index, Kind, Progress, Sym};
 use crate::editor::{Buf, Editor, View};
 
+mod assistant;
 mod c_indent;
 mod changes;
 mod editx;
@@ -28,6 +29,8 @@ mod insight;
 mod locals;
 mod preprocess;
 mod regs;
+mod rename;
+mod semantic;
 mod source;
 mod watch;
 use crate::git;
@@ -653,6 +656,12 @@ struct Hover {
 }
 
 pub enum CodeEvt {
+    Studio(String),
+    Inline {
+        path: String,
+        text: String,
+    },
+    Trace(String),
     GitBlame(git::BlameTarget),
     GitEvolution(PathBuf, usize, usize, String),
     Toast(String, Color32),
@@ -692,6 +701,8 @@ pub struct CodeView {
     closed_tabs: Vec<ClosedTab>,
     active: usize,
     side: Side,
+    navigator: bool,
+    compact_relations: bool,
     filter: String,
 
     index: Option<Arc<Index>>,
@@ -709,6 +720,7 @@ pub struct CodeView {
 
     quick: Option<Quick>,
     finder: Option<finder::Finder>,
+    rename: Option<rename::Preview>,
     finder_restore: Option<egui::Id>,
     find: Option<Find>,
     search_q: String,
@@ -778,7 +790,8 @@ pub struct CodeView {
     git_jobs: Option<(mpsc::Sender<GitJob>, Receiver<GitRes>)>,
     /// clangd（可选）；lsp_for 记录它是为哪个工程、哪个设置启动的，变了就重启
     lsp: Option<lsp::Lsp>,
-    lsp_for: Option<(PathBuf, bool, String)>,
+    lsp_for: Option<(PathBuf, lsp::Server, bool, String)>,
+    semantic: semantic::State,
     lsp_def: Option<(mpsc::Receiver<serde_json::Value>, PathBuf, u64, String, egui::Pos2, f64)>,
     /// 设置页显示用：按 clangd_path 缓存的查找结果
     clangd_found: Option<(String, Option<PathBuf>)>,
@@ -816,6 +829,8 @@ impl CodeView {
             closed_tabs: vec![],
             active: 0,
             side: Side::Files,
+            navigator: false,
+            compact_relations: false,
             filter: String::new(),
             index: None,
             index_rx: None,
@@ -830,6 +845,7 @@ impl CodeView {
             git_branch: String::new(),
             quick: None,
             finder: None,
+            rename: None,
             finder_restore: None,
             find: None,
             search_q: String::new(),
@@ -881,6 +897,7 @@ impl CodeView {
             ts: Default::default(),
             lsp: None,
             lsp_for: None,
+            semantic: Default::default(),
             lsp_def: None,
             clangd_found: None,
             last_stat: 0.0,
@@ -991,7 +1008,6 @@ impl CodeView {
         if self.root.as_deref() == Some(p.as_path()) {
             return;
         }
-        self.close_finder();
         // 先记下当前工程的状态，换回来时恢复
         self.snapshot();
         for i in (0..self.tabs.len()).rev() {
@@ -1004,6 +1020,14 @@ impl CodeView {
                 drop_backup(&mut self.tabs[i]);
             }
         }
+        // Only retire the previous workspace once it can actually be left.
+        // An empty new workspace has no active language to trigger a restart.
+        self.close_finder();
+        self.semantic = Default::default();
+        self.lsp = None;
+        self.lsp_for = None;
+        self.lsp_def = None;
+        self.rename = None;
         self.split = None;
         self.tree.clear();
         self.expanded.clear();
@@ -1227,6 +1251,9 @@ impl CodeView {
                 }
             }
         }
+        self.navigator = false;
+        self.focus_search = false;
+        self.compact_relations = false;
         self.closed_tabs.retain(|tab| tab.path != p);
         if let Some(g) = goto {
             self.tabs[self.active].goto = Some(g);
@@ -1330,6 +1357,8 @@ impl CodeView {
                 let name = self.tabs[i].rel.clone();
                 self.toast(tf("{} 有未保存的修改，已丢弃", &[&name]), WARN());
             }
+            self.semantic.invalidate(&self.tabs[i].path);
+            self.lsp_def = None;
             if let Some(l) = self.lsp.as_mut() {
                 l.close(&self.tabs[i].path);
             }
@@ -1403,7 +1432,7 @@ impl CodeView {
         }
 
         if let (Some(lsp), Some(b), Some(d)) = (self.lsp.as_mut(), byte, self.tabs.get(self.active)) {
-            if lsp.ready() && d.lang == Lang::C {
+            if lsp.ready() && self.root.as_ref().is_some_and(|root| d.path.starts_with(root)) && semantic::server_for(d) == Some(lsp.server) {
                 let b = d.word_at(b).filter(|(_, _, w)| *w == word).map_or(b, |(s, _, _)| s);
                 let l = d.buf.line_of(b);
                 let col = lsp::utf16_col(d.buf.line(l), b - d.buf.start(l));
@@ -1417,7 +1446,7 @@ impl CodeView {
 
     /// 设置页里 clangd 一项的状态说明
     pub fn clangd_status(&mut self) -> (String, bool) {
-        if let Some(l) = &self.lsp {
+        if let Some(l) = self.lsp.as_ref().filter(|l| l.server == lsp::Server::Clang) {
             return if l.ready() {
                 (tf("正在使用 {}", &[&l.exe.display()]), true)
             } else if l.dead() {
@@ -1440,18 +1469,7 @@ impl CodeView {
     }
 
     fn poll_lsp(&mut self, ctx: &egui::Context) {
-        // 工程或设置变了就（重新）启动 clangd；找不到 clangd 或没有编译数据库就不用它
-        let want = self.root.as_ref().map(|r| (r.clone(), self.s.clangd, self.s.clangd_path.clone()));
-        if want != self.lsp_for {
-            self.lsp = None;
-            self.lsp_def = None;
-            if let Some((root, true, path)) = &want {
-                if let (Some(exe), Some(db)) = (lsp::find_clangd(path), lsp::compile_db(root)) {
-                    self.lsp = lsp::Lsp::start(&exe, root, Some(&db)).ok();
-                }
-            }
-            self.lsp_for = want;
-        }
+        self.semantic_poll(ctx);
         let Some((rx, path, version, word, at, since)) = &self.lsp_def else { return };
         if self.tabs.get(self.active).is_none_or(|d| d.path != *path || d.buf.ver != *version) {
             self.lsp_def = None;
@@ -1538,6 +1556,7 @@ impl CodeView {
     }
 
     fn find_references(&mut self, word: &str) {
+        self.navigator = true;
         self.side = Side::Search;
         self.search_q = word.to_string();
         self.search_word = true;
@@ -1851,6 +1870,8 @@ impl CodeView {
             let changed = d.check_disk(now, verify);
             if matches!(changed, Ok(true)) || missing != d.missing {
                 reloaded = true;
+                self.semantic.invalidate(&d.path);
+                self.lsp_def = None;
                 if let Some(lsp) = &mut self.lsp {
                     lsp.close(&d.path);
                 }
@@ -1960,6 +1981,8 @@ impl CodeView {
         };
         match result {
             Ok(()) => {
+                self.semantic.invalidate(&d.path);
+                self.lsp_def = None;
                 if let Some(lsp) = &mut self.lsp {
                     lsp.close(&d.path);
                 }
@@ -2316,10 +2339,11 @@ impl CodeView {
         std::mem::take(&mut self.picked)
     }
 
-    /// 代码页画进一块区域；compact = 副页面：不要左边的资源管理器和右边的调用关系
+    /// Both workspace panes use the actual remaining editor area.
     pub fn ui_in(&mut self, ui: &mut egui::Ui, acts: &[Act], km: &crate::keymap::Keymap, compact: bool) {
         let ctx = &ui.ctx().clone();
         self.poll(ctx);
+        let acts = if self.rename.is_some() || self.semantic.modal() { &[] as &[Act] } else { acts };
         if acts.contains(&Act::SearchFilesAndText) {
             self.open_finder(ctx);
         } else if acts.contains(&Act::SearchAll) || acts.contains(&Act::QuickOpen) {
@@ -2334,7 +2358,11 @@ impl CodeView {
             }
         }
         let finding = self.finder.is_some();
-        if !finding {
+        let width = ui.available_width();
+        let wide = width >= if compact { 800. } else { 710. };
+        let dock_relations = width >= 1020.;
+        let had_relations = self.relations;
+        if !finding && (wide || self.navigator) {
             self.tree_keys(ctx);
         }
         if self.key_labels.is_empty() || ctx.input(|i| i.pointer.secondary_pressed()) {
@@ -2348,29 +2376,55 @@ impl CodeView {
             self.shortcuts(ctx, &all);
         }
 
-        // 副页面够宽时也带资源管理器
-        let wide = !compact || ui.available_width() > 1000.0;
+        let requesting_side = acts.iter().any(|a| matches!(a, Act::SearchAll | Act::PageCode | Act::Timeline | Act::ReviewChanges));
+        self.focus_search &= self.side == Side::Search;
+        if requesting_side || self.focus_search {
+            self.navigator = true;
+            self.compact_relations = false;
+        }
         if wide {
+            self.navigator = false;
+            let max = (width - if dock_relations && self.relations { 620. } else { 400. }).clamp(246., 520.);
+            let dragging = ui.input(|i| i.pointer.primary_down());
+            let want = self.s.side_width.clamp(246., max);
             egui::SidePanel::left("code-side")
-                .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin { left: 0, right: 0, top: 0, bottom: 0 }))
-                .default_width(self.s.side_width)
-                .width_range(200.0..=520.0)
+                .frame(egui::Frame::new().fill(BG1()))
+                .default_width(want)
+                .width_range(if dragging { 246. } else { want }..=max)
                 .resizable(true)
                 .show_inside(ui, |ui| {
-                    self.s.side_width = ui.available_width();
+                    if dragging && (ui.available_width() - want).abs() > 0.5 {
+                        self.s.side_width = ui.available_width();
+                    }
                     self.side_panel(ui);
                 });
         }
         self.poll_insight();
-        if self.relations && !self.tabs.is_empty() && !compact {
+        if self.relations && !self.tabs.is_empty() && dock_relations {
             egui::SidePanel::right("code-rel")
                 .frame(egui::Frame::new().fill(BG1()))
                 .default_width(300.0)
-                .width_range(220.0..=560.0)
+                .width_range(220.0..=(ui.available_width() - 400.).clamp(220., 560.))
                 .resizable(true)
                 .show_inside(ui, |ui| self.relations_ui(ui));
         }
+        if !had_relations && self.relations && !dock_relations {
+            self.compact_relations = true;
+            self.navigator = false;
+        }
+        self.compact_relations &= self.relations && !dock_relations && !self.tabs.is_empty();
+        if !wide || self.compact_relations || (!dock_relations && self.relations && !self.tabs.is_empty()) {
+            self.compact_controls(ui, wide);
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0())).show_inside(ui, |ui| {
+            if self.navigator && !wide {
+                self.side_panel(ui);
+                return;
+            }
+            if self.compact_relations {
+                self.relations_ui(ui);
+                return;
+            }
             if !self.tabs.is_empty() {
                 self.tab_bar(ui);
             }
@@ -2411,12 +2465,15 @@ impl CodeView {
         });
         self.quick_open(ctx);
         self.pick_popup(ctx);
+        self.rename_ui(ctx);
+        self.semantic_ui(ctx);
         self.prompt_ui(ctx);
         self.hist_windows(ctx);
         self.conv_window(ctx);
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, acts: &[Act]) {
+        self.semantic_keys(ctx, acts);
         let has = |a: Act| acts.contains(&a);
         if has(Act::SearchAll) {
             self.side = Side::Search;
@@ -2504,11 +2561,6 @@ impl CodeView {
                     let at = ctx.input(|i| i.pointer.hover_pos()).unwrap_or(pos2(400.0, 200.0));
                     let b = self.tabs.get(self.active).map(|d| d.ed.head());
                     self.goto_definition(&w, at, b, ctx.input(|i| i.time));
-                }
-            }
-            if has(Act::FindRefs) {
-                if let Some(w) = self.cursor_word() {
-                    self.find_references(&w);
                 }
             }
         }
@@ -2676,6 +2728,7 @@ impl CodeView {
         // 顶部：三个视图切换 + 文件夹操作
         ui.add_space(8.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
             ui.add_space(8.0);
             for (s, icon, tip) in [
                 (Side::Files, Icon::Files, t("资源管理器  Ctrl+Shift+E")),
@@ -2683,6 +2736,9 @@ impl CodeView {
                 (Side::Outline, Icon::Outline, t("大纲（当前文件的函数、宏…）")),
                 (Side::Todo, Icon::Todo, t("TODO / FIXME 列表")),
             ] {
+                if self.navigator && matches!(s, Side::Files | Side::Search) {
+                    continue;
+                }
                 if icon_button(ui, icon, tip, self.side == s).clicked() {
                     self.side = s;
                     if s == Side::Search {
@@ -2727,10 +2783,9 @@ impl CodeView {
                 if let Some(p) = open {
                     self.open_root(p);
                 }
-                // 侧边栏窄、左边图标多（有外部修改时多一个）时，放不下的按钮就不显示
-                let crowded = self.hist_pending() && self.s.side_width < 300.0;
+
                 if self.root.is_some() && self.side == Side::Files {
-                    if !crowded && icon_button(ui, Icon::Collapse, t("全部折叠"), false).clicked() {
+                    if icon_button(ui, Icon::Collapse, t("全部折叠"), false).clicked() {
                         let r = self.root.clone();
                         self.expanded.retain(|p| Some(p) == r.as_ref());
                     }
@@ -3842,7 +3897,93 @@ impl CodeView {
 
     // ------------------------------------------------------------ 欢迎页
 
+    fn compact_controls(&mut self, ui: &mut Ui, wide: bool) {
+        let ctx = ui.ctx().clone();
+        if !ctx.wants_keyboard_input() && !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.navigator = false;
+            self.compact_relations = false;
+        }
+        egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                let editor = !self.navigator && !self.compact_relations;
+                if ui.selectable_label(editor, t("代码")).clicked() {
+                    self.navigator = false;
+                    self.compact_relations = false;
+                }
+                if !wide {
+                    let files = self.navigator && self.side == Side::Files;
+                    let find = self.navigator && self.side == Side::Search;
+                    for (active, name, view) in [(files, t("文件"), Side::Files), (find, t("搜索"), Side::Search)] {
+                        if ui.selectable_label(active, name).clicked() {
+                            self.navigator = !active;
+                            self.side = view;
+                            self.focus_search = self.navigator && view == Side::Search;
+                            self.compact_relations = false;
+                        }
+                    }
+                }
+                if !self.tabs.is_empty() && icon_button(ui, Icon::Relations, t("调用关系"), self.compact_relations).clicked() {
+                    self.compact_relations = !self.compact_relations;
+                    self.navigator = false;
+                    self.relations = self.compact_relations;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let key = self.key_labels.get(&Act::SearchFilesAndText).map_or("F1", String::as_str);
+                    if ui.small_button(key).on_hover_text(t("搜索文件和文本")).clicked() {
+                        self.open_finder(&ctx);
+                        ctx.request_repaint();
+                    }
+                    if !wide && self.hist_pending() && icon_button(ui, Icon::History, t("外部修改和本地历史"), self.navigator && self.side == Side::Changes).clicked() {
+                        self.side = Side::Changes;
+                        self.navigator = true;
+                        self.compact_relations = false;
+                    }
+                });
+            });
+        });
+    }
+
     fn welcome(&mut self, ui: &mut Ui) {
+        if ui.available_width() < 526. || ui.available_height() < 540. {
+            egui::ScrollArea::vertical().id_salt("compact-welcome").show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(32.);
+                    let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
+                    draw_icon(ui.painter(), r, Icon::Code, ACCENT());
+                    ui.heading(t("代码查看"));
+                    ui.add_space(10.);
+                    for (label, folder) in [(t("打开文件夹"), true), (t("打开文件"), false)] {
+                        let btn = egui::Button::new(RichText::new(label).strong().color(if folder { ON_ACCENT() } else { TEXT() })).fill(if folder { ACCENT() } else { BG2() });
+                        if ui.add_sized(vec2(ui.available_width().min(220.), 34.), btn).clicked() {
+                            if folder {
+                                self.pick_folder();
+                            } else {
+                                self.pick_file();
+                            }
+                        }
+                    }
+                    ui.add_space(6.);
+                    if ui.link(t("搜索文件和文本")).clicked() {
+                        self.open_finder(ui.ctx());
+                    }
+                    if !self.closed_tabs.is_empty() && ui.link(t("重新打开关闭的文件")).clicked() {
+                        self.reopen_tab();
+                    }
+                    let mut pick = None;
+                    for path in self.s.recent.iter().take(6) {
+                        let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+                        if ui.add(egui::Button::new(name).truncate().frame(false)).on_hover_text(path).clicked() {
+                            pick = Some(PathBuf::from(path));
+                        }
+                    }
+                    if let Some(path) = pick {
+                        self.open_root(path);
+                    }
+                });
+            });
+            return;
+        }
         let r = ui.max_rect();
         let p = ui.painter();
         hgrad_line(p, r.top() + 0.5, r.x_range(), ACCENT().gamma_multiply(0.4));
@@ -4095,6 +4236,9 @@ impl CodeView {
         };
         let out = d.ed.show(ui, area, &mut d.buf, &view);
         if out.changed {
+            if self.lsp.is_some() {
+                ui.ctx().request_repaint();
+            }
             d.syms_stale = Some(now);
             d.edited_at = Some(now);
         }
@@ -4553,6 +4697,7 @@ impl CodeView {
         }
         if rel {
             self.relations = !self.relations;
+            self.compact_relations = self.relations;
         }
         if cx {
             self.toggle_context_window();
@@ -4624,7 +4769,7 @@ impl CodeView {
             d.ed.focus_req = true;
         }
         // 输入片段前缀后按 Tab 展开
-        if d.ed.sels.len() == 1 && d.ed.primary_sel().empty() && ui.memory(|m| m.has_focus(d.ed.id)) && ui.input(|i| i.key_pressed(Key::Tab) && i.modifiers.is_none()) {
+        if !d.ed.has_completion() && d.ed.sels.len() == 1 && d.ed.primary_sel().empty() && ui.memory(|m| m.has_focus(d.ed.id)) && ui.input(|i| i.key_pressed(Key::Tab) && i.modifiers.is_none()) {
             let h = d.ed.head();
             let ls = d.buf.start(d.buf.line_of(h));
             let n: usize = d.buf.text[ls..h].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').map(char::len_utf8).sum();
@@ -4671,6 +4816,9 @@ impl CodeView {
         };
         let out = d.ed.show(ui, area, &mut d.buf, &view);
         if out.changed {
+            if self.lsp.is_some() {
+                ui.ctx().request_repaint();
+            }
             d.syms_stale = Some(now);
             d.edited_at = Some(now);
             self.find = self.find.take().map(|mut f| {
@@ -4859,15 +5007,13 @@ impl CodeView {
                 self.open_regs();
             }
         }
-        let idx_text = if let Some(pg) = &self.index_prog {
+        let idx_text = if let Some(status) = self.semantic_status() {
+            status
+        } else if let Some(pg) = &self.index_prog {
             (tf("正在建立索引… {} 个文件", &[&pg.files.load(Ordering::Relaxed)]), ACCENT())
         } else if let Some(i) = &self.index {
-            let mut s = tf("索引：{} 个符号，{} 个文件", &[&i.syms.len(), &i.files.len()]);
-            match &self.lsp {
-                Some(l) if l.ready() => s += " · clangd",
-                Some(l) if !l.dead() => s += &format!(" · {}", t("clangd 启动中…")),
-                _ => {}
-            }
+            let s = tf("索引：{} 个符号，{} 个文件", &[&i.syms.len(), &i.files.len()]);
+
             (s, TEXT3())
         } else {
             (String::new(), TEXT3())
@@ -4878,9 +5024,12 @@ impl CodeView {
             job.wrap = egui::text::TextWrapping::truncate_at_width(width);
             let galley = sp.layout_job(job);
             let pos = pos2(status_rect.left() + 12., status_rect.center().y - galley.size().y * 0.5);
-            if galley.elided {
-                ui.interact(Rect::from_min_size(pos, galley.size()), ui.id().with("index-status"), Sense::hover())
-                    .on_hover_text(idx_text.0);
+            if ui
+                .interact(Rect::from_min_size(pos, galley.size()), ui.id().with("index-status"), Sense::click())
+                .on_hover_text(idx_text.0)
+                .clicked()
+            {
+                self.show_problems();
             }
             sp.galley(pos, galley, idx_text.1);
         }
@@ -6246,6 +6395,39 @@ mod close_tests {
     }
 
     #[test]
+    fn narrow_search_and_file_selection_keep_the_editor_reachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("compact.c");
+        std::fs::write(&file, "int main(void) { return 0; }").unwrap();
+        let mut code = CodeView::new(CodeSettings::default());
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let km = crate::keymap::Keymap::with_scheme(&Default::default(), Default::default());
+        let frame = |code: &mut CodeView, width, acts: &[Act]| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 430.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| code.ui_in(ui, acts, &km, false));
+            });
+        };
+        code.s.side_width = 390.;
+        frame(&mut code, 410., &[Act::SearchAll]);
+        assert!(code.navigator && code.side == Side::Search);
+        code.open_file(&file, None);
+        frame(&mut code, 410., &[]);
+        assert!(!code.navigator && !code.compact_relations);
+        assert_eq!(code.tabs[code.active].path, file);
+        frame(&mut code, 735., &[]);
+        assert_eq!(code.s.side_width, 390.);
+        frame(&mut code, 410., &[Act::PageCode]);
+        assert!(code.navigator && code.side == Side::Files);
+        code.open_file(&file, None);
+        assert!(!code.navigator);
+    }
+
+    #[test]
     fn closing_the_last_c_tab_during_paint_leaves_the_viewer_usable() {
         let path = std::env::temp_dir().join(format!("qccom-last-tab-{}.c", std::process::id()));
         std::fs::write(&path, "int main(void) { return 0; }\n").unwrap();
@@ -6258,7 +6440,9 @@ mod close_tests {
 
         // A middle click on the tab closes it from tab_bar, in the same pass
         // that used to render the now-nonexistent active editor.
-        let pos = pos2(20.0, 18.0);
+        // Use the rendered label, since the explorer and narrow toolbar can
+        // move the tab on either axis.
+        let mut pos = egui::Pos2::ZERO;
         for pressed in [None, Some(true), Some(false), None] {
             let events = pressed.map_or_else(Vec::new, |pressed| {
                 vec![
@@ -6276,9 +6460,19 @@ mod close_tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let frame = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| code.ui_in(ui, &[], &km, true));
             });
+            if pressed.is_none() && !code.tabs.is_empty() {
+                pos = frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        Shape::Text(text) if text.galley.job.text == path.file_name().unwrap().to_string_lossy() => Some(text.pos + text.galley.size() * 0.5),
+                        _ => None,
+                    })
+                    .expect("visible document tab");
+            }
         }
         assert!(code.tabs.is_empty());
         assert!(code.s.tabs.is_empty());

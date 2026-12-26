@@ -95,7 +95,9 @@ pub struct Settings {
     pub ansi: bool,
     pub level_color: bool,
     pub log_preset: LogPreset,
+    #[serde(skip_serializing)]
     pub min_level: Level,
+    log_tags: log_tags::Config,
     pub auto_reconnect: bool,
     pub follow_new_port: bool,
     pub line_ending: LineEnding,
@@ -159,6 +161,20 @@ pub struct Settings {
     /// 主题："system" 跟随系统 / "dark" / "light"
     pub theme: String,
     pub material: Material,
+    pub density: Density,
+    pub reduce_motion: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    scenes: Vec<studio::Scene>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    local_ai_projects: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ai_code_local: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ai_logs_local: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ai_attachments_local: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ai_ids_local: Vec<PathBuf>,
     #[serde(skip_serializing_if = "identity::Identities::is_empty")]
     identities: identity::Identities,
     /// 用户改过的快捷键
@@ -279,6 +295,7 @@ impl Default for Settings {
             level_color: true,
             log_preset: LogPreset::None,
             min_level: Level::None,
+            log_tags: Default::default(),
             auto_reconnect: true,
             follow_new_port: true,
             line_ending: LineEnding::CrLf,
@@ -325,6 +342,14 @@ impl Default for Settings {
             skip_version: String::new(),
             theme: "system".into(),
             material: Material::default(),
+            density: Density::default(),
+            reduce_motion: false,
+            scenes: Vec::new(),
+            local_ai_projects: Vec::new(),
+            ai_code_local: Vec::new(),
+            ai_logs_local: Vec::new(),
+            ai_attachments_local: Vec::new(),
+            ai_ids_local: Vec::new(),
             keys: Overrides::new(),
             desktop_keys: Default::default(),
             command_shortcuts: Vec::new(),
@@ -372,7 +397,7 @@ fn kw_colors() -> [Color32; 6] {
 }
 
 const RATE_HISTORY: usize = 60;
-const MIN_LOG_PANE_WIDTH: f32 = 240.0;
+const MIN_LOG_PANE_WIDTH: f32 = 380.0;
 
 /// 左侧活动栏切换的页面：调试（串口/网络）、代码查看、Git
 #[derive(Clone, Copy, PartialEq)]
@@ -411,8 +436,10 @@ mod blex;
 mod dbgtools;
 mod diagnostics;
 mod dock;
+mod frame_time;
 mod identity;
 mod lab;
+mod log_tags;
 mod log_wrap;
 mod logx;
 mod minitools;
@@ -427,6 +454,7 @@ mod serialx;
 mod sess;
 mod sshfiles;
 mod sshview;
+pub(crate) mod studio;
 pub(crate) mod toolbox;
 mod toolbox2;
 mod toolbox3;
@@ -457,6 +485,9 @@ impl TSel {
 pub struct App {
     s: Settings,
     buf: LogBuf,
+    tag_state: log_tags::TagState,
+    tag_patterns: Vec<(usize, logx::Matcher)>,
+    tag_editor: Option<log_tags::Editor>,
     recording_jobs: Vec<auto_record::RecordingJob>,
     ports: Vec<PortEntry>,
     ports_seen: bool,
@@ -557,6 +588,7 @@ pub struct App {
     /// 社区页
     comm: crate::community::Community,
     diagnostics: diagnostics::DiagnosticsUi,
+    frame_times: frame_time::FrameTimes,
     /// 其他进程转来的打开 / 比较请求（系统右键菜单）
     fwd: Option<std::sync::Arc<std::sync::Mutex<Vec<crate::shellint::Req>>>>,
     /// 比较页有未保存修改时第一次关窗口被拦下，再关一次就直接退出
@@ -599,6 +631,7 @@ pub struct App {
     calc: dbgtools::Calc,
     plot: plot::Plot,
     ai: lab::Ai,
+    studio: studio::Studio,
     /// 串口输入信号线 [CTS, DSR, RI, CD]
     signals: Option<[bool; 4]>,
     sniff: serialx::Sniff,
@@ -716,6 +749,7 @@ impl App {
         }
         set_font_preferences(&cc.egui_ctx, &s.fonts);
         set_material(s.material);
+        set_density(s.density, s.reduce_motion);
         apply(&cc.egui_ctx, s.font_size, &s.theme);
         code.s.colors.apply();
         let (evt_tx, evt_rx) = mpsc::channel();
@@ -728,6 +762,9 @@ impl App {
             tour: show_tour.then(|| Box::new(tour::Guide::new(true))),
             s,
             buf,
+            tag_state: Default::default(),
+            tag_patterns: vec![],
+            tag_editor: None,
             recording_jobs: Vec::new(),
             ports: vec![],
             ports_seen: false,
@@ -810,6 +847,7 @@ impl App {
             circ: None,
             comm,
             diagnostics: diagnostics::DiagnosticsUi::new(),
+            frame_times: Default::default(),
             close_anyway: false,
             fwd: None,
             shells,
@@ -843,6 +881,7 @@ impl App {
             calc: Default::default(),
             plot: Default::default(),
             ai: Default::default(),
+            studio: Default::default(),
             signals: None,
             sniff: Default::default(),
             bridge: None,
@@ -862,6 +901,7 @@ impl App {
             debug_drawer: None,
             work: Default::default(),
         };
+        app.init_log_tags();
         app.parse_keywords();
         app.compile_rules();
         app.compile_triggers();
@@ -992,7 +1032,9 @@ impl App {
     }
 
     fn disconnect_with(&mut self, cmd: Cmd) {
+        self.retest_disconnected();
         self.drain_serial_recording();
+        self.capture_closed(None);
         self.tv.cancel_preedit();
         self.receive_disconnected();
         self.plot.lab.reset_decoder();
@@ -1016,6 +1058,7 @@ impl App {
 
     /// 收到数据（串口、TCP、回放都走这里）
     fn on_rx(&mut self, mut d: Vec<u8>) {
+        self.studio.capture.receive(self.session_slot, self.conn_gen, self.connected_at, &d);
         self.note_rx(d.len());
         let consumed = self.receive_data(&d);
         if consumed == d.len() {
@@ -1135,6 +1178,10 @@ impl App {
     }
 
     fn write_connection(&mut self, data: Vec<u8>, echo: bool) -> bool {
+        if self.retest_busy() {
+            self.toast(t("自动复测占用串口"), WARN());
+            return false;
+        }
         if self.serial_open_pending() {
             return false;
         }
@@ -1264,7 +1311,7 @@ impl App {
             return;
         }
         let opening = self.connected.is_none() && self.s.auto_record_serial;
-        if (opening || self.buf.recording_path().is_some()) && self.evt_tx.send(Evt::RecordingBoundary).is_ok() {
+        if (opening || self.buf.recording_path().is_some() || self.studio.capture.bound_to(self.session_slot, self.conn_gen)) && self.evt_tx.send(Evt::RecordingBoundary).is_ok() {
             self.process_events(true);
         }
     }
@@ -1289,6 +1336,7 @@ impl App {
                         self.start_serial_recording(&name);
                         self.connected = Some(name.clone());
                         self.connected_at = Some(Instant::now());
+                        self.capture_reopened(&name);
                         self.serial_opened = true;
                         self.stats = Default::default();
                         if !self.s.sniff_port.is_empty() {
@@ -1311,6 +1359,7 @@ impl App {
                 Evt::Peers(n) => self.peers = Some(n),
                 Evt::Packet(tag, d) => {
                     if self.s.transport == Transport::Mqtt {
+                        self.retest_mqtt(&tag, &d);
                         self.mq.received(&tag);
                     }
                     self.rx_bytes += d.len() as u64;
@@ -1333,12 +1382,25 @@ impl App {
                     }
                 }
                 Evt::Opened(..) => {}
-                Evt::Data(gen, d) if gen == self.conn_gen && accept_serial_data => self.on_rx(d),
+                Evt::Data(gen, d) if gen == self.conn_gen && accept_serial_data => {
+                    self.retest_rx(&d);
+                    self.on_rx(d);
+                }
                 Evt::Data(..) => {}
                 Evt::Sent(gen, d) if gen == self.conn_gen && accept_serial_data => self.record_tx(d),
                 Evt::Sent(..) => {}
+                Evt::RetestSent(gen, d, permit) if gen == self.conn_gen && accept_serial_data => {
+                    self.retest_sent(&d, &permit);
+                    self.record_tx(d);
+                }
+                Evt::RetestSent(..) => {}
                 Evt::DataB(gen, d) if self.is_sniff_gen(gen) && accept_serial_data => self.on_sniff_data(d),
                 Evt::DataB(..) => {}
+                Evt::DriverFault(gen, flags, at) => {
+                    if gen == self.conn_gen && self.conn.is_some() {
+                        self.capture_driver(flags, at);
+                    }
+                }
                 Evt::LineNotice(gen, message) => {
                     if gen == self.conn_gen && self.conn.is_some() {
                         self.stats.line_notice = Some(message);
@@ -1376,6 +1438,8 @@ impl App {
                     if gen != self.conn_gen || (self.s.transport == Transport::Serial && self.conn.is_none()) {
                         continue;
                     }
+                    self.capture_closed(reason.as_deref());
+                    self.retest_disconnected();
                     let was_open = self.connected.is_some();
                     let net = self.s.transport != Transport::Serial;
                     if !net {
@@ -1677,14 +1741,14 @@ impl App {
     }
 
     fn filtering(&self) -> bool {
-        !self.s.show_tx || self.s.min_level != Level::None || (self.filter_only && !self.search.is_empty()) || self.rules_filter() || self.hide_text_samples()
+        !self.s.show_tx || self.tag_state.selected != 0 || (self.filter_only && !self.search.is_empty()) || self.rules_filter() || self.hide_text_samples()
     }
 
     fn visible(&self, l: &Line) -> bool {
         if !self.s.show_tx && l.dir == Dir::Tx {
             return false;
         }
-        if self.s.min_level != Level::None && l.dir == Dir::Rx && l.level < self.s.min_level {
+        if !self.passes_tag(l) {
             return false;
         }
         if self.filter_only && !self.search.is_empty() && find_ci(&l.plain, &self.search).is_none() {
@@ -1697,6 +1761,7 @@ impl App {
     }
 
     fn update_view(&mut self) {
+        self.update_tag_counts();
         let hide = self.hide_text_samples();
         if hide != self.view_hides_samples {
             self.view_hides_samples = hide;
@@ -1716,8 +1781,7 @@ impl App {
             self.view_ids.pop_front();
         }
         self.view_checked = self.view_checked.max(self.buf.dropped);
-        let total = self.buf.total();
-        let upto = if total > 0 && self.buf.is_open(total - 1) { total - 1 } else { total };
+        let upto = self.buf.completed_end();
         for id in self.view_checked..upto {
             if self.buf.get(id).is_some_and(|l| self.visible(l)) {
                 self.view_ids.push_back(id);
@@ -2229,6 +2293,7 @@ impl App {
             });
         });
         if old != self.s.encoding {
+            self.tag_state.invalidate();
             self.buf.rerender(self.s.encoding);
             self.view_dirty = true;
         }
@@ -3031,7 +3096,7 @@ impl App {
             DebugDrawer::Commands => (Icon::Commands, t("快捷命令面板  Ctrl+J"), self.s.commands_open()),
         };
         let active = if narrow { self.debug_drawer == Some(panel) } else { docked };
-        let button = if narrow && panel == DebugDrawer::Devices && ui.available_width() >= 360.0 {
+        let button = if narrow && panel == DebugDrawer::Devices {
             ui.add(
                 egui::Button::new(if self.s.transport == Transport::Serial { t("设备") } else { t("配置") })
                     .selected(active)
@@ -3046,75 +3111,31 @@ impl App {
         }
     }
 
-    fn compact_protocol_panel(&mut self, ui: &mut egui::Ui, panel: DebugDrawer) {
-        let id = ui.make_persistent_id(("protocol-panel", self.session_slot, panel));
-        let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-        let title = match panel {
-            DebugDrawer::Devices => t("配置"),
-            DebugDrawer::Commands => t("快捷命令面板"),
-        };
-        let button = match panel {
-            DebugDrawer::Devices => ui.add(egui::Button::new(title).selected(open)).on_hover_text(self.s.net.label(self.s.transport)),
-            DebugDrawer::Commands => icon_button(ui, Icon::Commands, title, open),
-        };
-        if button.clicked() {
-            open = !open;
-        }
-        if open {
-            let screen = ui.ctx().screen_rect();
-            let area = self.work.rect.filter(|r| r.contains(button.rect.center())).map_or(screen, |r| r.intersect(screen));
-            let title = format!("{} · {title}", toolbox::tool_text(self.s.tb.tool).0);
-            egui::Window::new(title)
-                .id(id.with("window"))
-                .open(&mut open)
-                .collapsible(false)
-                .default_pos(button.rect.left_bottom())
-                .constrain_to(area)
-                .default_width(300.0)
-                .max_width((area.width() - 24.0).max(152.0))
-                .show(ui.ctx(), |ui| {
-                    let height = (area.height() - 68.0).clamp(80.0, 540.0);
-                    match panel {
-                        DebugDrawer::Devices => {
-                            egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| self.protocol_controls(ui));
-                        }
-                        DebugDrawer::Commands => {
-                            ui.set_height(height);
-                            let action = self.dock_ui(ui);
-                            self.handle_dock_action(action);
-                        }
-                    }
-                });
-        }
-        ui.data_mut(|d| d.insert_temp(id, open));
-    }
-
-    fn header(&mut self, ui: &mut egui::Ui, narrow: bool, fixed_serial: bool) {
-        let stack_at = if self.s.terminal && self.s.transport == Transport::Serial {
-            if self.compact_header {
-                650.0
+    fn header(&mut self, ui: &mut egui::Ui, narrow: bool) {
+        let serial = self.s.transport == Transport::Serial;
+        let stacked = ui.available_width()
+            < if serial || self.s.terminal {
+                730.
+            } else if narrow {
+                610.
             } else {
-                530.0
-            }
-        } else if self.compact_header && self.s.transport != Transport::Serial {
-            480.0
-        } else {
-            330.0
-        };
-        let stacked = ui.available_width() < stack_at;
+                490.
+            };
         let modes = |ui: &mut egui::Ui| {
-            if self.compact_header {
-                // 副页面：没有侧边栏，这里放一个连接下拉和打开 / 关闭按钮
-                if fixed_serial {
-                    self.serial_device_choice(ui, SerialTarget::Side);
-                } else if self.s.transport != Transport::Serial {
-                    self.compact_protocol_panel(ui, DebugDrawer::Devices);
-                } else {
-                    self.conn_chip(ui);
-                }
-                self.conn_toggle(ui);
+            ui.spacing_mut().item_spacing.x = 5.;
+            if self.compact_header && serial {
+                self.serial_device_choice(ui, SerialTarget::Side);
+                ui.menu_button(self.s.cfg.baud.to_string(), |ui| self.classic_parameters(ui)).response.on_hover_text(t("串口参数"));
             } else {
                 self.debug_panel_button(ui, DebugDrawer::Devices, narrow);
+            }
+            if narrow && !self.s.api_mode {
+                if self.s.transport == Transport::Ble && self.conn.is_none() && self.reconnect.is_none() {
+                    self.ble_scan_shortcut(ui);
+                }
+                if self.s.transport != Transport::Ble || !self.s.net.ble.id.is_empty() || self.conn.is_some() || self.reconnect.is_some() {
+                    self.conn_toggle(ui);
+                }
             }
             if self.s.transport == Transport::Serial {
                 self.serial_layout_button(ui);
@@ -3154,18 +3175,18 @@ impl App {
     fn header_left(&mut self, ui: &mut egui::Ui) {
         // 搜索框
         let search_id = ui.make_persistent_id("search");
-        // 至少留一个级别标签的位置，窄窗口时搜索框让位
+        // Reserve the measured width of the configured tags. If only a
+        // subset fits, the strip will keep the active one and an overflow menu.
         let avail = ui.available_width();
-        let all_pills = avail >= 160.0 + 70.0 + 5.0 * 70.0;
-        let no_pills = !all_pills && (self.compact_header || avail < 190.0);
-        let search_w = if no_pills {
-            let controls = if self.search.is_empty() { 66.0 } else { 88.0 };
-            (avail - controls).clamp(24.0, 260.0)
-        } else if all_pills {
-            (avail - 70.0 - 5.0 * 70.0).min(260.0)
+        let controls = if self.search.is_empty() { 90. } else { 112. };
+        let no_pills = avail < controls + 62.;
+        let reserve = if no_pills {
+            0.
         } else {
-            (avail - 70.0 - 140.0).clamp(60.0, 260.0)
+            let active_width = self.tag_width(ui, self.tag_state.selected) + 12.;
+            self.tag_strip_width(ui).min((avail - controls - 115.).max(active_width))
         };
+        let search_w = (avail - controls - reserve).clamp(24., 260.);
         let field = egui::Frame::new()
             .fill(BG2())
             .stroke(st(1.0, LINE()))
@@ -3234,91 +3255,31 @@ impl App {
         if ui.memory(|m| m.has_focus(search_id)) {
             focus_ring(ui, field.response.rect, R_WIDGET.nw as f32, ACCENT());
         }
-        ui.add_space(6.0);
-        if no_pills {
-            return;
+        if !no_pills {
+            ui.add_space(6.);
+            self.tag_strip(ui);
         }
-
-        // 级别计数，点一下按级别筛选
-        let lv = self.log_levels();
-        ui.spacing_mut().item_spacing.x = 4.0;
-        // 窗口窄时从右往左少显示几个级别，给右侧按钮留位置
-        let fits = if all_pills { lv.len() } else { 1 };
-        if fits < lv.len() {
-            // 放不下全部级别时收成一个下拉：显示当前级别，点开选
-            let (_, name, n, col) = lv.iter().find(|x| x.0 == self.s.min_level).copied().unwrap_or(lv[0]);
-            let r = level_pill(ui, name, n, col, self.s.min_level != Level::None);
-            let (cr, _) = ui.allocate_exact_size(vec2(8.0, 26.0), Sense::hover());
-            let c = cr.center() - vec2(4.0, 0.0);
-            ui.painter().add(Shape::line(vec![c + vec2(-3.0, -1.5), c + vec2(0.0, 1.5), c + vec2(3.0, -1.5)], st(1.3, TEXT3())));
-            let r = r.on_hover_text(t("按级别筛选"));
-            let pop = ui.make_persistent_id("level_pop");
-            if r.clicked() {
-                ui.memory_mut(|m| m.toggle_popup(pop));
-            }
-            egui::popup::popup_below_widget(ui, pop, &r, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                ui.set_min_width(120.0);
-                for (l, name, n, col) in lv {
-                    if level_pill(ui, name, n, col, self.s.min_level == l).clicked() {
-                        self.s.min_level = l;
-                        self.invalidate_log_views();
-                    }
-                }
-            });
-        } else {
-            for (l, name, n, col) in lv {
-                let on = self.s.min_level == l;
-                let tip = if l == Level::None {
-                    t("显示全部").to_string()
-                } else {
-                    tf("只看 {} 及更严重的级别", &[&name])
-                };
-                if level_pill(ui, name, n, col, on).on_hover_text(tip).clicked() {
-                    self.s.min_level = if on && l != Level::None { Level::None } else { l };
-                    self.invalidate_log_views();
-                }
-            }
-        }
-        ui.spacing_mut().item_spacing.x = 8.0;
-    }
-
-    fn log_levels(&self) -> [(Level, &'static str, u64, Color32); 5] {
-        let counts = self.buf.counts;
-        [
-            (Level::None, t("全部"), counts.iter().sum(), TEXT2()),
-            (Level::Error, "ERR", counts[Level::Error as usize], ERR()),
-            (Level::Warn, "WRN", counts[Level::Warn as usize], WARN()),
-            (Level::Info, "INF", counts[Level::Info as usize], INFO()),
-            (Level::Debug, "DBG", counts[Level::Debug as usize], DEBUG()),
-        ]
     }
 
     fn header_right(&mut self, ui: &mut egui::Ui, narrow: bool) {
         // 右侧：操作按钮（从右往左）
         let minimal = ui.available_width() < 240.0;
-        if self.compact_header && self.s.transport != Transport::Serial {
-            self.compact_protocol_panel(ui, DebugDrawer::Commands);
-        } else if !self.compact_header {
-            self.debug_panel_button(ui, DebugDrawer::Commands, narrow);
-            if !minimal {
-                ui.add_space(2.0);
-                let (r, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
-                ui.painter().vline(r.center().x, r.y_range(), st(1.0, LINE()));
-                ui.add_space(2.0);
-            }
-        }
+        self.debug_panel_button(ui, DebugDrawer::Commands, narrow);
         let more = icon_button(ui, Icon::More, t("更多：标记、帧格式、统计、回放、Modbus、发送文件…"), false);
+        if self.tag_state.selected != 0 && ui.available_width() < 360. {
+            ui.painter().circle_filled(more.rect.right_top() + vec2(-3., 4.), 2.5, ACCENT());
+        }
         let pop = ui.make_persistent_id("log_more");
         if more.clicked() {
             ui.memory_mut(|m| m.toggle_popup(pop));
         }
         let condensed = ui.available_width() < 360.0;
-        let levels_in_menu = self.compact_header || ui.available_width() < 266.0;
+        let levels_in_menu = ui.available_width() < 435.0;
         // The overflow button is at the right edge of the toolbar.
         let mut popup_anchor = more.clone();
         popup_anchor.rect.min.x = (more.rect.right() - 260.0).max(ui.ctx().screen_rect().left());
         egui::popup::popup_below_widget(ui, pop, &popup_anchor, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-            if condensed {
+            if condensed || levels_in_menu {
                 ui.set_min_width(240.0);
                 if minimal {
                     if menu_item(ui, t("清屏"), &self.km.label(Act::LogClear)) {
@@ -3336,19 +3297,9 @@ impl App {
                 if menu_item(ui, record, "") {
                     self.toggle_record();
                 }
-                if levels_in_menu {
-                    ui.menu_button(t("按级别筛选"), |ui| {
-                        for (level, name, count, color) in self.log_levels() {
-                            if level_pill(ui, name, count, color, self.s.min_level == level).clicked() {
-                                self.s.min_level = level;
-                                self.invalidate_log_views();
-                                ui.close_menu();
-                            }
-                        }
-                    });
-                }
                 ui.separator();
             }
+            ui.menu_button(t("按级别筛选"), |ui| self.tag_menu(ui));
             self.more_menu(ui);
         });
         let rules_on = self.s.log_preset != LogPreset::None || self.s.rules.iter().any(|r| r.on);
@@ -3501,7 +3452,7 @@ impl App {
 
     // ------------------------------------------------------------ 命令栏
 
-    fn command_editor(&mut self, ui: &mut egui::Ui, send_id: egui::Id, focused: bool, w: f32) {
+    fn command_editor(&mut self, ui: &mut egui::Ui, send_id: egui::Id, focused: bool, w: f32, hint_area: Rect) {
         if focused {
             let enter = if self.s.multiline { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE };
             crate::keymap::mark_command_input(ui.ctx(), send_id, enter);
@@ -3523,11 +3474,12 @@ impl App {
         }
         let id = send_id;
         // AT 指令提示：输入 AT 开头时弹出候选，↑↓ 选择、Tab 补全
-        let at = if focused && !self.s.hex_send && !self.s.multiline {
-            atcmds::matches(&self.send_text, 7)
-        } else {
-            vec![]
-        };
+        let dismiss = send_id.with("dismiss-completion");
+        if focused && ui.input(|i| i.key_pressed(Key::Escape)) {
+            ui.data_mut(|d| d.insert_temp(dismiss, true));
+        }
+        let show_hints = focused && !self.s.hex_send && !self.s.multiline && hint_area.height() >= 62. && hint_area.width() >= 132. && !ui.data(|d| d.get_temp::<bool>(dismiss).unwrap_or(false));
+        let at = if show_hints { atcmds::matches(&self.send_text, 7) } else { vec![] };
         if at.is_empty() {
             self.at_sel = 0;
         } else {
@@ -3557,15 +3509,23 @@ impl App {
         let r = if self.s.multiline {
             // Enter 换行，Ctrl+Enter 发送
             let send_now = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
-            let r = ui.add(
-                egui::TextEdit::multiline(&mut self.send_text)
-                    .id(id)
-                    .frame(false)
-                    .hint_text(RichText::new(t("多行输入：Enter 换行，Ctrl+Enter 发送")).color(TEXT3()))
-                    .desired_width(w)
-                    .desired_rows(3)
-                    .font(font),
-            );
+            let r = egui::ScrollArea::vertical()
+                .id_salt(send_id.with("multiline"))
+                .min_scrolled_height(1.)
+                .max_width(w)
+                .max_height(80.)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.send_text)
+                            .id(id)
+                            .frame(false)
+                            .hint_text(RichText::new(t("多行输入：Enter 换行，Ctrl+Enter 发送")).color(TEXT3()))
+                            .desired_width(w)
+                            .desired_rows(3)
+                            .font(font),
+                    )
+                })
+                .inner;
             if send_now {
                 self.send_input(false);
             }
@@ -3591,11 +3551,14 @@ impl App {
             r.request_focus();
             self.focus_send = false;
         }
-        if !at.is_empty() {
-            self.at_popup(ui, r.rect, &at);
-        } else if focused && !self.s.hex_send {
-            if let Some(d) = atcmds::describe(&self.send_text) {
-                self.at_popup(ui, r.rect, &[("", d)]);
+        if r.changed() || !r.has_focus() {
+            ui.data_mut(|d| d.remove::<bool>(dismiss));
+        }
+        if show_hints && r.has_focus() && !ui.memory(|m| m.any_popup_open()) {
+            if !at.is_empty() {
+                self.at_popup(ui, r.rect, hint_area, &at);
+            } else if let Some(d) = atcmds::describe(&self.send_text) {
+                self.at_popup(ui, r.rect, hint_area, &[("", d)]);
             }
         }
         if r.has_focus() && !self.s.multiline && at.is_empty() {
@@ -3623,7 +3586,7 @@ impl App {
         }
     }
 
-    fn command_bar(&mut self, ui: &mut egui::Ui) {
+    fn command_bar(&mut self, ui: &mut egui::Ui, hint_area: Rect) {
         let send_id = ui.make_persistent_id("send");
         let focused = ui.memory(|m| m.has_focus(send_id));
         let can_send = self.can_send();
@@ -3639,21 +3602,46 @@ impl App {
                 bottom: 5,
             })
             .surface(ui, focused, |ui| {
-                let stacked = ui.available_width() < 260.0;
+                let slim = ui.available_width() < 820.;
+                let stacked = ui.available_width() < 410.;
                 ui.horizontal_wrapped(|ui| {
-                    self.send_preview_menu(ui);
-                    // 窄窗口只留换行符、HEX 和发送
+                    if slim {
+                        if self.repeat && ui.button(RichText::new(t("停止")).color(WARN())).on_hover_text(t("停止定时发送")).clicked() {
+                            self.repeat = false;
+                        }
+                        let menu = if ui.available_width() >= 460. { t("发送选项") } else { "⋯" };
+                        ui.menu_button(menu, |ui| {
+                            ui.set_min_width(190.);
+                            self.send_preview_menu(ui);
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut self.repeat, t("定时")).changed() {
+                                    self.last_repeat = Instant::now() - Duration::from_secs(3600);
+                                }
+                                ui.add(egui::DragValue::new(&mut self.s.repeat_ms).range(10..=3_600_000).suffix(" ms"));
+                            });
+                            ui.checkbox(&mut self.s.multiline, t("多行输入"));
+                            if self.s.multiline {
+                                ui.checkbox(&mut self.s.line_by_line, t("逐行"));
+                            }
+                            if self.s.hex_send {
+                                check_combo(ui, &mut self.s.send_check);
+                            }
+                        })
+                        .response
+                        .on_hover_text(t("发送选项"));
+                    } else {
+                        self.send_preview_menu(ui);
+                    }
                     let available = ui.available_size_before_wrap().x;
-                    let slim = available < 640.0;
                     let right_w = if stacked {
                         8.0
                     } else if slim {
-                        190.0
+                        223.0
                     } else {
-                        360.0
+                        580.0
                     };
                     let w = (available - right_w + if self.s.transport == Transport::Mqtt && !stacked { 60. } else { 0. }).max(48.0);
-                    self.command_editor(ui, send_id, focused, w);
+                    self.command_editor(ui, send_id, focused, w, hint_area);
                     if stacked {
                         ui.end_row();
                     }
@@ -3841,16 +3829,25 @@ impl App {
     }
 
     /// 命令栏上方的 AT 指令候选列表
-    fn at_popup(&self, ui: &egui::Ui, anchor: Rect, items: &[(&str, &str)]) {
+    fn at_popup(&self, ui: &egui::Ui, anchor: Rect, area: Rect, items: &[(&str, &str)]) {
+        // Keep completion above the whole sender and inside this session. A
+        // short log shows a moving slice around the keyboard selection.
+        let rows = (((area.height() - 42.) / 28.) as usize).clamp(1, items.len());
+        let start = self.at_sel.saturating_sub(rows / 2).min(items.len() - rows);
+        let width = (area.width() - 24.).min(376.);
         egui::Area::new(ui.make_persistent_id("at_popup"))
             .order(egui::Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
-            .fixed_pos(anchor.left_top() - vec2(4.0, 10.0))
+            .fixed_pos(pos2((anchor.left() - 4.).min(area.right() - width - 20.), area.bottom()))
+            .constrain_to(area)
             .interactable(false)
             .show(ui.ctx(), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(area));
+                ui.spacing_mut().item_spacing.y = 2.;
+                ui.spacing_mut().interact_size.y = 18.;
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(300.0);
-                    for (i, (cmd, desc)) in items.iter().enumerate() {
+                    ui.set_width(width);
+                    for (i, (cmd, desc)) in items.iter().enumerate().skip(start).take(rows) {
                         let on = i == self.at_sel && !cmd.is_empty();
                         egui::Frame::new()
                             .fill(if on { ACCENT().gamma_multiply(0.12) } else { Color32::TRANSPARENT })
@@ -3862,7 +3859,7 @@ impl App {
                                     if !cmd.is_empty() {
                                         ui.label(RichText::new(*cmd).font(FontId::new(12.5, FontFamily::Monospace)).color(if on { ACCENT() } else { TEXT() }));
                                     }
-                                    ui.label(RichText::new(*desc).size(12.0).color(TEXT2()));
+                                    ui.add(egui::Label::new(RichText::new(*desc).size(12.0).color(TEXT2())).truncate());
                                 });
                             });
                     }
@@ -3917,7 +3914,7 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let narrow = ui.available_width() < 620.0;
+            let narrow = ui.available_width() < 810.0;
             let (col, text) = if self.autobaud.is_some() {
                 (ACCENT(), t("正在识别波特率").to_string())
             } else if let Some(p) = &self.connected {
@@ -3971,7 +3968,7 @@ impl App {
                     .on_hover_text(&text);
             }
             let classic = self.page == Page::Debug && self.s.simple_serial;
-            if !classic && (self.conn.is_some() || self.rx_bytes != 0 || self.tx_bytes != 0) {
+            if !narrow && !classic && (self.conn.is_some() || self.rx_bytes != 0 || self.tx_bytes != 0) {
                 ui.label(
                     RichText::new(format!("RX {}   TX {}", human_bytes(self.rx_bytes), human_bytes(self.tx_bytes)))
                         .monospace()
@@ -3979,7 +3976,7 @@ impl App {
                         .color(TEXT2()),
                 );
             }
-            if self.paused {
+            if self.paused && ui.available_width() > 320. {
                 ui.label(RichText::new(tf("已暂停，缓冲 {}", &[&human_bytes(self.pause_buf.len() as u64)])).small().color(WARN()));
             }
             if let Some(p) = self.buf.recording_path() {
@@ -4016,9 +4013,9 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.work_status(ui);
                 let br = self.code.branch();
-                if !narrow && !br.is_empty() {
+                if !narrow && !br.is_empty() && ui.available_width() > 170. {
                     let r = ui
-                        .add(egui::Label::new(RichText::new(br).small().color(TEXT3())).sense(Sense::click()))
+                        .add(egui::Label::new(RichText::new(truncate(&br, 24)).small().color(TEXT3())).truncate().sense(Sense::click()))
                         .on_hover_text(t("当前 Git 分支，点击打开 Git 页"));
                     let (ir, _) = ui.allocate_exact_size(vec2(11.0, 11.0), Sense::hover());
                     draw_icon(ui.painter(), ir, Icon::Branch, TEXT3());
@@ -4030,6 +4027,9 @@ impl App {
                     if let Some(p) = self.km.pending() {
                         ui.label(RichText::new(tf("已按下 {}，等待第二个按键…", &[&p])).small().color(ACCENT()));
                     }
+                }
+                if ui.available_width() < 92. {
+                    return;
                 }
                 let r = ui
                     .add(egui::Label::new(RichText::new(tf("{} 行", &[&group_digits(self.buf.lines.len() as u64)])).small().color(TEXT3())).sense(Sense::click()))
@@ -4195,7 +4195,7 @@ impl App {
                     (t("已连接，等待数据"), t("设备有输出时会实时显示在这里"))
                 } else if self.s.transport == Transport::Serial && self.ports.is_empty() {
                     (t("未发现串口"), t("插入 USB 转串口适配器后，在「设备」中选择端口"))
-                } else if self.compact_header {
+                } else if self.debug_narrow {
                     (t("准备就绪"), t("在上方选好连接，点「连接」"))
                 } else if self.s.transport != Transport::Serial {
                     (t("准备就绪"), t("左侧填好地址，点「连接」"))
@@ -4262,6 +4262,7 @@ impl App {
         let mut clicked: Option<u64> = None;
         let mut ctx_copy: Option<String> = None;
         let mut ctx_cmd: Option<u8> = None;
+        let mut diagnose = None;
         let mut ctx_copy_line: Option<String> = None;
         let mut ctx_mark: Option<u64> = None;
         let mut ctx_trigger: Option<String> = None;
@@ -4554,6 +4555,15 @@ impl App {
                         ctx_cmd = Some(2);
                         ui.close_menu();
                     }
+                    if menu_item(ui, t("日志诊断 · 查看事件与原始字节"), "AI") {
+                        diagnose = Some(id);
+                        ui.close_menu();
+                    }
+                    if menu_item(ui, t("故障追溯 · 关联代码与 Git"), "AI") {
+                        ctx_cmd = Some(if has_sel { 6 } else { 7 });
+                        ctx_copy_line = Some(l.plain.clone());
+                        ui.close_menu();
+                    }
                     if menu_item(ui, t("复制此行"), "") {
                         ctx_copy = Some(if self.s.copy_ts { format_line(l, self.s.view) } else { l.plain.clone() });
                         ui.close_menu();
@@ -4663,10 +4673,25 @@ impl App {
             self.sel = None;
             self.tsel = Some(TSel { a: (id, a), b: (id, b), drag: false });
         }
+        if let Some(id) = diagnose {
+            self.diagnose_row(id);
+        }
         match ctx_cmd {
             Some(1) => self.copy_selection(ui.ctx(), false),
             Some(2) => self.copy_selection(ui.ctx(), true),
             Some(3) => self.select_all(),
+            Some(6) | Some(7) => {
+                let selected = if ctx_cmd == Some(7) {
+                    None
+                } else if self.tsel.is_some() {
+                    self.tsel_text(false)
+                } else {
+                    self.selected_text(false)
+                };
+                if let Some(text) = selected.filter(|s| !s.trim().is_empty()).or(ctx_copy_line) {
+                    self.studio_trace(text);
+                }
+            }
             Some(4) | Some(5) => {
                 let sel = if ctx_cmd == Some(5) {
                     None
@@ -4793,7 +4818,7 @@ impl App {
         use std::hash::{Hash, Hasher};
         let cells = ((rect.height() / 3.0) as usize).max(1);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (n, cells, self.buf.total(), self.buf.dropped, &self.search, self.s.min_level as u8, self.s.show_tx).hash(&mut h);
+        (n, cells, self.buf.total(), self.buf.dropped, &self.search, self.tag_state.selected, self.s.show_tx).hash(&mut h);
         let key = h.finish();
         let stale = self.ov.1.elapsed() > Duration::from_millis(if key == self.ov.0 { 2000 } else { 300 });
         if stale || self.ov.2.len() != cells {
@@ -5019,11 +5044,7 @@ impl App {
             t("点击下方终端区域开始输入")
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if self.compact_header && self.s.transport != Transport::Serial {
-                self.compact_protocol_panel(ui, DebugDrawer::Commands);
-            } else if !self.compact_header {
-                self.debug_panel_button(ui, DebugDrawer::Commands, narrow);
-            }
+            self.debug_panel_button(ui, DebugDrawer::Commands, narrow);
             ui.add_space(2.0);
             let (r, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
             ui.painter().vline(r.center().x, r.y_range(), st(1.0, LINE()));
@@ -5126,6 +5147,9 @@ impl App {
             false
         };
         let term_focused = ssh_terminal || self.shells.focused(ctx) || slot.is_some_and(|slot| self.with_session(slot, |app| app.s.terminal && ctx.memory(|m| m.has_focus(app.tv.id()))));
+        if self.tag_editor.is_some() {
+            return Vec::new();
+        }
         let mut acts = if self.prefs.recording_keys() || self.palette.is_some() || self.run_command_shortcut(ctx) {
             vec![]
         } else {
@@ -5167,11 +5191,11 @@ impl App {
                 Act::LogPause => self.toggle_pause(),
                 Act::LogSelectAll => self.select_all(),
                 Act::FocusCmdBar => self.focus_send = true,
-                Act::ToggleSidebar => self.toggle_debug_panel(DebugDrawer::Devices, self.debug_narrow && !self.work.focus_side),
+                Act::ToggleSidebar => self.toggle_debug_panel(DebugDrawer::Devices, self.debug_narrow),
                 Act::ToggleCmdPanel if self.s.transport == Transport::Serial && (self.s.simple_serial || crate::preview::mode() == Some(crate::preview::Mode::Serial)) => {
                     self.classic_commands = !self.classic_commands
                 }
-                Act::ToggleCmdPanel => self.toggle_debug_panel(DebugDrawer::Commands, self.debug_narrow && !self.work.focus_side),
+                Act::ToggleCmdPanel => self.toggle_debug_panel(DebugDrawer::Commands, self.debug_narrow),
                 Act::LogMarker => self.insert_marker(),
                 Act::LogBookmark => {
                     let id = self.sel.map(|s| s.1).unwrap_or(self.buf.total().saturating_sub(1));
@@ -5355,12 +5379,12 @@ impl App {
 
     fn debug_view(&mut self, ui: &mut egui::Ui, compact: bool, fixed_serial: bool) {
         let salt = ui.id();
-        let narrow = !compact && ui.available_width() < 860.0;
-        if !compact {
-            self.debug_narrow = narrow;
-            if !narrow {
-                self.debug_drawer = None;
-            }
+        let area = ui.available_rect_before_wrap();
+        let narrow = compact || area.width() < 860.0;
+        self.debug_narrow = narrow;
+        self.compact_header = compact;
+        if !narrow {
+            self.debug_drawer = None;
         }
         if !compact && !narrow {
             let commands_min = if self.s.commands_open() && !self.s.api_mode { 220.0 } else { 0.0 };
@@ -5382,7 +5406,7 @@ impl App {
         if self.s.api_mode {
             if narrow {
                 egui::TopBottomPanel::top(salt.with("api-header")).show_inside(ui, |ui| self.debug_panel_button(ui, DebugDrawer::Devices, true));
-                self.show_debug_drawer(ui, salt);
+                self.show_debug_drawer(ui, salt, area);
             }
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin {
@@ -5415,7 +5439,6 @@ impl App {
                 .and_then(|r| r.inner);
             self.handle_dock_action(action);
         }
-        self.compact_header = compact;
         egui::TopBottomPanel::top(salt.with("header"))
             .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin {
                 left: 12,
@@ -5424,11 +5447,12 @@ impl App {
                 bottom: 8,
             }))
             .show_separator_line(true)
-            .show_inside(ui, |ui| self.header(ui, narrow, fixed_serial));
+            .show_inside(ui, |ui| self.header(ui, narrow));
         if narrow {
-            self.show_debug_drawer(ui, salt);
+            self.show_debug_drawer(ui, salt, area);
         }
         if !self.s.terminal || self.s.transport == Transport::Mqtt {
+            let mut hint_area = ui.available_rect_before_wrap();
             egui::TopBottomPanel::bottom(salt.with("cmd"))
                 .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin {
                     left: 12,
@@ -5442,7 +5466,8 @@ impl App {
                         self.mqtt_publish_bar(ui);
                     }
                     if !self.s.terminal {
-                        self.command_bar(ui);
+                        hint_area.max.y = ui.max_rect().top() - 12.;
+                        self.command_bar(ui, hint_area);
                     }
                 });
         }
@@ -5468,25 +5493,33 @@ impl App {
             });
     }
 
-    fn show_debug_drawer(&mut self, ui: &egui::Ui, salt: egui::Id) {
+    fn show_debug_drawer(&mut self, ui: &egui::Ui, salt: egui::Id, area: Rect) {
         let Some(drawer) = self.debug_drawer else { return };
         let ctx = ui.ctx();
-        let screen = ctx.screen_rect();
-        let top = ui.available_rect_before_wrap().top() + 4.0;
-        let size = vec2(320.0, (screen.bottom() - top - 44.0).clamp(180.0, 580.0));
+        let focused = self.work.detached || self.work.rect.is_none() || self.work.side_maximized || self.work.focus_side == self.compact_header;
+        if focused && !ctx.memory(|m| m.any_popup_open() || m.top_modal_layer().is_some()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.debug_drawer = None;
+            return;
+        }
+        let width = (area.width() - 30.).clamp(160., 320.);
+        let height = (area.height() - 118.).clamp(100., 560.);
         let (title, x) = match drawer {
-            DebugDrawer::Devices => (t("设备"), screen.left() + 58.0),
-            DebugDrawer::Commands => (t("快捷命令面板"), screen.right() - size.x - 28.0),
+            DebugDrawer::Devices => (if self.s.transport == Transport::Serial { t("设备") } else { t("配置") }, area.left() + 6.),
+            DebugDrawer::Commands => (t("快捷命令面板"), area.right() - width - 22.),
         };
         let mut open = true;
         let mut action = None;
         egui::Window::new(title)
-            .id(salt.with(("drawer", drawer)))
-            .fixed_pos(pos2(x, top))
-            .fixed_size(size)
+            .id(salt.with(("drawer", self.session_slot, drawer)))
+            .fixed_pos(pos2(x, area.top() + 48.))
+            .constrain_to(area)
+            .fixed_size(vec2(width, height))
             .collapsible(false)
             .open(&mut open)
             .show(ctx, |ui| match drawer {
+                DebugDrawer::Devices if self.s.transport != Transport::Serial => {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.protocol_controls(ui));
+                }
                 DebugDrawer::Devices => self.sidebar(ui),
                 DebugDrawer::Commands => action = self.dock_ui(ui),
             });
@@ -5530,6 +5563,7 @@ impl App {
     fn set_page(&mut self, p: Page) {
         self.tb.catalog_open = false;
         self.work.side_maximized = false;
+        self.work.focus_side = false;
         if self.page == p {
             return;
         }
@@ -5649,6 +5683,7 @@ impl App {
             .show_separator_line(true)
             .show(ctx, |ui| self.status_bar(ui));
         self.ai_ui(ctx);
+        self.studio_ui(ctx);
         if self.tour.is_none() {
             self.shell_menu_notice(ctx);
             self.telemetry_notice(ctx);
@@ -5734,17 +5769,22 @@ impl App {
     fn activity_bar(&mut self, ctx: &egui::Context) {
         let bar = egui::SidePanel::left("activity")
             .frame(egui::Frame::new().fill(BG0()).inner_margin(egui::Margin { left: 0, right: 0, top: 8, bottom: 8 }))
-            .exact_width(ACTIVITY_WIDTH)
+            .exact_width(density().rail_width())
             .resizable(false)
             .show_separator_line(true)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 rail_wash(ui);
                 let footer_rows = if matches!(self.upd, Upd::Idle) { 3.0 } else { 4.0 };
-                let nav_height = (ui.available_height() - footer_rows * (ACTIVITY_ROW_HEIGHT + ui.spacing().item_spacing.y)).max(1.0);
-                egui::ScrollArea::vertical()
+                let nav_height = (ui.available_height() - footer_rows * (density().rail_height() + ui.spacing().item_spacing.y)).max(1.0);
+                let arrow_height = ui.spacing().interact_size.y.max(24.);
+                let arrow_row = arrow_height + ui.spacing().item_spacing.y;
+                let hint_id = ui.make_persistent_id("navigation-overflow");
+                let overflow = ui.data(|d| d.get_temp::<bool>(hint_id)).unwrap_or(false);
+                let mut nav = egui::ScrollArea::vertical()
                     .id_salt("workspace-navigation")
-                    .max_height(nav_height)
+                    .min_scrolled_height(1.)
+                    .max_height((nav_height - if overflow { arrow_row } else { 0. }).max(1.))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let logo = activity_item(ui, &format!("QCCOM  ·  {}", t("独立运行")), false, None, |p, center, _| {
@@ -5772,6 +5812,9 @@ impl App {
                             (Pane::Compare, Icon::Compare, t("比较"), t("比较与合并：文件夹、文本、十六进制、三方合并")),
                         ] {
                             self.activity_page(ui, pane, icon, name, tip);
+                        }
+                        if activity_label(ui, Icon::Relations, "AI", t("研发助手 · 故障追溯、现场快照和电脑操作"), self.studio.open, None).clicked() {
+                            self.studio.open = !self.studio.open;
                         }
                         let catalog = self.tb.catalog_open;
                         let entry = activity_label(ui, Icon::Toolbox, t("工具箱"), &self.tools_tip(), catalog, None);
@@ -5803,6 +5846,28 @@ impl App {
                             }
                         }
                     });
+                let needs_scroll = nav.content_size.y > nav_height + 0.5;
+                if needs_scroll != overflow {
+                    ui.data_mut(|d| d.insert_temp(hint_id, needs_scroll));
+                    ui.ctx().request_repaint();
+                }
+                if overflow && needs_scroll {
+                    let max = (nav.content_size.y - nav.inner_rect.height()).max(0.);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        ui.spacing_mut().button_padding = vec2(2., 2.);
+                        let size = vec2((density().rail_width() - 6.) / 2., arrow_height);
+                        ui.add_space(2.);
+                        for (arrow, tip, dir, enabled) in [("↑", t("上移"), -1., nav.state.offset.y > 0.5), ("↓", t("下移"), 1., nav.state.offset.y + 0.5 < max)] {
+                            let button = egui::Button::new(RichText::new(arrow).size(14.)).min_size(size);
+                            if ui.add_enabled(enabled, button).on_hover_text(tip).clicked() {
+                                nav.state.offset.y = (nav.state.offset.y + dir * nav.inner_rect.height() * 0.85).clamp(0., max);
+                                nav.state.store(ui.ctx(), nav.id);
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    });
+                }
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                     // 齿轮：设置、命令面板、主题、语言等不常用入口都收在这里
                     let r = activity_button(ui, Icon::Gear, t("管理"), self.page == Page::Settings, None);
@@ -5844,6 +5909,15 @@ impl App {
                                     }
                                 }
                             });
+                        });
+                        ui.menu_button(t("界面密度"), |ui| {
+                            for mode in Density::ALL {
+                                if ui.selectable_label(self.s.density == mode, mode.label()).on_hover_text(mode.hint()).clicked() {
+                                    self.s.density = mode;
+                                    self.refresh_density(ui.ctx());
+                                    ui.close_menu();
+                                }
+                            }
                         });
                         ui.menu_button(format!("{}  ·  Language", t("界面语言")), |ui| {
                             ui.set_min_width(180.0);
@@ -5914,9 +5988,22 @@ impl App {
         }
     }
 
+    fn active_rail_pane(&self) -> Option<Pane> {
+        if self.tb.catalog_open {
+            return None;
+        }
+        if self.work.side_maximized || (self.work.tabbed && self.work.focus_side) {
+            return self.side_pane().map(|pane| match pane {
+                Pane::Serial(_) => Pane::Debug,
+                other => other,
+            });
+        }
+        self.main_pane()
+    }
+
     fn activity_page(&mut self, ui: &mut egui::Ui, pane: Pane, icon: Icon, name: &str, tip: &str) {
         let dot = (pane == Pane::Debug && self.slot_online(0)).then_some(OK());
-        let r = activity_label(ui, icon, name, tip, !self.tb.catalog_open && self.main_pane() == Some(pane), dot);
+        let r = activity_label(ui, icon, name, tip, self.active_rail_pane() == Some(pane), dot);
         self.activity_route(ui, &r, pane);
         r.context_menu(|ui| {
             match pane {
@@ -5938,8 +6025,10 @@ impl App {
         let (name, desc) = toolbox::tool_text(tool);
         let mark = toolbox::tool_mark(tool);
         let tip = format!("{name}\n{desc}");
-        let r = activity_item(ui, &tip, !self.tb.catalog_open && self.main_pane() == Some(pane), dot, |p, center, color| {
-            if built_in {
+        let r = activity_item(ui, &tip, self.active_rail_pane() == Some(pane), dot, |p, center, color| {
+            if built_in && density() == Density::Immersive {
+                protocol_icon(p, center, tool, color);
+            } else if built_in {
                 protocol_icon(p, center - vec2(0., 7.), tool, color);
                 p.text(center + vec2(0., 9.), Align2::CENTER_CENTER, mark, FontId::new(10.5, bold()), color);
             } else {
@@ -5966,7 +6055,7 @@ impl App {
     }
 
     fn activity_route(&mut self, ui: &mut egui::Ui, r: &egui::Response, pane: Pane) {
-        if !self.tb.catalog_open && self.main_pane() == Some(pane) {
+        if self.active_rail_pane() == Some(pane) {
             let key = egui::Id::new("active-rail-pane");
             if ui.data(|d| d.get_temp::<Pane>(key)) != Some(pane) {
                 r.scroll_to_me(None);
@@ -5979,7 +6068,14 @@ impl App {
         if r.clicked() {
             self.tb.catalog_open = false;
             self.nav_manual();
-            self.goto_pane(pane);
+            // Selecting a docked tab from the rail must not swap the workspace.
+            if let Some(i) = self.work.tabs.iter().position(|&tab| tab == pane).filter(|_| self.work.tabbed && !self.work.detached) {
+                self.select_side_tab(i);
+                self.work.focus_side = true;
+                self.work.serial_devices_side = self.serial_split_active();
+            } else {
+                self.goto_pane(pane);
+            }
         }
         if r.middle_clicked() && self.main_pane() != Some(pane) {
             self.open_side(pane, self.fit_pos(None).or(Some(work::DockPos::Bottom)), true);
@@ -6256,9 +6352,6 @@ impl App {
     }
 }
 
-const ACTIVITY_WIDTH: f32 = 62.0;
-const ACTIVITY_ROW_HEIGHT: f32 = 36.0;
-
 fn protocol_icon(p: &egui::Painter, c: egui::Pos2, tool: toolbox::Tool, color: Color32) {
     use toolbox::Tool;
     let pen = st(1.4, color);
@@ -6286,6 +6379,10 @@ fn protocol_icon(p: &egui::Painter, c: egui::Pos2, tool: toolbox::Tool, color: C
 
 fn activity_label(ui: &mut egui::Ui, icon: Icon, name: &str, tip: &str, active: bool, dot: Option<Color32>) -> egui::Response {
     activity_item(ui, tip, active, dot, |p, center, color| {
+        if density() == Density::Immersive {
+            draw_icon(p, Rect::from_center_size(center, vec2(19., 19.)), icon, color);
+            return;
+        }
         draw_icon(p, Rect::from_center_size(center - vec2(0.0, 7.0), vec2(15.0, 15.0)), icon, color);
         p.text(center + vec2(0.0, 8.0), Align2::CENTER_CENTER, name, FontId::proportional(10.5), color);
     })
@@ -6298,9 +6395,9 @@ fn activity_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool, dot: 
 }
 
 fn activity_item(ui: &mut egui::Ui, tip: &str, active: bool, dot: Option<Color32>, draw: impl FnOnce(&egui::Painter, egui::Pos2, Color32)) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ACTIVITY_WIDTH, ACTIVITY_ROW_HEIGHT), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(vec2(density().rail_width(), density().rail_height()), Sense::click_and_drag());
     let p = ui.painter();
-    let hot = ui.ctx().animate_bool_with_time(resp.id.with("nav-hover"), resp.hovered(), 0.11);
+    let hot = transition(ui.ctx(), resp.id.with("nav-hover"), resp.hovered());
     let down = resp.is_pointer_button_down_on();
     if active {
         p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, rect.height() - 12.0)), 1.5, ACCENT());
@@ -6320,9 +6417,9 @@ fn activity_item(ui: &mut egui::Ui, tip: &str, active: bool, dot: Option<Color32
     }
     let c = if active { ACCENT() } else { TEXT3().lerp_to_gamma(TEXT(), hot) };
     if resp.has_focus() {
-        p.rect_stroke(rect.shrink2(vec2(5.0, 1.0)), R_CARD, st(1.5, ACCENT()), egui::StrokeKind::Inside);
+        focus_ring(ui, rect.shrink2(vec2(5., 1.)), 9., ACCENT());
     }
-    draw(p, rect.center() + vec2(0., if down { 1. } else { 0. }), c);
+    draw(p, rect.center() + vec2(0., if down && !reduced_motion() { 1. } else { 0. }), c);
     if let Some(d) = dot {
         let at = pos2(rect.right() - 9.0, rect.top() + 6.0);
         p.circle(at, 3.5, d, st(2.0, BG0()));
@@ -6474,11 +6571,15 @@ impl eframe::App for App {
             eprintln!("Recording write failed on exit: {e}");
         }
         self.close_all_sessions();
+        self.drain_raw_capture();
+        self.studio.capture.shutdown();
+        self.studio.capture.finish_gap();
         self.finish_recordings();
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let _watch = crate::diagnostics::ui_frame(ctx.input(|i| i.focused && i.viewport().minimized != Some(true)));
+        let started = self.frame_times.begin(ctx, frame, crate::preview::is_workbench() && self.page != Page::Settings);
         if crate::diagnostics::recovered_stall() {
             self.tv.cancel_preedit();
             self.toast(t("检测到界面长时间未响应，已尝试保存本地故障诊断。"), WARN());
@@ -6546,7 +6647,7 @@ impl eframe::App for App {
         } else {
             self.main_pane()
         };
-        let acts = if guiding || self.gitv.inspecting() {
+        let acts = if guiding || self.gitv.inspecting() || self.studio.editing(ctx) {
             Vec::new()
         } else {
             self.route_command_recording(ctx);
@@ -6559,6 +6660,7 @@ impl eframe::App for App {
         if crate::preview::is_workbench() {
             self.activity_status(ctx);
         } else {
+            self.studio_ui(ctx);
             self.send_button_dialog(ctx);
         }
         self.ssh_poll();
@@ -6592,13 +6694,13 @@ impl eframe::App for App {
         // 副页面先占位置，主页面填剩下的
         self.work.serial_tab_rect = None;
         self.work.serial_device_rect = None;
-        let side_full = self.work.side_maximized && !self.work.detached && self.side_pane().is_some();
+
         if self.tb.catalog_open {
             self.work.rect = None;
             self.work.main_rect = None;
             self.toolbox_catalog(ctx);
         } else {
-            self.dock_panel(ctx, &side_acts);
+            let side_full = self.dock_panel(ctx, &side_acts);
             self.work.main_rect = (!side_full).then(|| ctx.available_rect());
             if !side_full {
                 match self.page {
@@ -6735,6 +6837,7 @@ impl eframe::App for App {
         if frame.storage().is_some() {
             self.track_work_layout(ctx);
         }
+        self.frame_times.end(started);
     }
 }
 
@@ -7079,7 +7182,7 @@ pub(crate) fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         *on = !*on;
         resp.mark_changed();
     }
-    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+    let t = transition(ui.ctx(), resp.id, *on);
     let p = ui.painter();
     let bg = lerp_color(BG0(), ACCENT(), t);
     if resp.has_focus() || resp.hovered() {
@@ -7485,7 +7588,7 @@ fn drop_pointer(ctx: &egui::Context) -> Option<egui::Pos2> {
 
 pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, keys: &str) -> bool {
     let w = ui.available_width().max(200.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, density().row_height()), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
         if glass_enabled() {
@@ -7495,7 +7598,7 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, keys: &str) -> bool {
         }
     }
     if resp.has_focus() {
-        p.rect_stroke(rect, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
+        focus_ring(ui, rect, 6., ACCENT());
     }
     let shortcut = p.layout_no_wrap(keys.into(), FontId::new(11.5, FontFamily::Monospace), TEXT3());
     let mut title = LayoutJob::simple_singleline(text.into(), FontId::proportional(13.), TEXT());
@@ -7512,10 +7615,10 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, keys: &str) -> bool {
 }
 
 pub(crate) fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(density().icon_size(), Sense::click());
     let p = ui.painter();
     let on = if icon == Icon::Record { ERR() } else { ACCENT() };
-    let hot = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.10);
+    let hot = transition(ui.ctx(), resp.id.with("hover"), resp.hovered());
     if hot > 0. || active {
         let down = resp.is_pointer_button_down_on();
         let fill = if active {
@@ -7533,7 +7636,7 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool
         }
     }
     if resp.has_focus() {
-        p.rect_stroke(rect, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
+        focus_ring(ui, rect, 6., ACCENT());
     }
     let c = if active {
         on
@@ -7542,7 +7645,7 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool
     } else {
         TEXT2()
     };
-    let offset = if resp.is_pointer_button_down_on() { vec2(0., 1.) } else { vec2(0., 0.) };
+    let offset = if resp.is_pointer_button_down_on() && !reduced_motion() { vec2(0., 1.) } else { vec2(0., 0.) };
     draw_icon(p, Rect::from_center_size(rect.center() + offset, vec2(16.0, 16.0)), icon, c);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, resp.enabled(), active, tip));
     if resp.hovered() {
@@ -7560,41 +7663,21 @@ pub(crate) fn toggle_chip(ui: &mut egui::Ui, v: &mut bool, text: &str, tip: &str
         .min_size(vec2(0.0, 26.0));
     let r = ui.add(b);
     let clicked = r.clicked();
-    if r.hovered() || r.has_focus() {
-        ui.painter()
-            .rect_stroke(r.rect, 5., st(1., ACCENT().gamma_multiply(if r.has_focus() { 1. } else { 0.65 })), egui::StrokeKind::Inside);
+    if r.has_focus() {
+        focus_ring(ui, r.rect, 5., ACCENT());
+    } else if r.hovered() {
+        ui.painter().rect_stroke(
+            snap_rect(ui.painter(), r.rect),
+            5.,
+            st(pixel_width(ui.painter(), 1.), ACCENT().gamma_multiply(0.65)),
+            egui::StrokeKind::Inside,
+        );
     }
     r.on_hover_text(tip);
     if clicked {
         *v = !*v;
     }
     clicked
-}
-
-fn level_pill(ui: &mut egui::Ui, name: &str, n: u64, col: Color32, on: bool) -> egui::Response {
-    let font = FontId::new(11.0, mono_bold());
-    let num = FontId::new(11.0, FontFamily::Monospace);
-    let ns = compact(n);
-    let gw = ui.fonts(|f| f.layout_no_wrap(name.to_string(), font.clone(), TEXT()).size().x);
-    let nw = ui.fonts(|f| f.layout_no_wrap(ns.clone(), num.clone(), TEXT()).size().x);
-    let (rect, resp) = ui.allocate_exact_size(vec2(gw + nw + 28.0, 26.0), Sense::click());
-    let p = ui.painter();
-    let hov = resp.hovered();
-    let fill = if on {
-        col.gamma_multiply(0.14)
-    } else if hov {
-        BG3()
-    } else {
-        BG2()
-    };
-    p.rect(rect, CornerRadius::same(5), fill, st(1.0, if on { col.gamma_multiply(0.5) } else { LINE() }), egui::StrokeKind::Inside);
-    p.circle_filled(pos2(rect.left() + 10.0, rect.center().y), 3.0, col);
-    p.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, name, font, if on { col } else { TEXT2() });
-    p.text(pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, ns, num, if n > 0 { TEXT() } else { TEXT3() });
-    if hov {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
 }
 
 pub(crate) fn pill(ui: &mut egui::Ui, text: &str, col: Color32) {
@@ -7693,13 +7776,15 @@ pub(crate) fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts:
         let resp = ui.interact(r, ui.id().with(("tab", i, name)), Sense::click());
         let on = *v == *o;
         let p = ui.painter();
+        let hot = transition(ui.ctx(), resp.id.with("tab-hover"), resp.hovered() && enabled);
         if on {
-            p.rect(r, 5., BG2().lerp_to_gamma(ACCENT(), 0.12), st(1., LINE_HI().lerp_to_gamma(ACCENT(), 0.34)), egui::StrokeKind::Inside);
-        } else if resp.hovered() && enabled {
-            p.rect_filled(r, CornerRadius::same(5), tint(16));
+            let base = BG2().lerp_to_gamma(ACCENT(), 0.07 + 0.035 * hot);
+            glass_surface(p, r, 5., base, true);
+        } else if hot > 0. {
+            p.rect_filled(snap_rect(p, r), CornerRadius::same(5), tint(16).gamma_multiply(hot));
         }
         if resp.has_focus() {
-            p.rect_stroke(r, R_WIDGET, st(1.5, ACCENT()), egui::StrokeKind::Inside);
+            focus_ring(ui, r, 5., ACCENT());
         }
         let c = if on {
             TEXT()

@@ -93,7 +93,7 @@ pub(super) fn manual_palette() -> [Color32; MANUAL_COLOR_COUNT] {
     .map(|color| readable_highlight(color, BG0()))
 }
 
-fn readable_highlight(color: Color32, background: Color32) -> Color32 {
+pub(super) fn readable_highlight(color: Color32, background: Color32) -> Color32 {
     let target = if luminance(background) < 0.5 { Color32::WHITE } else { Color32::BLACK };
     // Evaluate against the same tinted background used by the log renderer.
     (0..20)
@@ -869,6 +869,7 @@ impl App {
     // ------------------------------------------------------------ 窗口
 
     pub(super) fn log_windows(&mut self, ctx: &egui::Context) {
+        self.log_tag_window(ctx);
         if self.wins.rules {
             self.rules_window(ctx);
         }
@@ -1128,6 +1129,10 @@ impl App {
         }
         if menu_item(ui, t("采集分析 · VOFA+ / CAN"), "") {
             self.open_lab();
+            ui.close_menu();
+        }
+        if menu_item(ui, t("研发助手 · 现场快照"), "") {
+            self.studio_snapshots();
             ui.close_menu();
         }
         if menu_item(ui, t("AI 连接 · MCP"), "") {

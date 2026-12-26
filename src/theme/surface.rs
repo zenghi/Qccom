@@ -49,7 +49,7 @@ impl Material {
     // Previews pass their own material without changing the active one, even temporarily.
     pub(crate) fn paint(self, painter: &Painter, r: Rect, radius: f32, base: Color32, active: bool) {
         if painter.clip_rect().intersects(r) {
-            painter.add(self.shape(pal(), r, radius, base, active));
+            painter.add(self.shape(pal(), snap_rect(painter, r), radius, base, active, pixel_width(painter, 1.)));
         }
     }
 }
@@ -143,18 +143,18 @@ fn brushed(r: Rect, radius: f32, p: &Palette, base: Color32, active: bool) -> Me
 }
 
 impl Material {
-    fn shape(self, p: &Palette, r: Rect, radius: f32, base: Color32, active: bool) -> Shape {
+    fn shape(self, p: &Palette, r: Rect, radius: f32, base: Color32, active: bool, edge_width: f32) -> Shape {
         if !r.is_positive() || !r.is_finite() {
             return Shape::Noop;
         }
         let radius = radius.clamp(0., r.width().min(r.height()) * 0.5);
         let base = if base.a() == 255 { base } else { p.bg2 };
         let line = if active { p.line_hi.lerp_to_gamma(p.accent, 0.45) } else { p.line };
-        let border = |color| Shape::rect_stroke(r, radius, st(1., color), StrokeKind::Inside);
+        let border = |color| Shape::rect_stroke(r, radius, st(edge_width, color), StrokeKind::Inside);
         let edge = r.width() > radius * 2. + 4. && r.height() > 6.;
         let mut shapes = Vec::with_capacity(3);
         match self {
-            Self::Flat => return egui::epaint::RectShape::new(r, radius, base, st(1., line), StrokeKind::Inside).into(),
+            Self::Flat => return egui::epaint::RectShape::new(r, radius, base, st(edge_width, line), StrokeKind::Inside).into(),
             Self::Satin | Self::Glass => {
                 let k = if self == Self::Satin { 0.53 } else { 1. };
                 let stroke = if active { line } else { p.line.lerp_to_gamma(p.line_hi, k * 0.38) };
@@ -163,8 +163,8 @@ impl Material {
                 if edge {
                     let highlight = Color32::from_white_alpha(((if p.light { 200. } else { 46. }) * k) as u8);
                     shapes.push(Shape::line_segment(
-                        [pos2(r.left() + radius, r.top() + 1.5), pos2(r.right() - radius, r.top() + 1.5)],
-                        st(1., highlight),
+                        [pos2(r.left() + radius, r.top() + edge_width * 1.5), pos2(r.right() - radius, r.top() + edge_width * 1.5)],
+                        st(edge_width, highlight),
                     ));
                 }
             }
@@ -183,7 +183,7 @@ impl Material {
                 )));
                 if r.height().min(r.width()) > 7. {
                     let rim = Color32::from_white_alpha(if p.light { 240 } else { 38 });
-                    shapes.push(Shape::rect_stroke(r.shrink(1.), (radius - 1.).max(0.), st(1.2, rim), StrokeKind::Inside));
+                    shapes.push(Shape::rect_stroke(r.shrink(edge_width), (radius - edge_width).max(0.), st(edge_width, rim), StrokeKind::Inside));
                 }
                 shapes.push(border(line));
             }
@@ -198,8 +198,8 @@ impl Material {
                 )));
                 shapes.push(border(if active { line } else { p.line.lerp_to_gamma(p.violet, 0.22) }));
                 if edge {
-                    let y = r.top() + 1.;
-                    let strip = Rect::from_min_max(pos2(r.left() + radius, y), pos2(r.right() - radius, y + 1.));
+                    let y = r.top() + edge_width;
+                    let strip = Rect::from_min_max(pos2(r.left() + radius, y), pos2(r.right() - radius, y + edge_width));
                     let glint = if active { 0.82 } else { 0.44 };
                     shapes.push(Shape::mesh(gradient(strip, 0., [a.lerp_to_gamma(p.accent, glint), b.lerp_to_gamma(p.violet, glint), b, a])));
                 }
@@ -234,7 +234,10 @@ impl SurfaceFrame for egui::Frame {
         let inner = add(&mut prepared.content_ui);
         let r = self.widget_rect(prepared.content_ui.min_rect());
         if ui.is_rect_visible(r) {
-            ui.painter().set(index, Material::current().shape(pal(), r, self.corner_radius.nw as f32, self.fill, active));
+            ui.painter().set(
+                index,
+                Material::current().shape(pal(), snap_rect(ui.painter(), r), self.corner_radius.nw as f32, self.fill, active, pixel_width(ui.painter(), 1.)),
+            );
         }
         egui::InnerResponse { inner, response: prepared.end(ui) }
     }
@@ -246,7 +249,7 @@ pub fn rail_wash(ui: &egui::Ui) {
     if material == Material::Flat {
         return;
     }
-    let r = ui.max_rect().expand2(egui::vec2(0., 8.));
+    let r = snap_rect(ui.painter(), ui.max_rect().expand2(egui::vec2(0., 8.)));
     if !r.is_positive() || !r.is_finite() {
         return;
     }
@@ -272,7 +275,8 @@ pub fn rail_wash(ui: &egui::Ui) {
             [base.lerp_to_gamma(p.accent, tint), base.lerp_to_gamma(p.ok, tint * 0.45), base.lerp_to_gamma(p.violet, tint), base]
         }
         Material::Ink => {
-            ui.painter().vline(r.right() - 0.5, r.y_range(), st(1., p.line_hi));
+            let w = pixel_width(ui.painter(), 1.);
+            ui.painter().vline(r.right() - w / 2., r.y_range(), st(w, p.line_hi));
             return;
         }
         Material::Flat => return,
@@ -318,7 +322,7 @@ mod tests {
                 for base in [p.bg0, p.bg1, p.bg2, p.bg3] {
                     let mut finishes = Vec::new();
                     for mode in Material::ALL {
-                        let shape = mode.shape(p, r, 7., base, active);
+                        let shape = mode.shape(p, r, 7., base, active, 1.);
                         let check = |color: Color32| {
                             assert_eq!(color.a(), 255);
                             assert!(contrast(luminance(p.text), luminance(color)) >= 4.5, "{name} {mode:?} {color:?}");

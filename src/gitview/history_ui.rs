@@ -12,11 +12,23 @@ pub(super) struct RefIndex {
     pub seen: Option<String>,
 }
 
-fn is_head(reference: &str) -> bool {
+pub(super) fn is_head(reference: &str) -> bool {
     reference == "HEAD" || reference.starts_with("HEAD -> ")
 }
 
 impl RefIndex {
+    pub fn refresh_indexed(&mut self, branches: &[Branch], commits: &[Commit], atlas: &atlas::State) {
+        if atlas.index.len() != commits.len() {
+            self.refresh_branches(branches, commits);
+            return;
+        }
+        self.remote = branches.iter().filter(|b| b.kind == RefKind::Remote).map(|b| b.name.clone()).collect();
+        self.head = match branches.iter().find(|b| b.head && !b.hash.is_empty()) {
+            Some(b) => atlas.index.get(&b.hash).copied(),
+            None => atlas.decorated_head,
+        };
+    }
+
     pub fn refresh_branches(&mut self, branches: &[Branch], commits: &[Commit]) {
         self.remote = branches.iter().filter(|b| b.kind == RefKind::Remote).map(|b| b.name.clone()).collect();
         self.locate_head(branches, commits);
@@ -122,15 +134,27 @@ impl<'a> RefChip<'a> {
 pub(super) struct HistoryLayout {
     pub height: f32,
     graph: f32,
+    first: usize,
     stacked: bool,
 }
 
 impl HistoryLayout {
+    fn capacity(&self) -> usize {
+        1 + ((self.graph - 30.) / 18.).floor() as usize
+    }
     pub fn new(width: f32, lanes: usize) -> Self {
-        let graph = (30. + lanes.saturating_sub(1) as f32 * LANE_W).min((width * 0.25).max(30.));
+        let graph = (43. + lanes.saturating_sub(1) as f32 * LANE_W).min((width * 0.25).max(34.));
         let stacked = width - graph < 560.;
         Self {
-            height: if stacked { 46. } else { 34. },
+            height: match (density(), stacked) {
+                (Density::Professional, true) => 44.,
+                (Density::Professional, false) => 32.,
+                (Density::Simple, true) => 56.,
+                (Density::Simple, false) => 46.,
+                (_, true) => 50.,
+                (_, false) => 40.,
+            },
+            first: 0,
             graph,
             stacked,
         }
@@ -143,23 +167,23 @@ impl HistoryLayout {
 pub(super) struct ScrollAnchor {
     pub offset_y: f32,
     row: f32,
-    hash: Option<egui::Id>,
+    hash: Option<String>,
 }
 
 impl ScrollAnchor {
     pub fn new(commits: &[Commit], offset_y: f32, height: f32) -> Self {
         let row = offset_y / height;
-        let hash = commits.get(row as usize).map(|c| egui::Id::new(&c.hash));
+        let hash = commits.get(row as usize).map(|c| c.hash.clone());
         Self { offset_y, row, hash }
     }
 
-    pub fn offset(&self, commits: &[Commit], height: f32) -> f32 {
+    pub fn offset(&self, view: &GitView, height: f32) -> f32 {
         let mut row = self.row;
         // At the top, show incoming commits immediately. Otherwise resolve by
         // identity only when the list has actually shifted underneath us.
-        if let Some(hash) = self.hash.filter(|_| row > 0.) {
-            if commits.get(row as usize).is_none_or(|c| egui::Id::new(&c.hash) != hash) {
-                if let Some(index) = commits.iter().position(|c| egui::Id::new(&c.hash) == hash) {
+        if let Some(hash) = self.hash.as_ref().filter(|_| row > 0.) {
+            if view.commits.get(row as usize).is_none_or(|c| &c.hash != hash) {
+                if let Some(index) = view.commit_index(hash) {
                     row = index as f32 + row.fract();
                 }
             }
@@ -246,15 +270,78 @@ impl GitView {
         }
     }
 
+    pub(super) fn graph_header(&mut self, ui: &mut Ui, layout: &mut HistoryLayout) {
+        let capacity = layout.capacity();
+        let max = self.graph_w.saturating_sub(capacity);
+        self.atlas.lane_start = self.atlas.lane_start.min(max);
+        if self.scroll_to_sel {
+            if let Some(l) = self.selected_hash().and_then(|h| self.atlas.index.get(h)).and_then(|i| self.rows.get(*i)).map(|r| r.lane) {
+                if !(self.atlas.lane_start..self.atlas.lane_start + capacity).contains(&l) {
+                    self.atlas.lane_start = l.saturating_sub(capacity / 2).min(max);
+                }
+            }
+        }
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 0., BG1().gamma_multiply(0.54));
+        p.hline(rect.x_range(), rect.bottom(), st(1., LINE()));
+        if max > 0 {
+            let w = layout.graph.max(94.);
+            let back = Rect::from_center_size(pos2(rect.left() + 12., rect.center().y), vec2(22., 23.));
+            let forward = back.translate(vec2(w - 24., 0.));
+            for (r, prev, mark) in [(back, true, "‹"), (forward, false, "›")] {
+                let resp = ui.interact(r, ui.id().with(("git-lanes", prev)), Sense::click());
+                let enabled = if prev { self.atlas.lane_start > 0 } else { self.atlas.lane_start < max };
+                p.rect_filled(r, 4., if resp.hovered() && enabled { BG3() } else { BG2() });
+                p.text(r.center(), Align2::CENTER_CENTER, mark, FontId::proportional(18.), if enabled { ACCENT() } else { TEXT3() });
+                if resp.on_hover_text(t("左右翻页查看其余轨道，全景模式可自由平移")).clicked() {
+                    self.atlas.lane_start = if prev {
+                        self.atlas.lane_start.saturating_sub(capacity)
+                    } else {
+                        (self.atlas.lane_start + capacity).min(max)
+                    };
+                }
+            }
+            let left = self.atlas.lane_start + 1;
+            let message = if w > 133. {
+                format!("{}–{} / {}", left, left + capacity - 1, self.graph_w)
+            } else {
+                format!("+{max}")
+            };
+            p.text(pos2(rect.left() + w / 2., rect.center().y), Align2::CENTER_CENTER, message, FontId::monospace(11.), ACCENT());
+        } else {
+            label(&p, rect.left() + 8., rect.left() + layout.graph, rect.center().y, &t("图谱"), FontId::proportional(11.5), TEXT3());
+        }
+        layout.first = self.atlas.lane_start;
+        label(
+            &p,
+            rect.left() + if max > 0 { layout.graph.max(94.) } else { layout.graph } + 9.,
+            rect.right(),
+            rect.center().y,
+            &t("提交说明"),
+            FontId::proportional(11.5),
+            TEXT3(),
+        );
+        if !layout.stacked {
+            for (off, title) in [(252., t("作者")), (117., t("时间")), (63., t("提交 ID"))] {
+                label(&p, rect.right() - off, rect.right(), rect.center().y, &title, FontId::proportional(11.5), TEXT3());
+            }
+        }
+    }
+
     pub(super) fn history_row(&self, ui: &mut Ui, index: usize, layout: HistoryLayout, now: i64) -> (egui::Response, bool) {
         let c = &self.commits[index];
         let g = &self.rows[index];
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), layout.height), Sense::click());
-        let p = ui.painter();
+        let mut ink = ui.painter().clone();
+        let p = &mut ink;
         let head = self.history_refs.head == Some(index);
         let selected = matches!(&self.sel, Sel::Commit(h) if h == &c.hash) || matches!(&self.sel,Sel::Compare(pair) if pair.target==c.hash);
         let base = self.compare_anchor.as_ref() == Some(&c.hash) || matches!(&self.sel,Sel::Compare(pair) if pair.base==c.hash);
         let hot = resp.hovered() || resp.has_focus() || resp.context_menu_opened();
+        if !selected && !hot && !base && !self.evidence_matches(&c.hash) {
+            p.set_opacity(0.38);
+        }
         let accent = if base { VIOLET() } else { ACCENT() };
         let track = Rect::from_min_size(rect.min, vec2(layout.graph, layout.height));
         p.rect_filled(track, 0., BG1().gamma_multiply(0.62));
@@ -275,9 +362,21 @@ impl GitView {
         if resp.has_focus() {
             focus_ring(ui, bounds, 6., accent);
         }
-        let step = (track.width() - 30.) / self.graph_w.saturating_sub(1).max(1) as f32;
-        draw_graph_row(&p.with_clip_rect(track), track, g, c.parents.len() > 1, head, selected || base || hot, step);
+        let step = (track.width() - 30.) / self.graph_w.min(layout.capacity()).saturating_sub(1).max(1) as f32;
+        let plot = track.translate(vec2(-(layout.first as f32) * step, 0.));
+        let mut painter = p.with_clip_rect(track);
+        if self.track_main() && !g.first_parent && !selected && !hot {
+            painter.set_opacity(0.3);
+        }
+        draw_graph_row(&painter, plot, g, c.parents.len() > 1, head, selected || base || hot, step);
+        if g.lane < layout.first || g.lane >= layout.first + layout.capacity() {
+            let right = g.lane >= layout.first;
+            let mark = pos2(if right { track.right() - 6. } else { track.left() + 6. }, track.center().y);
+            p.text(mark, Align2::CENTER_CENTER, if right { "›" } else { "‹" }, FontId::new(16., bold()), lane_colors()[g.lane % 8]);
+        }
+        p.hline(track.right() + 8. ..=rect.right(), rect.bottom(), st(1., LINE().gamma_multiply(0.34)));
 
+        self.evidence_icon(p, pos2(track.right() - 0.5, rect.center().y), &c.hash);
         let left = track.right() + 9.;
         let mut right = rect.right() - 12.;
         let center = rect.center().y;
@@ -357,6 +456,10 @@ impl GitView {
                 ui.colored_label(accent, if base { t("取消选择") } else { t("单击另一条提交作为 B") });
             }
             ui.strong(&c.subject);
+            self.evidence_hover(ui, &c.hash);
+            if g.missing > 0 {
+                ui.colored_label(WARN(), tf("{} 个父提交在筛选或分页范围外", &[&g.missing]));
+            }
             ui.weak(format!("{} · {}", c.author, absolute(c.time)));
             ui.monospace(&c.hash);
             if !c.refs.is_empty() {
@@ -501,7 +604,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let log = Msg::Log(view.log_gen, Ok(commits), None);
+            let log = Msg::Log(view.log_gen, Ok(commits.into()), None);
             let refs = Msg::Branches(view.branches_gen, Ok(branches));
             let (first, second) = if log_first { (log, refs) } else { (refs, log) };
             view.tx.send((view.repo_gen, first)).unwrap();
@@ -551,8 +654,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(top.offset(&view.commits, 46.), 0.);
-        assert_eq!(midway.offset(&view.commits, 46.), 2.5 * 46.);
+        assert_eq!(top.offset(&view, 46.), 0.);
+        assert_eq!(midway.offset(&view, 46.), 2.5 * 46.);
     }
 
     #[test]
@@ -582,8 +685,8 @@ mod tests {
             let ctx = egui::Context::default();
             crate::theme::load_fonts(&ctx);
             let mut view = fixture(&ctx);
-            view.graph_w = MAX_LANES;
-            view.rows[1].lane = MAX_LANES - 1;
+            view.graph_w = 64;
+            view.rows[1].lane = 64 - 1;
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 170.))),
                 ..Default::default()

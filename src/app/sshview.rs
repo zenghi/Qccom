@@ -100,7 +100,7 @@ impl App {
         let ctx = &ui.ctx().clone();
         let area = ui.available_rect_before_wrap();
         let files_visible = self.tb.ssh.files_visible();
-        let hosts_docked = !compact && area.width() >= if files_visible { 900.0 } else { 500.0 };
+        let hosts_docked = !compact && area.width() >= if files_visible { 900.0 } else { 640.0 };
         if hosts_docked {
             self.tb.ssh.host_window = false;
             egui::SidePanel::left(ui.id().with("ssh_hosts"))
@@ -525,9 +525,8 @@ impl App {
             let file_id = ssh_file_id(&su.tabs[su.active]);
             let button_count = 2 + usize::from(file_id.is_some()) + usize::from(!hosts_docked);
             let free = ui.available_width() - button_count as f32 * 32.0;
-            let pin_button = free >= 152.;
-            let search_button = free >= 220.;
-            let tools_width = (button_count + usize::from(pin_button) + usize::from(search_button)) as f32 * 32.0;
+            let group_tools = free < 160.;
+            let tools_width = (button_count + if group_tools { 1 } else { 2 }) as f32 * 32.0;
             let tabs_width = (ui.available_width() - tools_width - 4.0).max(0.0);
             if tabs_width < 230.0 {
                 let active = &su.tabs[su.active];
@@ -639,11 +638,20 @@ impl App {
                     toggle_files = icon_button(ui, Icon::Folder, label, viewing || files.is_some_and(FileBrowser::busy)).clicked();
                 }
                 let tv = su.tabs[su.active].tv();
-                if pin_button {
+                let mut controls = |ui: &mut egui::Ui| {
                     tv.snapshot_button(ui);
-                }
-                if search_button && !tv.snapshot_open() && icon_button(ui, Icon::Search, t("查找…"), tv.finding()).clicked() {
-                    tv.open_find();
+                    if !tv.snapshot_open() && icon_button(ui, Icon::Search, t("查找…"), tv.finding()).clicked() {
+                        tv.open_find();
+                    }
+                };
+                if group_tools {
+                    ui.menu_button("⋯", |ui| {
+                        ui.horizontal(controls);
+                    })
+                    .response
+                    .on_hover_text(t("终端"));
+                } else {
+                    controls(ui);
                 }
             });
         });

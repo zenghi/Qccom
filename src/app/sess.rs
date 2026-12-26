@@ -82,6 +82,7 @@ pub(super) struct Sess {
     transport: Transport,
     serial: SerialState,
     buf: LogBuf,
+    pub(super) tag_state: log_tags::TagState,
     evt_tx: Sender<Evt>,
     evt_rx: Receiver<Evt>,
     conn: Option<Connection>,
@@ -131,6 +132,8 @@ pub(super) struct Sess {
     repeat: bool,
     last_repeat: Instant,
     classic_commands: bool,
+    debug_drawer: Option<DebugDrawer>,
+    debug_narrow: bool,
     rx_bytes: u64,
     tx_bytes: u64,
     rate: f64,
@@ -170,6 +173,7 @@ impl Sess {
             transport,
             serial: SerialState::default(),
             buf,
+            tag_state: Default::default(),
             evt_tx,
             evt_rx,
             conn: None,
@@ -219,6 +223,8 @@ impl Sess {
             repeat: false,
             last_repeat: Instant::now(),
             classic_commands: false,
+            debug_drawer: None,
+            debug_narrow: false,
             rx_bytes: 0,
             tx_bytes: 0,
             rate: 0.0,
@@ -295,6 +301,7 @@ impl App {
         }
         swap(&mut self.s.transport, &mut s.transport);
         swap(&mut self.buf, &mut s.buf);
+        swap(&mut self.tag_state, &mut s.tag_state);
         swap(&mut self.evt_tx, &mut s.evt_tx);
         swap(&mut self.evt_rx, &mut s.evt_rx);
         swap(&mut self.conn, &mut s.conn);
@@ -345,6 +352,8 @@ impl App {
         swap(&mut self.repeat, &mut s.repeat);
         swap(&mut self.last_repeat, &mut s.last_repeat);
         swap(&mut self.classic_commands, &mut s.classic_commands);
+        swap(&mut self.debug_drawer, &mut s.debug_drawer);
+        swap(&mut self.debug_narrow, &mut s.debug_narrow);
         swap(&mut self.rx_bytes, &mut s.rx_bytes);
         swap(&mut self.tx_bytes, &mut s.tx_bytes);
         swap(&mut self.rate, &mut s.rate);
@@ -1144,6 +1153,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn narrow_drawers_do_not_change_another_session_or_its_docked_preferences() {
+        let creation = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::with_settings(
+            &creation,
+            Settings {
+                telemetry: false,
+                auto_update: false,
+                ..Default::default()
+            },
+            vec![],
+            vec![],
+        );
+        let serial_sidebar = app.s.sidebar;
+        app.toggle_debug_panel(DebugDrawer::Devices, true);
+        app.use_slot(slot_of(Transport::Mqtt));
+        assert!(app.debug_drawer.is_none());
+        let mqtt_commands = app.s.commands_open();
+        app.toggle_debug_panel(DebugDrawer::Commands, true);
+        app.use_slot(0);
+        assert!(app.debug_drawer == Some(DebugDrawer::Devices));
+        assert_eq!(app.s.sidebar, serial_sidebar);
+        app.use_slot(slot_of(Transport::Mqtt));
+        assert!(app.debug_drawer == Some(DebugDrawer::Commands));
+        assert_eq!(app.s.commands_open(), mqtt_commands);
+    }
+
+    #[test]
     fn direct_keyboard_mode_is_local_to_the_target_session() {
         let creation = eframe::CreationContext::_new_kittest(egui::Context::default());
         let settings = Settings {
@@ -1188,7 +1224,6 @@ mod tests {
         app.buf.push_line(Dir::Rx, b"secondary 1234".to_vec(), app.s.encoding);
         let side = app.session_slot;
         app.open_serial_side(side, DockPos::Right, false);
-        app.work.opened_at = None;
 
         let raw = |viewport_id| egui::RawInput {
             viewport_id,

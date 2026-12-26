@@ -50,8 +50,8 @@ pub(super) fn read_log(root: &Path, g: u64, branch: Option<&Branch>, mode: Direc
     let reference = branch.map(|b| b.refname.as_str());
     let delta = branch.filter(|b| !b.head && b.kind != RefKind::Tag).and_then(|b| Divergence::read(root, &b.refname));
     let range = delta.as_ref().map(|delta| delta.range(mode));
-    let log = git::log(root, range.as_deref().or(reference), limit, query);
-    Msg::Log(g, log, delta)
+    let log = git::log(root, range.as_deref().or(reference), limit.saturating_add(1), query);
+    Msg::Log(g, log.map(|rows| atlas::Prepared::page(rows, limit)), delta)
 }
 
 impl GitView {
@@ -94,8 +94,7 @@ impl GitView {
             self.info = None;
             self.file_sel = None;
             self.diff = None;
-            self.commits.clear();
-            self.rows.clear();
+            self.clear_history();
             self.history_refs.head = None;
             self.reset_log();
         }
@@ -134,7 +133,7 @@ mod tests {
                 panic!("missing branch delta")
             };
             assert_eq!((delta.left, delta.right), (2, 1));
-            commits.into_iter().map(|c| c.subject).collect::<Vec<_>>()
+            commits.commits.into_iter().map(|c| c.subject).collect::<Vec<_>>()
         };
         assert_eq!(read(Direction::Selected, ""), ["customer"]);
         assert_eq!(read(Direction::Current, ""), ["test", "fix"]);

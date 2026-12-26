@@ -1,6 +1,6 @@
 [package]
 name = "qccom"
-version = "2.1.12"
+version = "3.0.2"
 edition = "2021"
 description = "Lightweight serial / TCP / UDP / MQTT / BLE / HTTP debug tool with a VT100 terminal, C code viewer and Git browser"
 authors = ["zenghi <https://github.com/zenghi>"]
@@ -63,7 +63,7 @@ native-tls = "0.2"
 raw-window-handle = "0.6"
 winreg = "0.10"
 windows = { version = "0.62.2", features = ["Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
-windows-sys = { version = "0.61", features = ["Win32_Devices_Communication", "Win32_Security_Cryptography", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Devices_Communication", "Win32_Security_Cryptography", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [target.'cfg(not(windows))'.dependencies]
 ureq = { version = "2", default-features = false, features = ["tls"] }
@@ -78,6 +78,7 @@ strip = true
 panic = "abort"
 
 [features]
+experimental-wgpu = ["eframe/wgpu"]
 ux-preview = []
 
 [build-dependencies]

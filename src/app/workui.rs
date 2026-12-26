@@ -2,88 +2,164 @@
 //! 来回切页的提示条、状态栏上的格局图标和提示。
 
 use super::toolbox::Tool;
-use super::work::{DetachedGeometry, DockPos, DragPane, DropAt, Pane, SerialTarget, Strength, DEFAULT_FRAC, MIN_SIDE};
+use super::work::{DetachedGeometry, DockPos, DragPane, DropAt, Pane, Strength, DEFAULT_FRAC, MIN_SIDE};
 use super::*;
 
 const TITLE_H: f32 = 30.0;
 
+// Reserve enough space for a connection row, a working log/editor and its
+// sender. A side pane also needs a title. Only the user's drag changes frac.
+const MIN_BODY: f32 = 310.;
+pub(super) fn placement(size: egui::Vec2, preferred: DockPos) -> Option<DockPos> {
+    let right = size.x >= MIN_SIDE * 2. && size.y >= MIN_BODY + TITLE_H;
+    let bottom = size.y >= 2. * MIN_BODY + TITLE_H && size.x >= MIN_SIDE;
+    match preferred {
+        DockPos::Right if right => Some(DockPos::Right),
+        DockPos::Bottom if bottom => Some(DockPos::Bottom),
+        _ if right => Some(DockPos::Right),
+        _ if bottom => Some(DockPos::Bottom),
+        _ => None,
+    }
+}
+
 impl App {
-    /// 画副页面（在主页面之前调用：ctx 级面板先占位置，主页面填剩下的）
-    pub(super) fn dock_panel(&mut self, ctx: &egui::Context, acts: &[Act]) {
+    // Returns true when the side occupies the entire workspace this frame.
+    pub(super) fn dock_panel(&mut self, ctx: &egui::Context, acts: &[Act]) -> bool {
+        self.work.tabbed = false;
+        self.work.rect = None;
         let Some(p) = self.side_pane() else {
-            self.work.rect = None;
             self.work.detached_launch = None;
-            return;
+            return false;
         };
         if self.work.detached {
             self.detached_window(ctx, p, acts);
-            return;
+            return false;
         }
         self.work.detached_launch = None;
-        if self.work.side_maximized {
+        let avail = ctx.available_rect();
+        let position = placement(avail.size(), self.work.pos);
+        if position.is_none() && !self.work.side_maximized {
+            self.work.tabbed = true;
+            self.workspace_tabs(ctx, p);
+            if !self.work.focus_side || self.side_pane().is_none() {
+                return false;
+            }
+        }
+        if self.work.side_maximized || self.work.tabbed {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 self.work.rect = Some(ui.max_rect());
-                ui.push_id("work-side", |ui| self.side_frame(ui, acts));
+                ui.push_id("work-side", |ui| {
+                    if self.work.tabbed {
+                        if let Some(page) = self.side_pane() {
+                            self.render_pane(ui, page, acts);
+                        }
+                    } else {
+                        self.side_frame(ui, acts);
+                    }
+                });
             });
-            return;
+            return true;
         }
-        let avail = ctx.available_rect();
-        // 打开时滑入
-        let k = self.work.opened_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.15).min(1.0));
-        if k < 1.0 {
-            ctx.request_repaint();
+        let right = position == Some(DockPos::Right);
+        let (total, min, max) = if right {
+            (avail.width(), MIN_SIDE, avail.width() - MIN_SIDE)
         } else {
-            self.work.opened_at = None;
-        }
-        let k = 1.0 - (1.0 - k).powi(3);
-        let frame = egui::Frame::new().fill(BG0());
-        let log_main = self.main_pane() == Some(Pane::Debug);
-        let mut close = false;
-        let position = if self.work.pos == DockPos::Right && avail.width() < MIN_SIDE + 360.0 {
-            DockPos::Bottom
-        } else {
-            self.work.pos
+            (avail.height(), MIN_BODY + TITLE_H, avail.height() - MIN_BODY)
         };
-        match position {
-            DockPos::Right => {
-                let total = avail.width();
-                let main_min = if log_main { MIN_LOG_PANE_WIDTH } else { 360.0 };
-                let max = (total - main_min).max(MIN_SIDE);
-                let w = (self.work.frac * total).clamp(MIN_SIDE.min(max), max) * k;
-                egui::SidePanel::right("work-dock-r")
-                    .exact_width(w)
-                    .resizable(false)
-                    .show_separator_line(false)
-                    .frame(frame)
-                    .show(ctx, |ui| {
-                        let rect = ui.max_rect();
-                        self.work.rect = Some(rect);
-                        close = self.splitter(ui, rect, total, true, if log_main { max / total } else { 0.8 });
-                        ui.push_id("work-side", |ui| self.side_frame(ui, acts));
-                    });
+        let size = (self.work.frac * total).clamp(min, max);
+        // Reserve the final size immediately. Drawing at an animated fraction
+        // used to overwrite widget sizes with widths as small as zero.
+        let frame = egui::Frame::new().fill(BG0());
+        let mut close = false;
+        let mut render = |ui: &mut egui::Ui| {
+            let rect = ui.max_rect();
+            self.work.rect = Some(rect);
+            let mut body = rect;
+            if right {
+                body.min.x += 6.;
+            } else {
+                body.min.y += 6.;
             }
-            DockPos::Bottom => {
-                let total = avail.height();
-                let short_log = log_main && avail.width() >= MIN_LOG_PANE_WIDTH + MIN_SIDE && !self.s.plot.on && !self.s.multiline;
-                let main_min = if short_log { 172.0 } else { 200.0 };
-                let max = (total - main_min).max(160.0);
-                let h = (self.work.frac * total).clamp(160.0f32.min(max), max) * k;
-                egui::TopBottomPanel::bottom("work-dock-b")
-                    .exact_height(h)
-                    .resizable(false)
-                    .show_separator_line(false)
-                    .frame(frame)
-                    .show(ctx, |ui| {
-                        let rect = ui.max_rect();
-                        self.work.rect = Some(rect);
-                        close = self.splitter(ui, rect, total, false, if log_main { max / total } else { 0.8 });
-                        ui.push_id("work-side", |ui| self.side_frame(ui, acts));
-                    });
-            }
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt("work-side").max_rect(body));
+            child.set_clip_rect(body.intersect(ui.clip_rect()));
+            self.side_frame(&mut child, acts);
+            close = self.splitter(ui, rect, total, right, max / total);
+        };
+        if right {
+            egui::SidePanel::right("work-dock-r")
+                .exact_width(size)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(frame)
+                .show(ctx, &mut render);
+        } else {
+            egui::TopBottomPanel::bottom("work-dock-b")
+                .exact_height(size)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(frame)
+                .show(ctx, &mut render);
         }
         if close {
             self.close_side();
         }
+        false
+    }
+
+    fn workspace_tabs(&mut self, ctx: &egui::Context, side: Pane) {
+        egui::TopBottomPanel::top("compact-workspace")
+            .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin::symmetric(7, 4)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    let main = match self.main_pane() {
+                        Some(Pane::Debug) if matches!(side, Pane::Serial(_)) => self.pane_label(Pane::Serial(self.selected_serial)),
+                        Some(p) => self.pane_label(p),
+                        None => t("设置").to_owned(),
+                    };
+                    let width = ((ui.available_width() - 106.) / 2.).clamp(70., 220.);
+                    for (target, label) in [(false, main), (true, self.pane_label(side))] {
+                        let active = self.work.focus_side == target;
+                        let btn = egui::Button::new(RichText::new(&label).color(if active { ACCENT() } else { TEXT2() }).strong())
+                            .selected(active)
+                            .truncate();
+                        let r = ui.add_sized(vec2(width, 27.), btn).on_hover_text(label);
+                        if r.clicked() {
+                            self.work.focus_side = target;
+                            self.work.serial_devices_side = target && self.serial_split_active();
+                            ctx.request_repaint();
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, Icon::Close, t("收起副页面"), false).clicked() {
+                            self.close_side();
+                        }
+                        if icon_button(ui, Icon::PopOut, t("弹出成独立窗口（放到第二块屏幕）"), false).clicked() {
+                            self.work.detached = true;
+                            self.work.focus_side = false;
+                        }
+                        ui.menu_button("⋯", |ui| {
+                            egui::ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                                for (i, tab) in self.work.tabs.clone().into_iter().enumerate() {
+                                    if ui.selectable_label(self.work.cur == i, self.pane_label(tab)).clicked() {
+                                        self.select_side_tab(i);
+                                        self.work.focus_side = true;
+                                        self.work.serial_devices_side = self.serial_split_active();
+                                        ui.close_menu();
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button(t("和主页面互换")).clicked() {
+                                    self.swap_side();
+                                    ui.close_menu();
+                                }
+                            });
+                        })
+                        .response
+                        .on_hover_text(t("选择标签"));
+                    });
+                });
+            });
     }
 
     /// 主副之间的分隔条：拖动调比例，双击回到默认，拖到太窄就收起。返回是否要收起
@@ -101,6 +177,9 @@ impl App {
         } else {
             p.hline(rect.x_range(), rect.top() + 0.5, st(1.0, if hot { ACCENT().gamma_multiply(0.7) } else { LINE() }));
         }
+        let color = if hot || self.work.focus_side { ACCENT() } else { TEXT3() };
+        let half = if right { vec2(0., 16.) } else { vec2(16., 0.) };
+        p.line_segment([strip.center() - half, strip.center() + half], st(2.5, color));
         if hot {
             ui.ctx().set_cursor_icon(if right { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical });
         }
@@ -112,7 +191,7 @@ impl App {
             if let Some(h) = ui.input(|i| i.pointer.interact_pos()) {
                 let size = if right { rect.right() - h.x } else { rect.bottom() - h.y };
                 self.work.frac = (size / total).clamp(0.12, max_fraction.clamp(0.12, 1.0));
-                if size < MIN_SIDE * 0.6 {
+                if size < 100.0 {
                     // 拖得太窄：松手就收起，先给个暗示
                     ui.painter().rect_filled(rect, 0.0, shade(60));
                 }
@@ -121,7 +200,7 @@ impl App {
         if r.drag_stopped() {
             if let Some(h) = ui.input(|i| i.pointer.interact_pos()) {
                 let size = if right { rect.right() - h.x } else { rect.bottom() - h.y };
-                if size < MIN_SIDE * 0.6 {
+                if size < 100.0 {
                     self.work.frac = DEFAULT_FRAC;
                     return true;
                 }
@@ -298,11 +377,11 @@ impl App {
                     if small(ui, Icon::PopOut, t("弹出成独立窗口（放到第二块屏幕）")).clicked() {
                         self.work.detached = true;
                     }
-                    let (icon, tip, to) = match self.work.pos {
+                    let (icon, tip, to) = match placement(ui.ctx().available_rect().size(), self.work.pos).unwrap_or(self.work.pos) {
                         DockPos::Right => (Icon::DockBottom, format!("{}  {}", t("放到下方"), k_bottom), DockPos::Bottom),
                         DockPos::Bottom => (Icon::DockRight, format!("{}  {}", t("放到右边"), k_right), DockPos::Right),
                     };
-                    if small(ui, icon, &tip).clicked() {
+                    if placement(ui.ctx().available_rect().size(), to) == Some(to) && small(ui, icon, &tip).clicked() {
                         self.work.pos = to;
                     }
                 }
@@ -448,6 +527,7 @@ impl App {
                     ui.push_id("work-side", |ui| self.render_pane(ui, p, actions));
                 }
             });
+            self.log_tag_window(vctx);
             if vctx.input(|i| i.viewport().close_requested()) {
                 back = true;
             }
@@ -668,7 +748,9 @@ impl App {
         }
         egui::popup::popup_above_or_below_widget(ui, pop, &resp, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_min_width(250.0);
-            self.layout_menu(ui);
+            egui::ScrollArea::vertical()
+                .max_height((ui.ctx().screen_rect().height() - 76.).max(130.))
+                .show(ui, |ui| self.layout_menu(ui));
         });
     }
 
@@ -901,59 +983,6 @@ impl App {
         }
     }
 
-    // ------------------------------------------------------------ 调试副页面的连接下拉
-
-    /// 副页面里的串口：标题栏左边一个「端口 ▾」，点开选端口、连接 / 断开
-    pub(super) fn conn_chip(&mut self, ui: &mut egui::Ui) {
-        let live = self.conn.is_some();
-        let name = if self.s.transport == Transport::Serial {
-            if self.s.port.is_empty() {
-                t("选择串口").to_string()
-            } else {
-                self.port_alias(&self.s.port).cloned().unwrap_or_else(|| self.s.port.clone())
-            }
-        } else {
-            self.s.net.label(self.s.transport)
-        };
-        let text = format!("{}  ▾", truncate(&name, 22));
-        let col = if self.connected.is_some() { OK() } else { TEXT2() };
-        let r = ui.add(
-            egui::Button::new(RichText::new(text).size(12.5).color(TEXT()))
-                .min_size(vec2(0.0, 26.0))
-                .corner_radius(CornerRadius::same(6)),
-        );
-        let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 3.0, col);
-        let pop = ui.id().with("conn-chip");
-        if r.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(pop));
-        }
-        egui::popup::popup_below_widget(ui, pop, &r, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-            ui.set_min_width(240.0);
-            if self.s.transport == Transport::Serial {
-                let ports = self.serial_device_entries();
-                if ports.is_empty() {
-                    ui.label(RichText::new(t("没有找到串口")).color(TEXT3()));
-                }
-                for p in ports {
-                    let on = p.name == self.s.port;
-                    let label = match self.port_alias(&p.name) {
-                        Some(a) => format!("{a}  ({})", p.name),
-                        None => p.name.clone(),
-                    };
-                    if ui.selectable_label(on, self.serial_choice_label(&p.name, label).monospace()).on_hover_text(&p.desc).clicked() && !on {
-                        self.choose_serial_port_in(&p.name, true, SerialTarget::Side);
-                    }
-                }
-                ui.separator();
-                ui.label(RichText::new(format!("{} {}", self.s.cfg.baud, self.s.cfg.short())).small().color(TEXT3()));
-            }
-            if menu_item(ui, if live { t("断开") } else { t("连接") }, "") {
-                self.toggle_connect();
-            }
-        });
-    }
-
     /// 副页面顶栏的打开 / 关闭按钮：不用点开下拉就能开关串口
     pub(super) fn conn_toggle(&mut self, ui: &mut egui::Ui) {
         let net = self.s.transport != Transport::Serial;
@@ -989,6 +1018,85 @@ impl App {
     pub(super) fn side_or_page(&mut self, p: Pane, trig: &str, hint: &str) {
         if !self.auto_side(p, trig, Strength::Strong, hint) {
             self.goto_pane(p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_follows_available_area_in_both_directions() {
+        use DockPos::*;
+        assert_eq!(placement(vec2(1000., 740.), Bottom), Some(Bottom));
+        assert_eq!(placement(vec2(1000., 740.), Right), Some(Right));
+        assert_eq!(placement(vec2(880., 490.), Bottom), Some(Right));
+        assert_eq!(placement(vec2(620., 700.), Right), Some(Bottom));
+        assert_eq!(placement(vec2(418., 482.), Right), None);
+        assert_eq!(placement(vec2(900., 280.), Right), None);
+    }
+
+    #[test]
+    fn resizing_through_tabs_preserves_workspace_and_session_draft() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::with_settings(
+            &cc,
+            Settings {
+                telemetry: false,
+                auto_update: false,
+                ..Default::default()
+            },
+            vec![],
+            vec![],
+        );
+        app.set_page(Page::Debug);
+        app.work.frac = 0.42;
+        let page = Pane::Tool(Tool::Mqtt);
+        app.open_side(page, Some(DockPos::Right), true);
+        app.with_slot(page.slot().unwrap(), |a| {
+            a.s.net.mqtt.pub_topic = "desk/resizing/test".into();
+        });
+        let draw = |app: &mut App, size| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                let full = app.dock_panel(ctx, &[]);
+                app.work.main_rect = (!full).then(|| ctx.available_rect());
+                if !full {
+                    app.debug_page(ctx);
+                }
+            })
+            .shapes
+        };
+        for _ in 0..2 {
+            draw(&mut app, vec2(1200., 720.));
+            assert!(!app.work.tabbed);
+            assert!((app.work.rect.unwrap().width() - 504.).abs() <= 1.);
+            draw(&mut app, vec2(620., 720.));
+            assert!(app.work.rect.unwrap().top() >= 309.);
+            app.work.focus_side = false;
+            draw(&mut app, vec2(418., 482.));
+            assert!(app.work.tabbed && app.work.rect.is_none());
+            assert_eq!(app.active_rail_pane(), Some(Pane::Debug));
+            app.work.focus_side = true;
+            let shapes = draw(&mut app, vec2(418., 482.));
+            assert!(app.work.tabbed && app.work.main_rect.is_none());
+            assert_eq!(app.active_rail_pane(), Some(page));
+            for label in [t("配置"), t("连接"), "desk/resizing/test", t("发布")] {
+                assert!(
+                    shapes.iter().any(|s| matches!(&s.shape, Shape::Text(text) if text.galley.text()==label)
+                        && s.clip_rect.intersect(s.shape.visual_bounding_rect()).is_positive()
+                        && s.shape.visual_bounding_rect().bottom() <= 482.),
+                    "missing {label}"
+                );
+            }
+            assert_eq!(app.work.pos, DockPos::Right);
+            assert_eq!(app.work.frac, 0.42);
+            assert_eq!(app.side_pane(), Some(page));
         }
     }
 }

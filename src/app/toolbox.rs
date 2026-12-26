@@ -1372,9 +1372,18 @@ fn nav_row(ui: &mut egui::Ui, tool: Tool, width: f32, state: u8) -> (egui::Respo
         let p = ui.painter();
         let hot = row.hovered() || out.hovered() || row.has_focus() || out.has_focus();
         // Keep hit targets stationary while the painted surface lifts or settles.
-        let heat = ui.ctx().animate_bool_with_time(ui.id().with(("tool-hover", tool as u8)), hot, 0.115);
+        let heat = transition(ui.ctx(), ui.id().with(("tool-hover", tool as u8)), hot);
         let down = row.is_pointer_button_down_on();
-        let lift = vec2(0., if down { 1. } else { -heat });
+        let lift = vec2(
+            0.,
+            if reduced_motion() {
+                0.
+            } else if down {
+                1.
+            } else {
+                -heat
+            },
+        );
         let rect = rect.translate(lift);
         let external = external.translate(lift);
         let color = match group_of(tool) {

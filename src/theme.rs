@@ -263,7 +263,10 @@ const CELADON: Palette = Palette {
     ..LIGHT
 };
 
+mod density;
+mod studio;
 mod surface;
+pub use density::{density, reduced_motion, set_density, transition, Density};
 pub use surface::{glass_enabled, glass_surface, rail_wash, set_material, Material, SurfaceFrame};
 
 const HARBOR: Palette = Palette {
@@ -311,9 +314,12 @@ const WISTERIA: Palette = Palette {
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 // Keep the persisted mode, preview and localized name in the same registry.
 // The first two entries are also used for the operating system defaults.
-pub(crate) const THEMES: [(&str, &Palette, &str); 12] = [
+pub(crate) const THEMES: [(&str, &Palette, &str); 15] = [
     ("dark", &DARK, "深色"),
     ("light", &LIGHT, "浅色"),
+    ("obsidian", &studio::OBSIDIAN, "黑曜石"),
+    ("aurora", &studio::AURORA, "极光"),
+    ("porcelain", &studio::PORCELAIN, "白瓷"),
     ("indigo", &INDIGO, "靛蓝"),
     ("amber", &AMBER, "黑金"),
     ("pine", &PINE, "松石"),
@@ -328,14 +334,17 @@ pub(crate) const THEMES: [(&str, &Palette, &str); 12] = [
 
 pub fn choices() -> [(&'static str, &'static str); THEMES.len() + 1] {
     use crate::i18n::t;
-    std::array::from_fn(|index| {
+    let mut entries = std::array::from_fn(|index| {
         if index == 0 {
             ("system", t("跟随系统"))
         } else {
             let (mode, _, name) = THEMES[index - 1];
             (mode, t(name))
         }
-    })
+    });
+    // Show the three studio palettes before the two OS defaults.
+    entries[1..=5].rotate_left(2);
+    entries
 }
 
 fn palette_index(mode: &str) -> Option<usize> {
@@ -417,6 +426,18 @@ pub fn st(width: f32, color: Color32) -> Stroke {
     Stroke::new(width, color)
 }
 
+/// Snap only the painted surface, keeping layout and hit testing in points.
+/// Painter scale belongs to the current viewport, including mixed-DPI screens.
+pub fn snap_rect(p: &egui::Painter, rect: egui::Rect) -> egui::Rect {
+    use egui::emath::GuiRounding;
+    rect.round_to_pixels(p.pixels_per_point())
+}
+
+pub fn pixel_width(p: &egui::Painter, points: f32) -> f32 {
+    let scale = p.pixels_per_point();
+    (points * scale).round().max(1.) / scale
+}
+
 /// One keyboard focus treatment for framed input, editors and terminal views.
 /// It never requests focus or eats pointer events. All strokes are inside the
 /// original hit area so that adjacent panes can share an edge.
@@ -425,9 +446,16 @@ pub fn focus_ring(ui: &egui::Ui, rect: egui::Rect, radius: f32, color: Color32) 
         return;
     }
     let p = ui.painter_at(rect);
+    let rect = snap_rect(&p, rect);
+    let line = pixel_width(&p, 1.25);
     let radius = radius.min(rect.width().min(rect.height()) * 0.5);
-    p.rect_stroke(rect, radius, st(1.25, color), egui::StrokeKind::Inside);
-    p.rect_stroke(rect.shrink(1.25), (radius - 1.25).max(0.), st(1.5, color.gamma_multiply(0.15)), egui::StrokeKind::Inside);
+    p.rect_stroke(rect, radius, st(line, color), egui::StrokeKind::Inside);
+    p.rect_stroke(
+        rect.shrink(line),
+        (radius - line).max(0.),
+        st(pixel_width(&p, 1.5), color.gamma_multiply(0.15)),
+        egui::StrokeKind::Inside,
+    );
 }
 
 pub fn bold() -> FontFamily {
@@ -506,14 +534,10 @@ pub fn apply(ctx: &egui::Context, font_size: f32, mode: &str) {
     ctx.set_visuals_of(egui::Theme::Light, v);
 
     ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(10.0, 4.0);
-        s.spacing.interact_size.y = 26.0;
+        density().configure(s, reduced_motion());
         s.spacing.combo_height = 320.0;
         s.spacing.menu_margin = egui::Margin::same(7);
-        s.spacing.window_margin = egui::Margin::same(10);
         s.spacing.slider_rail_height = 5.;
-        s.animation_time = 0.12;
         s.interaction.tooltip_delay = 0.36;
         s.spacing.scroll = egui::style::ScrollStyle::thin();
         s.spacing.scroll.bar_width = 7.;
@@ -869,8 +893,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_palette_is_listed_once_with_studio_previews_first() {
+        let ids = choices().map(|(mode, _)| mode);
+        assert_eq!(&ids[..4], ["system", "obsidian", "aurora", "porcelain"]);
+        for (mode, _, _) in THEMES {
+            assert_eq!(ids.iter().filter(|&&id| id == mode).count(), 1);
+        }
+    }
+
+    #[test]
+    fn panel_edges_follow_the_active_viewport_scale() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(scale);
+            let _ = ctx.run(input, |ctx| {
+                let p = ctx.debug_painter();
+                assert_eq!(p.pixels_per_point(), scale);
+                let original = egui::Rect::from_min_size(egui::pos2(2.2, 4.35), egui::vec2(45.4, 11.55));
+                let rect = snap_rect(&p, original);
+                for v in [rect.left(), rect.right(), rect.top(), rect.bottom(), pixel_width(&p, 1.25)] {
+                    assert!((v * scale - (v * scale).round()).abs() < 0.0001);
+                }
+                assert!(rect.min.distance(original.min) < 1.0);
+            });
+        }
+    }
+
+    #[test]
     fn primary_and_secondary_text_are_legible_on_each_surface() {
-        for palette in [&DARK, &LIGHT] {
+        for (_, palette, _) in THEMES {
             for foreground in [palette.text, palette.text2] {
                 for surface in [palette.bg0, palette.bg1, palette.bg2, palette.bg3] {
                     assert!(contrast(luminance(foreground), luminance(surface)) >= 4.5);

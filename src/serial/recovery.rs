@@ -46,6 +46,8 @@ mod win {
         poll_at: Instant,
         check_at: Instant,
         overflow_at: Instant,
+        // Latched Windows flags, aggregated by the driver between 150 ms polls.
+        pub(in crate::serial) faults: u32,
     }
 
     fn state(port: &NativePort) -> std::io::Result<DCB> {
@@ -75,6 +77,7 @@ mod win {
                 poll_at: now,
                 check_at: now,
                 overflow_at: now,
+                faults: 0,
             }
         }
 
@@ -103,6 +106,7 @@ mod win {
         }
 
         pub fn poll(&mut self, port: &mut NativePort) -> Option<String> {
+            self.faults = 0;
             let now = Instant::now();
             if now < self.poll_at {
                 return None;
@@ -120,6 +124,7 @@ mod win {
             } else {
                 false
             };
+            self.faults = flags & (CE_FRAME | CE_RXPARITY | CE_BREAK | CE_RXOVER | CE_OVERRUN);
             let line_error = flags & (CE_FRAME | CE_RXPARITY) != 0;
             let overflow = flags & (CE_RXOVER | CE_OVERRUN) != 0 && now >= self.overflow_at;
             if overflow {

@@ -218,7 +218,7 @@ impl App {
     }
 
     fn triggers_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(t("收到匹配的行时自动回复、提醒或运行脚本。")).small().color(TEXT3()));
+        ui.add(egui::Label::new(RichText::new(t("收到匹配的行时自动回复、提醒或运行脚本。")).small().color(TEXT3())).wrap());
         ui.add_space(6.0);
         let mut changed = false;
         let mut del = None;
@@ -237,20 +237,22 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             changed |= switch(ui, &mut tr.on).changed();
-                            let title = if tr.pat.is_empty() { t("（未设置）").to_string() } else { tr.pat.clone() };
-                            let r = ui.add(
-                                egui::Label::new(RichText::new(title).font(FontId::new(12.5, FontFamily::Monospace)).color(if tr.on { TEXT() } else { TEXT3() }))
-                                    .truncate()
-                                    .sense(Sense::click()),
-                            );
-                            if r.clicked() {
-                                self.dock.trig_open = if open { None } else { Some(i) };
-                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if hits > 0 {
                                     ui.label(RichText::new(compact(hits)).font(FontId::new(11.0, FontFamily::Monospace)).color(ACCENT()))
                                         .on_hover_text(t("命中次数"));
                                 }
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    let title = if tr.pat.is_empty() { t("（未设置）").to_string() } else { tr.pat.clone() };
+                                    let r = ui.add(
+                                        egui::Label::new(RichText::new(title).font(FontId::new(12.5, FontFamily::Monospace)).color(if tr.on { TEXT() } else { TEXT3() }))
+                                            .truncate()
+                                            .sense(Sense::click()),
+                                    );
+                                    if r.clicked() {
+                                        self.dock.trig_open = if open { None } else { Some(i) };
+                                    }
+                                });
                             });
                         });
                         // 摘要
@@ -274,27 +276,29 @@ impl App {
                             return;
                         }
                         ui.add_space(4.0);
+                        // Allocate the trailing chip first. TextEdit adds its margin to desired_width,
+                        // so a fixed subtraction can grow the persisted side panel on every frame.
                         ui.label(RichText::new(t("收到")).small().color(TEXT3()));
-                        ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(vec2(ui.available_width(), ui.spacing().interact_size.y), Layout::right_to_left(Align::Center), |ui| {
+                            changed |= small_chip(ui, &mut tr.regex, ".*", t("正则表达式"));
                             changed |= ui
                                 .add(
                                     egui::TextEdit::singleline(&mut tr.pat)
                                         .font(FontId::new(12.5, FontFamily::Monospace))
-                                        .desired_width(ui.available_width() - 42.0)
+                                        .desired_width(f32::INFINITY)
                                         .hint_text(t("文字或正则")),
                                 )
                                 .changed();
-                            changed |= small_chip(ui, &mut tr.regex, ".*", t("正则表达式"));
                         });
                         ui.label(RichText::new(t("回复")).small().color(TEXT3()));
-                        ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(vec2(ui.available_width(), ui.spacing().interact_size.y), Layout::right_to_left(Align::Center), |ui| {
+                            small_chip(ui, &mut tr.hex, "HEX", t("按十六进制字节发送"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut tr.reply)
                                     .font(FontId::new(12.5, FontFamily::Monospace))
-                                    .desired_width(ui.available_width() - 60.0)
+                                    .desired_width(f32::INFINITY)
                                     .hint_text(if tr.hex { "AA 55 01" } else { t("留空 = 不回复") }),
                             );
-                            small_chip(ui, &mut tr.hex, "HEX", t("按十六进制字节发送"));
                         });
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(t("延时")).small().color(TEXT3()));
@@ -308,7 +312,8 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(t("运行脚本")).small().color(TEXT3()));
                                 egui::ComboBox::from_id_salt(("trs", i))
-                                    .width(130.0)
+                                    .width(ui.available_width().min(130.0))
+                                    .truncate()
                                     .selected_text(if tr.script.is_empty() { t("无") } else { tr.script.as_str() })
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(&mut tr.script, String::new(), t("无"));
@@ -465,4 +470,42 @@ pub(super) fn dashed_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_dock_keeps_the_resized_width() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let settings = Settings {
+            dock_tab: 1,
+            telemetry: false,
+            auto_update: false,
+            triggers: vec![Trigger::default()],
+            ..Default::default()
+        };
+        let mut app = App::with_settings(&cc, settings, vec![], vec![]);
+        app.dock.trig_open = Some(0);
+        for width in [360., 244., 192., 192.] {
+            if width < 300. {
+                app.s.triggers[0].pat = "long pattern ".repeat(12);
+                app.s.triggers[0].reply = "reply ".repeat(30);
+                app.s.triggers[0].script = "script ".repeat(15);
+                app.s.scripts = vec![Script::default()];
+                app.dock.trig_hits = vec![12345];
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 520.))),
+                ..Default::default()
+            };
+            let _ = cc.egui_ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    app.dock_ui(ui);
+                    assert!(ui.min_rect().width() <= width + 0.5, "dock expanded from {width} to {}", ui.min_rect().width());
+                });
+            });
+        }
+    }
 }

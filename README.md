@@ -24,6 +24,14 @@
 
 QCCOM is a single portable executable written in Rust with [egui](https://github.com/emilk/egui). No installer, no runtime, no admin rights. It starts in well under a second and stays smooth with hundreds of thousands of log lines.
 
+## The 3.0 workbench
+
+- Right-click a serial log entry to inspect raw bytes, signal strength and surrounding events, then trace the fault to code and commits. Try the 28-byte AT response in the assistant’s offline retest without a device.
+- Press **F1** in the editor to search symbols and references, or select code and press **Ctrl+I** to review changes. Install clangd, rust-analyzer or Pyright for language-aware completions and diagnostics.
+- Switch between classic Git history, the branch panorama and firmware releases. Compare A and B, check build artifacts, and record offline and device verification separately.
+
+The optional assistant works with local models or your provider key. Review outbound requests and project restrictions. Approve each desktop operation individually. Only build trusted projects, as builds execute project code. See the [user guide](docs/USER_GUIDE.md).
+
 ## Signal acquisition and MCP
 
 Open **Debug → More → Acquisition** on the device connection to plot VOFA+ FireWater or JustFloat samples, tune parameters, capture threshold events and compare recordings. SLCAN frames and DBC signals share the timeline. The file menu supports CSV export, MDF4 numeric groups, snapshots and continuous disk recording. **More → AI connection** shares the selected session with a local stdio MCP client. Each double-click on the executable starts an independent QCCOM process. [Workbench guide](README.zh-CN.md)

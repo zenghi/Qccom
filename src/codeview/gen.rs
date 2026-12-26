@@ -1178,6 +1178,19 @@ impl CodeView {
             ui.close_menu();
         }
         item(ui, Act::FindRefs, t("查找引用"));
+        ui.menu_button(t("语言服务"), |ui| {
+            self.semantic_controls(ui);
+            for (act, label) in [
+                (Act::SemanticComplete, t("语义补全")),
+                (Act::SignatureHelp, t("参数提示")),
+                (Act::Problems, t("代码诊断")),
+                (Act::QuickFix, t("快速修复")),
+                (Act::SemanticRename, t("语义重命名")),
+            ] {
+                item(ui, act, label);
+            }
+        });
+        self.rename_menu(ui);
         self.format_menu(ui, km);
         ui.separator();
         item(ui, Act::HlToggle, t("高亮当前词"));
@@ -1188,6 +1201,15 @@ impl CodeView {
         item(ui, Act::BlockComment, t("切换块注释"));
         item(ui, Act::IfZero, t("用 #if 0 包裹 / 取消"));
         if let Some(sel) = self.selected_text(ui.ctx()) {
+            item(ui, Act::InlineAssistant, t("行内 AI 改码"));
+            if menu_item(ui, t("AI 评审选区"), "") {
+                self.events.push(CodeEvt::Studio(sel.clone()));
+                ui.close_menu();
+            }
+            if menu_item(ui, t("关联日志与 Git"), "") {
+                self.events.push(CodeEvt::Trace(sel.clone()));
+                ui.close_menu();
+            }
             if menu_item(ui, t("发到社区求助"), "") {
                 let lang = self.tabs.get(self.active).and_then(|d| d.path.extension()).and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                 self.events.push(CodeEvt::Ask(sel.clone(), lang));

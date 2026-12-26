@@ -2,6 +2,7 @@
 //! 电路数据和仿真在 crate::circuit，这里只管界面和交互。
 
 mod assistant;
+pub(crate) use assistant::saved_model;
 mod canvas;
 pub mod draw;
 mod flow;

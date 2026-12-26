@@ -357,6 +357,12 @@ pub enum Act {
     ZoomOut,
     GotoDef,
     FindRefs,
+    InlineAssistant,
+    SemanticComplete,
+    SignatureHelp,
+    QuickFix,
+    Problems,
+    SemanticRename,
     NavBack,
     NavFwd,
     // 副页面
@@ -520,6 +526,12 @@ acts! {
     Act::ZoomIn, "code.zoom_in", "放大字号", Code, ["Ctrl+=", "Ctrl++"];
     Act::ZoomOut, "code.zoom_out", "缩小字号", Code, ["Ctrl+-"];
     Act::GotoDef, "code.goto_def", "跳转到定义", Code, ["F12"];
+    Act::InlineAssistant, "code.inline_assist", "行内 AI 改码", Code, ["Ctrl+I"];
+    Act::SemanticComplete, "code.complete", "语义补全", Code, ["Ctrl+Space"];
+    Act::SignatureHelp, "code.signature", "参数提示", Code, ["Ctrl+Shift+Space"];
+    Act::QuickFix, "code.fix", "快速修复", Code, ["Ctrl+."];
+    Act::Problems, "code.problems", "代码诊断", Code, ["Ctrl+Alt+M"];
+    Act::SemanticRename, "code.rename", "语义重命名", Code, ["Ctrl+Alt+R"];
     Act::FindRefs, "code.refs", "查找引用", Code, ["Shift+F12"];
     Act::NavBack, "nav.back", "后退", Global, ["Alt+←"];
     Act::NavFwd, "nav.forward", "前进", Global, ["Alt+→"];

@@ -3,6 +3,15 @@
 English · [简体中文](USER_GUIDE.zh-CN.md)
 
 - [Feature tour](#feature-tour)
+- [QCCOM 3.0 quick start](#qccom-30-quick-start)
+  - [Two windows and UI performance](#two-windows-and-ui-performance)
+  - [Git graph and merge preview](#git-graph-and-merge-preview)
+  - [Firmware releases and checks](#firmware-releases-and-checks)
+  - [Developer assistant](#developer-assistant)
+  - [Event timeline and raw recording](#event-timeline-and-raw-recording)
+  - [Serial retests and evidence reports](#serial-retests-and-evidence-reports)
+  - [Review edits in a temporary copy](#review-edits-in-a-temporary-copy)
+  - [Project language services](#project-language-services)
 - [The window](#the-window)
   - [Device colors](#device-colors)
 - [Serial connection](#serial-connection)
@@ -44,6 +53,96 @@ Select **Play GIF** to start the demo. You can pause and resume playback, then r
 
 Skip the tour once to stop it opening automatically. Standalone tools and command-line launches that open a file, project or comparison bypass the tour. To open it again, use the gear at the bottom left, **Settings → About** or **Toolbox**, or press `Ctrl+Shift+P` and search for “Feature tour”.
 
+## QCCOM 3.0 quick start
+
+**Try 3.0.2**. Open **AI → Retest → 28 B sample → Run offline checks** to locate `+CSQ: 27,99` in a captured reply. No port, model or API key is required. Device queries require separate approval. See “Serial retests and evidence reports”.
+
+To investigate a failed reconnect, put the serial log beside the code editor. Right-click the error in the log and select **Trace issue**. Click a line number to inspect the code or a commit ID to see what changed. To resume later, open **AI → Workspace snapshots** in the activity bar and save a snapshot. All these steps work locally without an API key.
+
+### Two windows and UI performance
+
+- **Half-screen debugging**. Open Serial, middle-click Code in the activity bar and drag the divider. Click ↗ in the side page header to move Code to another window. Closing it puts Code back. As space runs out, the workbench changes split direction, then switches to tabs. Use **⋯** to select another side page. Enlarge the window to restore the split. Use ↑ and ↓ to page through a long activity bar.
+- **Settings → Appearance**. Preview Obsidian, Aurora and White porcelain. Under **Interface density**, Simple enlarges controls, Standard keeps everyday spacing, Professional fits more on a half screen and Immersive narrows the activity bar to icons with tooltips. The gear menu also switches density. **Reduce motion** skips transitions on navigation, buttons and switches while retaining focus outlines.
+- **Investigate a pause**. Reset the counters in **Settings → General → UI performance**, return to the workspace, repeat the action and reopen the panel. QCCOM keeps up to 3,600 frames locally and pauses sampling in Settings. Hover over a bar for one frame or copy the results. UI measures the main window update. eframe CPU includes rendering and excludes time waiting for vertical sync. P95 and P99 show the time within which 95% and 99% of sampled frames completed. The slow-frame count uses a 60 Hz budget of about 16.67 ms.
+
+### Git graph and merge preview
+
+Use the three buttons at the top of Git. Narrow windows shorten the labels and move more actions under **⋯**.
+
+- **Combine filters**. In history or the branch map, filter by subject, author, path and date range. Try `fix author:"Demo Engineer" path:src/net since:2025-01-01`. Dates include both endpoints in local commit time.
+- **Rename in code**. Right-click an identifier in a C/C++ document. Preview all matches and check individual occurrences. Scanning skips comments, strings, preprocessor directives and line continuations. Inspect same-name variables in other scopes. One undo reverses the edit. Limited to the current file, at most 1 MiB and 512 matches.
+- **History**. Select a commit to see its changes. Page sideways through crowded graph lanes. **Mainline** highlights the first-parent chain from HEAD. Choose **Follow HEAD** separately to jump to a new HEAD after an external commit.
+- **Branch map**. Scroll to zoom, drag to pan or hold Shift while scrolling to move horizontally. Drag the minimap to navigate and click the zoom percentage to reset. Click a node to select it and double-click for details. **Expand graph** hides or restores the lower detail pane.
+- **Merge preview**. Select the target commit and open **Merge preview** in its details. Check the merge base with HEAD, whether the target is already included, whether a fast-forward is possible and which paths changed on both sides. Open **File diff** to inspect them. The preview reads committed versions and performs no merge. Overlapping paths indicate risk. Actual conflicts depend on the changes.
+- **Firmware release**. Compare versions for a specific board and build configuration, enter test evidence and export results. See “Firmware releases and checks” for the steps.
+- **Release checks**. In commit history and the branch map, a check mark means passed, a cross means failed, an empty circle means pending and a dotted circle means multiple builds. No icon means no locally linked artifact. Hover over a single build for its board, configuration, toolchain and digest. Filtering dims unrelated commits while retaining their links. Open the selected commit as B in Firmware release. For multiple builds, choose the target and artifact digest before assessing the result.
+
+### Firmware releases and checks
+
+1. In **Git → Firmware release**, choose baseline **A** and candidate **B** independently. Search branches, tags and commits or paste a full SHA. B follows HEAD by default. A defaults to the latest tag or previous commit. Swap sides, check the common ancestor, inspect commits unique to each side and compare files without switching branches. Shallow clones can have gaps. On a narrow screen, switch between **Release history** and **Check details**.
+2. Select a commit and check for the original commit or equivalent patches on either side. Equivalence covers the latest 128 non-merge commits per side. Check for subsequent reverts. Filtering by verification status dims other commits while preserving parent links.
+3. Choose **Link artifact** and check the board, configuration and toolchain. Files must be 1 B to 128 MiB. ELF and AXF provide ROM and RAM figures. BIN, HEX and S19 link a digest only. Compare matching configurations. Use **Switch target** to choose a digest when several builds exist. ROM changes are relative to the first parent. A dash means missing data. The working tree snapshot reflects the moment of linking.
+4. Under **Record checks**, enter the build ID, link the build log and confirm the commit, toolchain, configuration and local modifications. Record the outcome, evidence and log digest separately for serial replay, MQTT reconnect and hardware checks. Confirm the board ID, observed firmware version and case ID against the physical test log. Changing device details requires another check. Keep the original files separately. QCCOM stores each log’s name, length and SHA-256. Incomplete evidence can leave the overall result pending. Retest results do not automatically populate these manual records.
+5. Choose **Export report** and use a TXT or JSON extension. Review the comparison, build sources, evidence gaps and previous runs. Check filenames, board IDs, commit subjects and notes before sharing. This view does not flash hardware. **AI review** prepares a draft without test notes.
+
+### Developer assistant
+
+Open **AI** in the activity bar. The timeline, local search, snapshots, retests and project actions work without a model. To ask a model a question, configure its API first.
+
+- **Model API**. Choose a preset such as DeepSeek, OpenAI or Claude and enter your API key and model or deployment ID. Click **List models** to choose from the provider or enter an ID manually. For custom endpoints, choose Chat Completions, Responses or Anthropic Messages and enter the API base URL. Remote services require HTTPS. Loopback servers such as a running local Ollama instance may use HTTP. Re-enter the key after changing provider or URL. Choose whether to stream responses and click **Save and return**. Windows can encrypt a saved key with your account. Other platforms keep it for this session only.
+- **Reuse assistant settings**. In **AI → Model API**, import the circuit assistant’s saved endpoint and model. Enter the key separately. To copy in the other direction, go to **Circuit assistant → AI connection settings** and explicitly choose **Use developer assistant settings**. This includes the current session key. Circuit assistant keeps it in memory only. Alternatively, click **Load key from environment** to read `QCCOM_AI_API_KEY`. Reload the key after changing the circuit assistant’s endpoint or protocol.
+- **Local-only projects**. Enable **Only use local models for this project** under Model API to allow new assistant requests and model lists only on loopback. A restricted draft keeps its protection when you switch projects. Clear the draft to start fresh. Project restrictions also apply to the circuit assistant. Manage MCP and external programs separately. You can also use **Project data restrictions** to keep code, logs, or all attachments on local models. Check manually pasted text separately.
+- **AI assistant**. Type a question. Optionally add **Recent logs** (up to 18 lines, 360 characters each), **Function or selection** or **Selected commit** (the commit ID). Right-click selected code and choose **Review selection with AI**, or use **AI review** in Git, to prepare a local draft. Optionally request edits or desktop proposals. The 96 KiB prompt limit includes action instructions.
+- **Review every request**. Enter additional redaction terms such as customer names, one per line, for this session. Click **Preview request** and review the endpoint, model, attachment scope, filtered text and request body. Automatic masking covers common tokens, authorization headers, long device numbers and certificates. Check for missed fields and return to editing if needed. For remote services, confirm the disclosure scope before approving one submission. Preview again after changing the project, permissions or service. The provider may continue processing after you stop receiving.
+- **Capability tests**. Expand the capability section under **Model API**. Test text, streaming or tool calls separately. Each click sends one fixed test request directly and may incur charges. The tool probe uses a no-op `qccom_ping` with no project data. A successful probe covers only the tested feature and model. Token estimates are approximate. Check your provider’s bill for actual charges. If streaming fails its test, the assistant hides the streaming option and uses ordinary replies. A failed tool test hides desktop action proposals. Questions and code reviews remain available.
+- **Trace issues**. Enter an error code, function or MQTT topic and press Enter. With a project open, the search covers recent logs, Git-tracked code and related commits. Click a result to navigate or choose **Add to AI draft**. The log search checks up to 8,192 recent lines or 2 MiB and lists up to 20 matches. A tag containing a commit cannot establish when an issue started.
+- **Workspace snapshots**. Name the snapshot and click **Save snapshot**. QCCOM keeps the latest 20. Reopen the same project before restoring its layout, open files, cursor and selected commit. Log navigation requires the original lines to remain in the buffer. Busy serial ports keep their settings. MQTT subscriptions are restored only when offline with the same broker settings. Restore leaves connections and branches alone. Snapshots omit passwords and log contents. Check paths, hostnames and topics before exporting JSON.
+- **Desktop actions**. Select a local action such as Git status, an offline Cargo check or test, or a CMake build. Alternatively, click **Preview actions** in a model response. Review the project path, proposed edit or target window for each step and click **Approve once**. Editor changes support undo and follow your autosave preferences. Builds and tests run project code and can write files. Use them only on trusted projects. On Windows you can select an external window to focus, tile left or right, maximize, restore or minimize. Task output stays local until you explicitly add it to a draft and send it.
+
+### Event timeline and raw recording
+
+- Right-click a log line and choose log diagnosis, or open recent events in **AI assistant**. Local analysis gathers the selected line and up to 12 buffered lines before it and 24 after. Select an event to check its time, byte count and the first 4,096 bytes in HEX. The error-to-reconnect interval relies on keywords. Verify the device state and message IDs separately.
+- Trace the relevant code or add a line or event range to a draft. Adding evidence leaves the draft local.
+- For complete RX, connect the port and open **AI → Workspace snapshots → Raw serial recording**. Check the port and choose a new BIN file. This records subsequent incoming bytes for that session without TX, timestamps, line numbers or extra line endings. The text recording and auto-save settings are separate.
+- Click **Stop recording**, wait for the file to finish writing and verify the byte count. A reconnect requires a new recording. Treat backlog, write errors and length mismatches as incomplete evidence. Raw BIN files are unredacted.
+- **Read the recording index**. Choosing `rx.bin` also creates `rx.bin.jsonl`. Use new filenames and keep both files private. The `start` record identifies the port, session and settings. Each `rx` record maps its `offset` and `len` to a byte range in the BIN. The host records block receipt in UTC microseconds (`utc_us`). Individual bytes have no wire-level timestamps.
+- **Check completeness**. Compare `written_bytes` and `sha256` in the `stop` record with the BIN. Treat a missing `stop` after a crash or power loss, a digest or length mismatch, or `complete: false` as incomplete. If the recording queue cannot accept another block (4 MiB or 4,096 entries), raw recording stops and normal serial reception continues. On Windows, `driver` records capture driver warnings. The `overflow_reports` count measures observed reports. It cannot establish how many bytes were lost. A quiet driver cannot rule out loss.
+- **Investigate a disconnect**. Look for `gap_start_utc_us`. Reopening the same port name in the same app session may append a `port_reopened` timestamp to the latest index. This neither confirms device identity nor resumes recording. A board can lose power while its USB adapter stays online without a disconnect event.
+
+### Serial retests and evidence reports
+
+**Run offline first**. In **AI → Retest**, select an AT query and CR or CRLF. Save and load templates to reuse the query, timing, assertions and MQTT settings. Templates omit samples and device authorization. Topics and expected messages may be sensitive.
+
+1. Click **28 B sample** to restore the example template. Alternatively, paste text or HEX, open a raw BIN sample or select lines in the serial log and click **Use selected RX**. This reads primary RX only, excluding TX, system lines and monitor port B. Limit each sample to 64 KiB. Use HEX or BIN to preserve exact line endings and binary data.
+2. **Match lines** checks full lines in order, allowing other lines in between. A trailing `*` matches a non-empty suffix. For example, `+CSQ: *` checks that a value was returned. Enter `+CSQ: 27,99` to require those values. **Exact HEX** checks every RX byte, including echo and line endings.
+3. Click **Run offline checks**. In the sample, `+CSQ: 27,99\r\n` starts at offset 9 and occupies 13 bytes. Removing these bytes leaves 15 bytes and should fail the original assertion. Passing establishes only that the sample matched.
+4. For **Check MQTT message**, enter the exact topic, expected full payload and actual offline message. Before testing hardware, connect MQTT and subscribe to the topic. Each round compares the first matching-topic message observed after write acknowledgement, byte for byte. This test never publishes or subscribes automatically. Timing alone cannot establish which device produced a message. Clear the topic and expected payload to disable this check.
+
+**Retry interval experiment**. In **AI → Retest**, simulate 300 retries locally. Keep the defaults of 1 s initially and a 30 s cap. Select the 8-bit wrapping counter and jump to **#257**. The interval drops to 1 s. Switch to stopping the counter at the cap to see the interval stay at 30 s from retry 6 onward. This exercise sends no device commands. Verify actual firmware behavior separately.
+
+**Authorize one hardware run**. Use only a physical module known to support the selected AT query. Each round writes real bytes and cannot be rolled back. Only the listed AT queries can run. Sample contents are never executed.
+
+1. Select the connected port. Stop terminal mode, timed or grouped sends, auto replies, scripts, file transfers, bridging and Modbus tasks. Choose 1–10 rounds, a 250–10,000 ms interval and a 500–30,000 ms per-round timeout. Repeat offline checks after editing the template.
+2. Enter the device ID and observed firmware version. For build traceability, expand **Link a test case and build artifact** and manually enter the case ID and the artifact’s 64-digit hexadecimal SHA-256 digest. Click **Preview authorization**. Within 30 seconds, verify the port, serial settings, device, TX bytes, assertions, count and timing before clicking **Approve and run**. The operator verifies the board and firmware. Reusing the same COM name does not restore approval.
+3. Each round requires a write acknowledgement, matching reply, complete `OK` line and any requested MQTT match. Only a passing round schedules the next one. Errors, timeouts, disconnections, port changes, target changes, closing the assistant or leaving the retest tab stop the run. Use **Stop now** to revoke permission. Unknown writes are never retried automatically. Normal serial capture continues after stopping the test. An overflow of the retest buffer invalidates the result. An observed serial driver error revokes pending approval or stops the active run. Failed rounds retain data already received.
+
+**Share evidence**. Under **Test evidence → Round details**, check timestamps, RX length, assertion offsets and failures. Up to five recent device runs are retained. Choose **Preview report → Export JSON** before quitting. The default summary includes per-round results and RX SHA-256 digests. Enable originals and preview again to include raw RX and MQTT bytes, project paths and board details. Long previews are truncated. Review the exported file before sharing. Clearing records and samples leaves exported files intact.
+
+**Interpret the JSON**. The `passed` field describes the task outcome. A true `query_passed` means the approved hardware query met its assertions. QCCOM cannot independently verify the board or flashed firmware, so `device_verified` remains `false`. Compare `template_sha256` and `offline_rx_sha256` against the template and offline sample. When available, each round includes UTC microsecond timestamps for write acknowledgement, first and last RX and MQTT, plus message digests, `driver_fault` and the number of bytes rejected by the retest buffer (`rejected_bytes`). Include originals to export the manually entered case ID and artifact digest.
+
+### Review edits in a temporary copy
+
+1. In an editable project file, select up to 24,000 characters within 72 KiB and press `Ctrl+I`. Describe the intended change, preview and confirm. You can retrieve your previous draft.
+2. Once a recognized replacement arrives, open **Code review**. Select individual blocks or discard all. The original text must occur in the selection and match uniquely. If the project, file or draft changed, select the code again and press Ctrl+I.
+3. Optionally approve an offline Cargo check or test, or a CMake build, in a temporary copy. It includes Git-tracked files on disk and the proposed target draft, up to 20,000 files and 256 MiB. Other unsaved drafts, untracked dependencies and the original build cache may be absent. Project programs can still access local files and the network. Run trusted projects only. You can stop the task or copy its results.
+4. Apply selected changes to the editor. Autosave settings still apply. Press `Ctrl+Z` once to undo. Verify hardware separately.
+
+### Project language services
+
+In a trusted project, right-click the editor and use **Language services** to start or stop the service. Install `clangd` for C/C++, `rust-analyzer` for Rust or `pyright-langserver` for Python and add it to PATH. Services read local project files and drafts. Ordinary source documents up to 2 MiB are eligible. The built-in index remains available when the service is missing.
+
+Use `Ctrl+Space` for completion, `Ctrl+Shift+Space` for signatures, `Shift+F12` for references and `Ctrl+Alt+M` for diagnostics. Select a diagnostic and press `Ctrl+.` for available fixes. Press `Ctrl+Alt+R` for semantic rename. Features vary by server. Preview cross-file edits before applying them to editor drafts. Autosave settings still apply. The language services menu can undo the last cross-file edit as a group.
+
 ## The window
 
 The thin **activity bar** on the far left switches between the pages:
@@ -52,6 +151,7 @@ The thin **activity bar** on the far left switches between the pages:
 |---|---|
 | Serial | Serial log and send controls. Connection state appears at the bottom. |
 | MQTT, BLE, TCP, SSH | Click a protocol to open its workspace. Right-click to choose where it docks. A dot shows connection or receive activity. |
+| AI | **Developer assistant** connects logs, code and Git, saves snapshots and accesses the model you configure. |
 | `</>` | **Code**: browse source code next to the log. |
 | Branch | **Git**: branches, commit graph and diffs. |
 | Two panes | **Compare**: folder, text, hex, table compare and three-way merge. |
@@ -88,13 +188,15 @@ Press `Ctrl+Shift+P` (or `F1` outside the Code page) and type a few letters of w
 Any page can sit next to the current one: Debug, Code, Git, Compare, Community, any toolbox tool and the circuit.
 
 - **Open**: middle-click an activity-bar icon, or right-click it → *Open on the right* / *Open at the bottom*. You can also drag the icon or an editor tab to the right or bottom edge of the window; a preview shows where it will land, and dropping in the middle swaps it with the main page. In the command palette, type *side*.
+- **Small windows** keep your preferred split direction when possible. If neither direction fits, use the two tabs at the top and the ⋯ menu for other side pages. Enlarge the window to restore the split and divider position. Use ↑ and ↓ to page through a long activity bar.
+- **Compact tools** let you open connection settings, scan for BLE devices and use Ctrl+J for commands. Switch between code, files and search in the editor or between history and working tree changes in Git.
 - The side page adapts to its width. Click its maximize button or double-click the current tab to use the entire work area. Repeat to restore the same tabs, split direction and divider position.
 - **Title bar buttons**: ⇄ swap with the main page, ⬓ move between right and bottom, ↗ pop out into its own window (closing that window puts it back), × close. Several side pages become tabs; middle-click a tab to close it.
 - **Size**: drag the divider; double-click it to reset; drag it almost closed to close the side page.
 - **Opens by itself when it helps**, only the first time: the serial log after flashing, the simulated port when a circuit is powered, generated circuit code, Compare after *Compare with…* or for a Git conflict. Close one and next time it only shows a hint in the status bar. Nothing pops up while you are typing, and `F11` (focus mode) pauses all of it.
 - **Log hints**: a HardFault / assert or `file.c:123` in the log shows a status-bar hint. `file:line` references are underlined; `Ctrl+click` opens the file beside the log. Selecting a line in the code highlights matching log lines.
 - **View together**: switch between the same two pages 3 times within 2 minutes and a small hint offers to put them side by side. Accept it and that pair opens side by side from then on (listed in *Settings → Side page*, where you can remove it).
-- Open **Layout** on the left or use the layout icon in the status bar. Choose single, side by side, stacked or three areas. The *Serial + MQTT / BLE / TCP / SSH* preset opens the serial log with four protocol tabs in the side pane. The right pane moves below the main pane in a narrow window. Other presets include *Firmware debug*, *Simulation* and *Review*. Save a named layout and star it to make it the project default.
+- Open **Layout** on the left or use the layout icon in the status bar. Choose single, side by side, stacked or three areas. The *Serial + MQTT / BLE / TCP / SSH* preset opens the serial log with four protocol tabs in the side pane. Other presets include *Firmware debug*, *Simulation* and *Review*. Save a named layout and star it to make it the project default.
 - `Alt+←` restores the arrangement you came from, and `Ctrl+Tab` lists your pairs and layouts.
 
 ### Settings
@@ -158,7 +260,10 @@ Open the serial plot and select a preset or type a window length of 1–86400 se
 - **Display switches:** timestamp (milliseconds), line numbers, echo of sent data, ANSI colors, level colors, auto scroll.
 - **Keywords.** Enter comma-separated words, and each gets its own highlight color.
 - **Search** (`Ctrl+F`). All matches are highlighted; Enter and Shift+Enter jump between them. **Matches only** hides every other line.
-- **Level filter.** The `ALL` / `ERR` / `WRN` / `INF` / `DBG` chips show live counts. Click one to show that level and above.
+- **Log filters** count completed RX lines. The WRN counter counts warnings. Clicking WRN also shows errors by default. Click the active tag again or choose All to clear this filter. Other searches and filtering rules still apply.
+- **Right-click a tag** or click the edit icon to rename, recolor, reorder, hide or delete tags, or choose “This level only”. The first tag always clears the filter. Choose Apply to save changes or Reset to default followed by Apply to restore the defaults.
+- **Add a tag** for a severity including TRC, a keyword such as `timeout`, or a regular expression such as `(?i)timeout|retry`. A line can count toward multiple tags, once per tag. The limit is 16 tags including All.
+- **Settings → Log → Customize log filters** can also show the tag bar in simple serial mode. In a narrow window use More → Filter by level. Sessions share definitions and keep independent selections and counts. Tags affect the view and its export. Recording, replies and scripts still receive the original data.
 - **Pause** (`Ctrl+P`) freezes the view while data keeps arriving in the background, so nothing is lost.
 - **Scrolling** up stops auto scroll. A **Back to latest** button appears to resume it, with the number of lines that arrived meanwhile.
 - **Moving fast.** `Alt+wheel` scrolls 10× faster, `PgUp / PgDn` and `Ctrl+Home / End` work when the command bar is not focused, and a middle-click starts auto-scrolling (move the mouse away from the anchor to set the speed, click again to stop). Marks next to the scrollbar show where errors, warnings, search hits and bookmarks are; click one to jump there. `Ctrl+G` jumps to a time such as `12:30` or `12:30:05.250`.
@@ -401,6 +506,7 @@ Click `</>` in the activity bar, then **Open folder** to open your firmware proj
 ### F1 search and project-wide replacement
 
 - **Find files and text** (`F1` in Code) searches paths and text together, including unsaved edits. Enter `src/main.c:42` and select a file to jump to line 42. Use ↑ / ↓ to select, Tab to switch groups, Enter to open and Esc to return. Without a project it searches open files.
+- **Symbols → Exact symbol**. Enter `uart_init` in F1 and enable exact matching to exclude `UART_Init` and `uart_init_dma`. Names must match in full, including case. Combine with include, exclude, open files only and changed only. Check the result source to distinguish language server results from the built-in search. To find usages, place the cursor on the symbol and choose **References at cursor**.
 - **Search preview**. Press F1 and hover or use the arrow keys to preview surrounding lines, including unsaved text. Click the preview to open the result or hide it to see more hits.
 - **Include / exclude** accepts lists separated by commas or semicolons. Try `src/**, *.h` for includes and `Drivers/, tests/, *.log` for exclusions. Right-click a result to exclude a file, directory or extension, or search only that directory. Remember scope for one project and use Reset to clear it. Build outputs and ignored paths are skipped by default except for open files. Explicit exclusions still apply to open files. Right-click a result to copy the project-relative path, or the file path when no project is open.
 - **Changed only** searches files with Git changes and unsaved edits. Combine it with open files only. Aa, ab and .* control case, whole words and regex for text matches. Queries and temporary switches are not saved with the project.
@@ -560,6 +666,12 @@ Open **SSH** in the activity bar to log in to a board, gateway or server using S
 ## Circuits and wiring
 
 The circuit assistant offers local wiring checks and can plot a simulated pin voltage over 1–250 ms.
+
+**Use the circuit assistant**
+
+1. Choose **Check wiring locally** for a model-free inspection. In **AI connection settings**, Chat Completions, Responses and Anthropic Messages all support circuit tool requests. The provider and model must also support tool calls. **Test connection** sends a test request to the selected provider.
+2. Select components to limit the context to those parts and connected nets. With nothing selected, the current circuit is in scope. Enter a question and click **Preview request**, or choose **Analyze wiring**. Check the endpoint, model, component IDs, wiring and diagnostic details. Part names may contain customer information.
+3. **Approve this analysis** allows up to five rounds of requests for limited local simulation and checks. This approval includes sending the resulting tool output back to the selected model during the analysis. Preview again if the model, endpoint, selection or circuit changes. Approve each new analysis separately. Verify simulation results with physical measurements.
 
 The oscilloscope opens below the canvas. Drag its top edge to resize it. Power on the starter LED circuit to see live probe and series ammeter readings. Select Voltage or Current to change units. Add a voltage probe to a node or insert an ammeter in series with a branch. Press R to rotate while placing or Esc to cancel. New probes take the first free channel from CH1 to CH8.
 
@@ -843,7 +955,7 @@ If QCCOM is already running, the file goes to the open window instead of startin
 
 ## Theme
 
-Preview Dark, Light, Indigo, Black Gold, Pine, Porcelain, Graphite, Dusk Rose, Glacier, Celadon, Night Flight and Wisteria or follow the system in Settings → Appearance. Editor backgrounds and syntax colors follow the theme. Your custom colors take precedence. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
+Preview Obsidian, Aurora, White porcelain, Dark, Light, Indigo, Black Gold, Pine, Porcelain, Graphite, Dusk Rose, Glacier, Celadon, Night Flight and Wisteria or follow the system in Settings → Appearance. Editor backgrounds and syntax colors follow the theme. Your custom colors take precedence. Use the gear menu or command palette to switch. Independent tools read the selected theme at launch.
 
 In **Settings → Appearance → Surface style**, preview seven styles for navigation, tabs and overlays. Choose Flat, Soft (default), Glass, Brushed metal, Porcelain, Aurora or Ink. In a split editor, an outline marks the pane that receives keyboard input.
 
@@ -942,6 +1054,10 @@ Every shortcut can be changed in Settings → Keyboard Shortcuts (`Ctrl+K Ctrl+S
 | Ctrl+Shift+5 | New terminal |
 | F12 / Ctrl+click | Go to definition |
 | Shift+F12 | Find references |
+| Ctrl+I | Review selected code |
+| Ctrl+Space / Ctrl+Shift+Space | Completion / parameter hints |
+| Ctrl+Alt+M / Ctrl+. | Diagnostics / quick fixes |
+| Ctrl+Alt+R | Semantic rename |
 | Alt+← / Alt+→ | Back / forward (across pages too) |
 | Ctrl+Tab | Recently used pages, tools and files |
 | Ctrl+Alt+\\ | Open / close the side page |

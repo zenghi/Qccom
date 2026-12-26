@@ -62,7 +62,7 @@ impl Library {
 }
 
 #[cfg(windows)]
-fn dpapi(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+pub(super) fn dpapi(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     let input = CRYPT_INTEGER_BLOB {

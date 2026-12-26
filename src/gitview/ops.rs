@@ -15,6 +15,7 @@ pub(super) struct Ops {
     pub subs: Vec<(char, String, String)>,
     pub open_subs: bool,
     pub sizes: Vec<SizePoint>,
+    pub evidence: firmware::Catalog,
     /// 打标签窗口：(名字, 说明, 推送到远程)
     pub tag_win: Option<(String, String, bool)>,
 }
@@ -22,7 +23,7 @@ pub(super) struct Ops {
 pub(super) enum OpMsg {
     Checks(Vec<Issue>, bool, bool),
     Subs(u64, Vec<(char, String, String)>),
-    Sizes(u64, Vec<SizePoint>),
+    Sizes(u64, Vec<SizePoint>, firmware::Catalog),
     SizeRecorded(Result<(), String>),
     Draft(String, bool),
     /// 提交完成：成功时清空提交框
@@ -34,7 +35,7 @@ impl GitView {
         self.ops.extra_gen += 1;
         let g = self.ops.extra_gen;
         self.spawn(move |r| Msg::Ops(OpMsg::Subs(g, gitops::submodules(&r))));
-        self.spawn(move |r| Msg::Ops(OpMsg::Sizes(g, gitops::load_sizes(&r))));
+        self.spawn(move |r| Msg::Ops(OpMsg::Sizes(g, gitops::load_sizes(&r), firmware::Catalog::read(&r))));
     }
 
     pub(super) fn on_ops(&mut self, m: OpMsg) {
@@ -52,7 +53,10 @@ impl GitView {
                 }
             }
             OpMsg::Subs(g, s) if g == self.ops.extra_gen => self.ops.subs = s,
-            OpMsg::Sizes(g, s) if g == self.ops.extra_gen => self.ops.sizes = s,
+            OpMsg::Sizes(g, s, index) if g == self.ops.extra_gen => {
+                self.ops.sizes = s;
+                self.ops.evidence = index;
+            }
             OpMsg::Subs(..) | OpMsg::Sizes(..) => {}
             OpMsg::SizeRecorded(Ok(())) => self.load_extra(),
             OpMsg::SizeRecorded(Err(e)) => self.toast(tf("{} 失败：{}", &[&t("记录固件体积"), &friendly_err(&e)]), ERR()),
@@ -141,13 +145,20 @@ impl GitView {
                 bottom: 8,
             })
             .show(ui, |ui| {
-                let te = ui.add(
-                    egui::TextEdit::multiline(&mut self.ops.msg)
-                        .hint_text(t("提交说明（Ctrl+Enter 提交）"))
-                        .margin(egui::Margin::symmetric(8, 6))
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
+                let te = egui::ScrollArea::vertical()
+                    .id_salt("commit-message")
+                    .max_height((ui.available_height() * 0.25).clamp(52., 180.))
+                    .min_scrolled_height(1.)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.ops.msg)
+                                .hint_text(t("提交说明（Ctrl+Enter 提交）"))
+                                .margin(egui::Margin::symmetric(8, 6))
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY),
+                        )
+                    })
+                    .inner;
                 let ctrl_enter = te.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
                 ui.add_space(4.0);
                 let busy = self.busy.is_some() || self.ops.checking;
@@ -298,7 +309,7 @@ impl GitView {
         });
     }
 
-    fn more_items(&mut self, ui: &mut Ui, busy: bool, hb: Option<&Branch>) {
+    pub(super) fn more_items(&mut self, ui: &mut Ui, busy: bool, hb: Option<&Branch>) {
         ui.add_enabled_ui(!busy, |ui| {
             if ui.button(t("拉取并合并（git pull）")).clicked() {
                 self.run_op(t("拉取并合并"), vec!["pull".into(), "--ff-only".into()]);

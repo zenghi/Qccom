@@ -359,7 +359,7 @@ pub fn base64(d: &[u8]) -> String {
 }
 
 /// 本机、局域网地址（开发板通常在这里）和 NO_PROXY 里列出的主机不走环境变量里的代理
-fn use_proxy(url: &str) -> bool {
+pub(crate) fn use_proxy(url: &str) -> bool {
     let host = url.split("://").nth(1).unwrap_or(url);
     let host = host.split(['/', '?', '#']).next().unwrap_or("");
     let host = host.rsplit('@').next().unwrap_or(host);

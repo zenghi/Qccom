@@ -64,6 +64,16 @@ impl App {
         self.ble.get_or_insert_with(|| ble::Hub::start(ctx))
     }
 
+    pub(super) fn ble_scan_shortcut(&mut self, ui: &mut egui::Ui) {
+        let scanning = self.ble.as_ref().is_some_and(|hub| hub.st.lock().unwrap().scanning);
+        let (label, color) = if scanning { (t("停止"), WARN()) } else { (t("扫描"), ACCENT()) };
+        let button = egui::Button::new(RichText::new(label).strong().color(color)).min_size(vec2(52., 26.));
+        if ui.add(button).clicked() {
+            self.debug_drawer = Some(DebugDrawer::Devices);
+            self.ble_hub().send(HubCmd::Scan(!scanning));
+        }
+    }
+
     pub(super) fn ble_connect(&mut self) -> Option<Connection> {
         if self.s.net.ble.id.is_empty() {
             self.toast(t("先在列表里选一个设备"), WARN());

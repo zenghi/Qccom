@@ -257,6 +257,10 @@ impl LogBuf {
         self.dropped + self.lines.len() as u64
     }
 
+    pub(crate) fn completed_end(&self) -> u64 {
+        self.total() - u64::from(self.open)
+    }
+
     pub fn get(&self, id: u64) -> Option<&Line> {
         id.checked_sub(self.dropped).and_then(|i| self.lines.get(i as usize))
     }

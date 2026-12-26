@@ -753,6 +753,7 @@ impl App {
         self.compile_rules();
         self.compile_triggers();
         self.apply_frame();
+        self.tag_state.invalidate();
         self.buf.rerender(self.s.encoding);
         let label = if name.is_empty() { t("默认") } else { name };
         self.toast(tf("已切换到配置方案「{}」", &[&label]), OK());

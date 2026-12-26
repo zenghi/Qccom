@@ -506,6 +506,7 @@ pub struct Editor {
     sb_grab: Option<(bool, f32)>,
     ctrl_down_at: Option<usize>,
     completion: Option<Completion>,
+    pub signature: Option<(u64, usize, String)>,
     pub id: egui::Id,
     pub focus_req: bool,
     /// 上一帧可见的行数（翻页用）
@@ -547,6 +548,7 @@ impl Editor {
             sb_grab: None,
             ctrl_down_at: None,
             completion: None,
+            signature: None,
             id,
             focus_req: false,
             page_rows: 30,
@@ -558,6 +560,24 @@ impl Editor {
             doc_req: None,
             mark_cache: (u64::MAX, 0, vec![]),
         }
+    }
+
+    pub fn has_completion(&self) -> bool {
+        self.completion.is_some()
+    }
+    pub fn suggest(&mut self, buf: &Buf, words: Vec<String>) {
+        if words.is_empty() || self.sels.len() != 1 || !self.primary_sel().empty() {
+            return;
+        }
+        let caret = self.head();
+        let (a, _) = buf.word_at(caret).unwrap_or((caret, caret));
+        self.completion = Some(Completion {
+            range: a..caret,
+            caret,
+            version: buf.ver,
+            words,
+            selected: 0,
+        });
     }
 
     pub fn dirty(&self) -> bool {
@@ -3213,6 +3233,24 @@ impl Editor {
 
         if pressed || !self.ime.preedit.is_empty() || self.completion.as_ref().is_some_and(|c| c.version != buf.ver || c.caret != self.primary_sel().h) {
             self.completion = None;
+        }
+        if !focused || pressed || ui.input(|i| i.key_pressed(Key::Escape)) || self.signature.as_ref().is_some_and(|(ver, head, _)| *ver != buf.ver || *head != self.head()) {
+            self.signature = None;
+        }
+        if let Some((_, head, sig)) = &self.signature {
+            let at = pos2(x_of(*head), row_y(row_of(*head)));
+            if text_rect.contains(at) {
+                egui::Area::new(self.id.with("signature"))
+                    .order(egui::Order::Tooltip)
+                    .interactable(false)
+                    .fixed_pos(pos2(at.x, if at.y - text_rect.top() > 56. { at.y - 54. } else { at.y + row_h }))
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_max_width(text_rect.width().clamp(140., 630.));
+                            ui.label(egui::RichText::new(sig).monospace().color(ACCENT()));
+                        });
+                    });
+            }
         }
         if let Some(c) = &self.completion {
             let caret = pos2(x_of(c.caret), row_y(row_of(c.caret)));

@@ -147,7 +147,10 @@ fn settings_row(ui: &mut egui::Ui, q: &str, title: &str, desc: &str, stacked: bo
 
 /// 这一类里有没有设置项匹配搜索（决定搜索时显示不显示分类标题）
 fn cat_matches(cat: Cat, q: &str) -> bool {
-    if cat == Cat::Appearance && search_material(q) {
+    if cat == Cat::General && frame_time::matches(q) {
+        return true;
+    }
+    if cat == Cat::Appearance && (search_material(q) || search_theme(q) || search_density(q) || find_ci(t("减少动态效果"), q).is_some() || find_ci(motion_tip(), q).is_some()) {
         return true;
     }
     if cat == Cat::Editor && (search_colors(q) || search_keywords(q)) {
@@ -192,6 +195,7 @@ fn cat_matches(cat: Cat, q: &str) -> bool {
             "发送回显",
             "ANSI 颜色",
             "级别着色",
+            "自定义日志标签",
             "高亮预设",
             "复制时带时间戳",
             "保留行数",
@@ -822,6 +826,7 @@ impl App {
                 }
             });
         });
+        self.frame_times.show(ui, q);
         row(ui, q, t("终端右键快速粘贴"), t("在底部命令行终端右键粘贴，Shift + 右键打开菜单。"), |ui| {
             ui.checkbox(&mut self.shells.s.right_click_paste, t("启用"));
         });
@@ -988,8 +993,26 @@ impl App {
         );
     }
 
+    pub(super) fn refresh_density(&self, ctx: &egui::Context) {
+        set_density(self.s.density, self.s.reduce_motion);
+        apply(ctx, self.s.font_size, &self.s.theme);
+        self.repaint_log_windows(ctx);
+    }
+
     fn prefs_appearance(&mut self, ui: &mut egui::Ui, q: &str) {
-        if q.is_empty() || find_ci(t("界面主题"), q).is_some() || crate::theme::choices().iter().any(|(_, name)| find_ci(name, q).is_some()) {
+        if search_density(q) {
+            if let Some(profile) = density_picker(ui, self.s.density) {
+                self.s.density = profile;
+                self.refresh_density(ui.ctx());
+            }
+        }
+        row(ui, q, t("减少动态效果"), motion_tip(), |ui| {
+            if switch(ui, &mut self.s.reduce_motion).changed() {
+                self.refresh_density(ui.ctx());
+            }
+        });
+        if search_theme(q) {
+            ui.add_space(9.);
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(t("界面主题")).size(13.5).color(TEXT()));
                 ui.add_space(12.);
@@ -1009,7 +1032,9 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12., 14.);
-                for (mode, name) in crate::theme::choices().into_iter().skip(1) {
+                let choices = crate::theme::choices();
+                let all = q.is_empty() || find_ci(t("界面主题"), q).is_some() || find_ci(t("跟随系统"), q).is_some();
+                for &(mode, name) in choices[1..].iter().filter(|(_, name)| all || find_ci(name, q).is_some()) {
                     if theme_card(ui, mode, name, self.s.theme == mode).clicked() {
                         let ctx = ui.ctx().clone();
                         self.set_theme(&ctx, mode);
@@ -1218,6 +1243,11 @@ impl App {
         row(ui, q, t("ANSI 颜色"), t("解析终端颜色转义码（\\x1b[31m 等）"), |ui| {
             if switch(ui, &mut self.s.ansi).changed() {
                 self.repaint_log_windows(ui.ctx());
+            }
+        });
+        row(ui, q, t("自定义日志标签"), t("标签配置共用，筛选只影响当前会话。"), |ui| {
+            if ui.button(t("编辑")).clicked() {
+                self.edit_log_tags(ui.ctx(), self.tag_state.selected);
             }
         });
         row(ui, q, t("级别着色"), t("ERROR / WARN 整行上色，级别标记高亮"), |ui| {
@@ -2074,6 +2104,78 @@ fn blend_bg() -> Color32 {
     Color32::from_rgb(mix(b.r(), o.r()), mix(b.g(), o.g()), mix(b.b(), o.b()))
 }
 
+fn motion_tip() -> &'static str {
+    t("关闭导航、按钮与开关的过渡，保留焦点和选中状态。")
+}
+
+fn search_theme(q: &str) -> bool {
+    q.is_empty() || find_ci(t("界面主题"), q).is_some() || crate::theme::choices().iter().any(|(_, name)| find_ci(name, q).is_some())
+}
+
+fn search_density(q: &str) -> bool {
+    q.is_empty() || find_ci(t("界面密度"), q).is_some() || Density::ALL.iter().any(|mode| find_ci(mode.label(), q).is_some() || find_ci(mode.hint(), q).is_some())
+}
+
+/// Use previews rather than a text-only menu. Labels remain visible when a
+/// narrow settings pane wraps the four options into two or four rows.
+fn density_picker(ui: &mut egui::Ui, current: Density) -> Option<Density> {
+    let width = ui.available_width().max(1.);
+    let text = FontId::proportional(12.5);
+    let min_width = Density::ALL
+        .iter()
+        .map(|mode| ui.painter().layout_no_wrap(mode.label().into(), text.clone(), TEXT()).size().x + 22.)
+        .fold(86., f32::max);
+    let cols = [4usize, 2, 1].into_iter().find(|&n| n as f32 * (min_width + 8.) - 8. <= width).unwrap_or(1);
+    let span = ((width + 8.) / cols as f32 - 8.).floor().max(1.);
+    let mut clicked = None;
+    ui.label(RichText::new(t("界面密度")).size(13.5).color(TEXT()));
+    for row in Density::ALL.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.;
+            for &mode in row {
+                let on = current == mode;
+                let (rect, response) = ui.allocate_exact_size(vec2(span, 67.), Sense::click());
+                if response.clicked() && !on {
+                    clicked = Some(mode);
+                }
+                let p = ui.painter_at(rect);
+                let heat = transition(ui.ctx(), response.id.with("density"), response.hovered());
+                let tint = if on { 0.10 } else { 0.045 * heat };
+                let edge = if on { ACCENT() } else { LINE().lerp_to_gamma(LINE_HI(), heat) };
+                let base = BG1().lerp_to_gamma(ACCENT(), tint);
+                p.rect(snap_rect(&p, rect), R_CARD, base, st(pixel_width(&p, 1.), edge), egui::StrokeKind::Inside);
+                let color = if on { ACCENT() } else { TEXT2().lerp_to_gamma(TEXT(), heat) };
+                if span > 58. {
+                    let rail = if mode == Density::Immersive { 4. } else { 9. };
+                    let origin = rect.center_top() + vec2(-23., 11.);
+                    p.rect_filled(Rect::from_min_size(origin, vec2(rail, 24.)), 2., color.gamma_multiply(0.5));
+                    let n = match mode {
+                        Density::Simple => 2,
+                        Density::Professional => 4,
+                        _ => 3,
+                    };
+                    let step = 26. / n as f32;
+                    for i in 0..n {
+                        let r = Rect::from_min_size(origin + vec2(rail + 4., step * i as f32), vec2(42. - rail, step - 2.));
+                        p.rect_filled(snap_rect(&p, r), 1.5, color.gamma_multiply(if i == 0 { 0.9 } else { 0.34 }));
+                    }
+                }
+                p.text(rect.center_bottom() - vec2(0., 16.), Align2::CENTER_CENTER, mode.label(), text.clone(), color);
+                if on {
+                    p.circle_filled(rect.right_top() + vec2(-8., 8.), 2.5, ACCENT());
+                }
+                if response.has_focus() {
+                    focus_ring(ui, rect, 8., ACCENT());
+                }
+                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, mode.label()));
+                response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(mode.hint());
+            }
+        });
+    }
+    ui.label(RichText::new(clicked.unwrap_or(current).hint()).size(12.).color(TEXT3()));
+    clicked
+}
+
 fn material_description() -> &'static str {
     t("调整导航、标签和浮层的光影，代码与终端底色保持清晰。")
 }
@@ -2266,6 +2368,19 @@ mod material_tests {
         assert_eq!(material_rows(&widths, 55.), 7);
         widths[3] = 155.;
         assert_eq!(material_rows(&widths, 568.), 2);
+    }
+
+    #[test]
+    fn palettes_and_density_can_be_found_by_display_name() {
+        for (_, name) in crate::theme::choices() {
+            assert!(cat_matches(Cat::Appearance, name));
+            assert!(search_theme(name));
+        }
+        for profile in Density::ALL {
+            assert!(cat_matches(Cat::Appearance, profile.label()));
+            assert!(search_density(profile.hint()));
+        }
+        assert!(cat_matches(Cat::Appearance, motion_tip()));
     }
 
     #[test]

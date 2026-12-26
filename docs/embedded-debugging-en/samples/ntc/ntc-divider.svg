@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 450" width="1120" height="450" role="img" aria-labelledby="title desc">
+<title id="title">NTC divider · 12-bit ADC</title>
+<desc id="desc">The NTC to ground trace falls as temperature rises. The NTC to Vref trace rises. Both cross at 25 °C with equal 10 kΩ resistances.</desc>
+<rect width="1120" height="450" fill="#0b111a" rx="16"/>
+<g font-family="DejaVu Sans, Arial, sans-serif">
+<text x="38" y="43" fill="#e7eff6" text-anchor="start" font-size="22">NTC  /  12-bit ADC</text>
+<text x="1082" y="43" fill="#aec0d2" text-anchor="end" font-size="18">R25 = Rs = 10 kΩ     ·     B = 3950 K     ·     Vref = 3.3 V</text>
+<path d="M36 65H1084 M454 88V412" fill="none" stroke="#344454" stroke-width="1" />
+<text x="125" y="109" fill="#58eddb" text-anchor="middle" font-size="20">NTC → GND</text>
+<g transform="translate(37,134)">
+<text x="59" y="21" fill="#e7eff6" text-anchor="middle" font-size="18">3.3 V</text>
+<path d="M38 31H80 M59 31V48 M59 102V164 M59 218V233 M39 233H79 M46 240H72 M53 247H65" fill="none" stroke="#e7eff6" stroke-width="2" />
+<path d="M59 133H122" fill="none" stroke="#58eddb" stroke-width="2.6" />
+<circle cx="59" cy="133" r="5" fill="#58eddb"/>
+<circle cx="122" cy="133" r="4" fill="#58eddb"/>
+<text x="131" y="139" fill="#58eddb" text-anchor="start" font-size="18">ADC</text>
+<rect x="47" y="48" width="24" height="54" stroke="#e7eff6" stroke-width="2.5" fill="#0e1520"/>
+<text x="86" y="81" fill="#e7eff6" text-anchor="start" font-size="19">Rs</text>
+<rect x="47" y="164" width="24" height="54" stroke="#58eddb" stroke-width="2.5" fill="#0e1520"/>
+<path d="M27 215h10l44 -48" fill="none" stroke="#58eddb" stroke-width="2.5" />
+<text x="86" y="197" fill="#58eddb" text-anchor="start" font-size="19">NTC</text>
+</g>
+<text x="332" y="109" fill="#ffbf77" text-anchor="middle" font-size="20">NTC → Vref</text>
+<g transform="translate(244,134)">
+<text x="59" y="21" fill="#e7eff6" text-anchor="middle" font-size="18">3.3 V</text>
+<path d="M38 31H80 M59 31V48 M59 102V164 M59 218V233 M39 233H79 M46 240H72 M53 247H65" fill="none" stroke="#e7eff6" stroke-width="2" />
+<path d="M59 133H122" fill="none" stroke="#ffbf77" stroke-width="2.6" />
+<circle cx="59" cy="133" r="5" fill="#ffbf77"/>
+<circle cx="122" cy="133" r="4" fill="#ffbf77"/>
+<text x="131" y="139" fill="#ffbf77" text-anchor="start" font-size="18">ADC</text>
+<rect x="47" y="48" width="24" height="54" stroke="#ffbf77" stroke-width="2.5" fill="#0e1520"/>
+<path d="M27 99h10l44 -48" fill="none" stroke="#ffbf77" stroke-width="2.5" />
+<text x="86" y="81" fill="#ffbf77" text-anchor="start" font-size="19">NTC</text>
+<rect x="47" y="164" width="24" height="54" stroke="#e7eff6" stroke-width="2.5" fill="#0e1520"/>
+<text x="86" y="197" fill="#e7eff6" text-anchor="start" font-size="19">Rs</text>
+</g>
+<text x="535" y="104" fill="#aec0d2" text-anchor="start" font-size="18">ADC</text>
+<text x="1070" y="104" fill="#e7eff6" text-anchor="end" font-size="18">25 °C   /   2048</text>
+<path d="M545 367.00H1060" fill="none" stroke="#344454" stroke-width="1" />
+<text x="531" y="373" fill="#aec0d2" text-anchor="end" font-size="16">0</text>
+<path d="M545 307.99H1060" fill="none" stroke="#344454" stroke-width="1" />
+<text x="531" y="314" fill="#aec0d2" text-anchor="end" font-size="16">1024</text>
+<path d="M545 248.97H1060" fill="none" stroke="#344454" stroke-width="1" />
+<text x="531" y="255" fill="#aec0d2" text-anchor="end" font-size="16">2048</text>
+<path d="M545 189.96H1060" fill="none" stroke="#344454" stroke-width="1" />
+<text x="531" y="196" fill="#aec0d2" text-anchor="end" font-size="16">3072</text>
+<path d="M545 131.00H1060" fill="none" stroke="#344454" stroke-width="1" />
+<text x="531" y="137" fill="#aec0d2" text-anchor="end" font-size="16">4095</text>
+<path d="M545.00 131V367" fill="none" stroke="#344454" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="545" y="396" fill="#aec0d2" text-anchor="middle" font-size="17">-20</text>
+<path d="M630.83 131V367" fill="none" stroke="#344454" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="631" y="396" fill="#aec0d2" text-anchor="middle" font-size="17">0</text>
+<path d="M738.12 131V367" fill="none" stroke="#aec0d2" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="738" y="396" fill="#aec0d2" text-anchor="middle" font-size="17">25</text>
+<path d="M845.42 131V367" fill="none" stroke="#344454" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="845" y="396" fill="#aec0d2" text-anchor="middle" font-size="17">50</text>
+<path d="M952.71 131V367" fill="none" stroke="#344454" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="953" y="396" fill="#aec0d2" text-anchor="middle" font-size="17">75</text>
+<path d="M1060.00 131V367" fill="none" stroke="#344454" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="1060" y="396" fill="#aec0d2" text-anchor="middle" font-size="17">100</text>
+<text x="803" y="430" fill="#aec0d2" text-anchor="middle" font-size="18">°C</text>
+<path d="M545.00 151.46L549.29 152.61L553.58 153.88L557.88 155.15L562.17 156.47L566.46 157.86L570.75 159.30L575.04 160.80L579.33 162.35L583.62 163.91L587.92 165.58L592.21 167.31L596.50 169.04L600.79 170.88L605.08 172.73L609.38 174.68L613.67 176.64L617.96 178.72L622.25 180.79L626.54 182.93L630.83 185.12L635.12 187.31L639.42 189.61L643.71 191.92L648.00 194.28L652.29 196.70L656.58 199.12L660.88 201.60L665.17 204.13L669.46 206.67L673.75 209.21L678.04 211.80L682.33 214.39L686.62 217.04L690.92 219.69L695.21 222.35L699.50 225.00L703.79 227.71L708.08 230.36L712.38 233.06L716.67 235.72L720.96 238.42L725.25 241.08L729.54 243.73L733.83 246.38L738.12 248.97L742.42 251.62L746.71 254.22L751.00 256.75L755.29 259.34L759.58 261.82L763.88 264.36L768.17 266.78L772.46 269.20L776.75 271.62L781.04 273.98L785.33 276.29L789.62 278.59L793.92 280.84L798.21 283.09L802.50 285.22L806.79 287.35L811.08 289.43L815.38 291.50L819.67 293.52L823.96 295.48L828.25 297.38L832.54 299.28L836.83 301.13L841.12 302.91L845.42 304.70L849.71 306.37L854.00 308.04L858.29 309.71L862.58 311.27L866.88 312.83L871.17 314.33L875.46 315.82L879.75 317.26L884.04 318.65L888.33 320.03L892.62 321.36L896.92 322.62L901.21 323.89L905.50 325.10L909.79 326.25L914.08 327.41L918.38 328.50L922.67 329.60L926.96 330.63L931.25 331.67L935.54 332.65L939.83 333.63L944.12 334.55L948.42 335.48L952.71 336.34L957.00 337.20L961.29 338.07L965.58 338.88L969.88 339.63L974.17 340.37L978.46 341.12L982.75 341.87L987.04 342.56L991.33 343.20L995.62 343.89L999.92 344.52L1004.21 345.10L1008.50 345.73L1012.79 346.31L1017.08 346.83L1021.38 347.41L1025.67 347.92L1029.96 348.44L1034.25 348.90L1038.54 349.42L1042.83 349.88L1047.12 350.34L1051.42 350.75L1055.71 351.21L1060.00 351.61" fill="none" stroke="#58eddb" stroke-width="3.5" />
+<circle cx="845.4167" cy="304.70" r="5" fill="#58eddb"/>
+<text x="845" y="333" fill="#58eddb" text-anchor="middle" font-size="19">1081</text>
+<path d="M545.00 346.54L549.29 345.39L553.58 344.12L557.88 342.85L562.17 341.53L566.46 340.14L570.75 338.70L575.04 337.20L579.33 335.65L583.62 334.09L587.92 332.42L592.21 330.69L596.50 328.96L600.79 327.12L605.08 325.27L609.38 323.32L613.67 321.36L617.96 319.28L622.25 317.21L626.54 315.07L630.83 312.88L635.12 310.69L639.42 308.39L643.71 306.08L648.00 303.72L652.29 301.30L656.58 298.88L660.88 296.40L665.17 293.87L669.46 291.33L673.75 288.79L678.04 286.20L682.33 283.61L686.62 280.96L690.92 278.31L695.21 275.65L699.50 273.00L703.79 270.29L708.08 267.64L712.38 264.94L716.67 262.28L720.96 259.58L725.25 256.92L729.54 254.27L733.83 251.62L738.12 248.97L742.42 246.38L746.71 243.78L751.00 241.25L755.29 238.66L759.58 236.18L763.88 233.64L768.17 231.22L772.46 228.80L776.75 226.38L781.04 224.02L785.33 221.71L789.62 219.41L793.92 217.16L798.21 214.91L802.50 212.78L806.79 210.65L811.08 208.57L815.38 206.50L819.67 204.48L823.96 202.52L828.25 200.62L832.54 198.72L836.83 196.87L841.12 195.09L845.42 193.30L849.71 191.63L854.00 189.96L858.29 188.29L862.58 186.73L866.88 185.17L871.17 183.67L875.46 182.18L879.75 180.74L884.04 179.35L888.33 177.97L892.62 176.64L896.92 175.38L901.21 174.11L905.50 172.90L909.79 171.75L914.08 170.59L918.38 169.50L922.67 168.40L926.96 167.37L931.25 166.33L935.54 165.35L939.83 164.37L944.12 163.45L948.42 162.52L952.71 161.66L957.00 160.80L961.29 159.93L965.58 159.12L969.88 158.37L974.17 157.63L978.46 156.88L982.75 156.13L987.04 155.44L991.33 154.80L995.62 154.11L999.92 153.48L1004.21 152.90L1008.50 152.27L1012.79 151.69L1017.08 151.17L1021.38 150.59L1025.67 150.08L1029.96 149.56L1034.25 149.10L1038.54 148.58L1042.83 148.12L1047.12 147.66L1051.42 147.25L1055.71 146.79L1060.00 146.39" fill="none" stroke="#ffbf77" stroke-width="3.5" />
+<circle cx="845.4167" cy="193.30" r="5" fill="#ffbf77"/>
+<text x="845" y="178" fill="#ffbf77" text-anchor="middle" font-size="19">3014</text>
+<circle cx="738.125" cy="248.97" r="6" stroke="#0b111a" stroke-width="2" fill="#fff"/>
+</g></svg>

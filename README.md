@@ -119,6 +119,8 @@ Each release ships a `SHA256SUMS.txt` so you can verify the download. The Window
 
 ## Quick start
 
+**No board handy?** [Try TCP and UDP loopback](docs/embedded-debugging-en/04-tcp-udp-loopback.md) with a local Python echo server. Check the bytes QCCOM receives and decode the same greeting in GBK and UTF-8. [More QCCOM guides](https://www.zenghi.com/qccom-guides/en/)
+
 1. In **Debug**, pick a port below the receive log. Set the baud rate at the lower left. Narrow windows put these settings under **Port settings**.
 2. Click **Open port** or press **F5**. Enter a command in the bottom send field and press **Enter**. **HEX send** and **HEX display** control outgoing and incoming data separately.
 3. Click **Multi-string send** for saved commands, or **Full Workbench** for advanced debugging. QCCOM remembers the layout you choose.

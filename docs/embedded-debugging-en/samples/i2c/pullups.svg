@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="528" viewBox="0 0 1120 528" role="img" aria-labelledby="title desc">
+<title id="title">I²C · 3.3 V · 200 pF · 400 kHz</title>
+<desc id="desc">Three parallel pull-up configurations on a single SDA line. One resistor exceeds the rise time limit. Two pass both checks. Three require more sink current than the model permits.</desc>
+<rect width="1120" height="528" rx="18" fill="#0c131b"/>
+<g font-family="DejaVu Sans Mono,Consolas,monospace">
+<text x="35" y="46" text-anchor="start" font-size="29" fill="#64efda">I²C</text>
+<text x="140" y="46" text-anchor="start" font-size="26" fill="#f6fbff">3.3 V  /  200 pF  /  400 kHz</text>
+<text x="1084" y="46" text-anchor="end" font-size="23" fill="#bed0dc">QCCOM</text>
+<path d="M34 70H1086" stroke="#344858" fill="none" stroke-width="1" stroke-dasharray="none"/>
+<text x="34" y="110" text-anchor="start" font-size="21" fill="#bed0dc">SDA</text>
+<text x="165" y="110" text-anchor="start" font-size="21" fill="#bed0dc">R eq.</text>
+<text x="434" y="110" text-anchor="start" font-size="21" fill="#bed0dc">t rise   ≤ 300 ns</text>
+<text x="790" y="110" text-anchor="start" font-size="21" fill="#bed0dc">I sink   ≤ 3 mA</text>
+<path d="M38 135h96M38 209h96" stroke="#bed0dc" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<path d="M86.0 135v16h-8v42h16v-42h-8m0 42v16" stroke="#64efda" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<circle cx="86.0" cy="135" r="3.7" fill="#64efda"/>
+<circle cx="86.0" cy="209" r="3.7" fill="#64efda"/>
+<text x="165" y="166" text-anchor="start" font-size="20" fill="#bed0dc">1 × 2.2 kΩ</text>
+<text x="165" y="200" text-anchor="start" font-size="27" fill="#f3f8ff">2200 Ω</text>
+<text x="434" y="168" text-anchor="start" font-size="27" fill="#ffc075">372.8 ns</text>
+<text x="709" y="167" text-anchor="end" font-size="19" fill="#ffc075">> 300</text>
+<path d="M434 194h275" stroke="#283a46" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M434 194h236.11" stroke="#ffc075" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M624 180v28" stroke="#f8fbff" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<text x="790" y="168" text-anchor="start" font-size="27" fill="#64efda">1.32 mA</text>
+<path d="M790 194h275" stroke="#283a46" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M790 194h83.48" stroke="#64efda" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M980 180v28" stroke="#f8fbff" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<rect x="19" y="240" width="1082" height="116" fill="#0e272b" rx="12"/>
+<path d="M38 261h96M38 335h96" stroke="#bed0dc" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<path d="M68.0 261v16h-8v42h16v-42h-8m0 42v16" stroke="#64efda" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<circle cx="68.0" cy="261" r="3.7" fill="#64efda"/>
+<circle cx="68.0" cy="335" r="3.7" fill="#64efda"/>
+<path d="M104.0 261v16h-8v42h16v-42h-8m0 42v16" stroke="#64efda" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<circle cx="104.0" cy="261" r="3.7" fill="#64efda"/>
+<circle cx="104.0" cy="335" r="3.7" fill="#64efda"/>
+<text x="165" y="292" text-anchor="start" font-size="20" fill="#bed0dc">2 × 2.2 kΩ</text>
+<text x="165" y="326" text-anchor="start" font-size="27" fill="#f3f8ff">1100 Ω</text>
+<text x="434" y="294" text-anchor="start" font-size="27" fill="#64efda">186.4 ns</text>
+<path d="M434 320h275" stroke="#283a46" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M434 320h118.06" stroke="#64efda" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M624 306v28" stroke="#f8fbff" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<text x="790" y="294" text-anchor="start" font-size="27" fill="#64efda">2.64 mA</text>
+<path d="M790 320h275" stroke="#283a46" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M790 320h166.97" stroke="#64efda" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M980 306v28" stroke="#f8fbff" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<path d="M38 387h96M38 461h96" stroke="#bed0dc" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<path d="M50.0 387v16h-8v42h16v-42h-8m0 42v16" stroke="#64efda" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<circle cx="50.0" cy="387" r="3.7" fill="#64efda"/>
+<circle cx="50.0" cy="461" r="3.7" fill="#64efda"/>
+<path d="M86.0 387v16h-8v42h16v-42h-8m0 42v16" stroke="#64efda" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<circle cx="86.0" cy="387" r="3.7" fill="#64efda"/>
+<circle cx="86.0" cy="461" r="3.7" fill="#64efda"/>
+<path d="M122.0 387v16h-8v42h16v-42h-8m0 42v16" stroke="#64efda" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<circle cx="122.0" cy="387" r="3.7" fill="#64efda"/>
+<circle cx="122.0" cy="461" r="3.7" fill="#64efda"/>
+<text x="165" y="418" text-anchor="start" font-size="20" fill="#bed0dc">3 × 2.2 kΩ</text>
+<text x="165" y="452" text-anchor="start" font-size="27" fill="#f3f8ff">733.3 Ω</text>
+<text x="434" y="420" text-anchor="start" font-size="27" fill="#64efda">124.3 ns</text>
+<path d="M434 446h275" stroke="#283a46" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M434 446h78.70" stroke="#64efda" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M624 432v28" stroke="#f8fbff" fill="none" stroke-width="2" stroke-dasharray="none"/>
+<text x="790" y="420" text-anchor="start" font-size="27" fill="#ffc075">3.95 mA</text>
+<text x="1065" y="419" text-anchor="end" font-size="19" fill="#ffc075">> 3</text>
+<path d="M790 446h275" stroke="#283a46" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M790 446h250.45" stroke="#ffc075" fill="none" stroke-width="11" stroke-dasharray="none"/>
+<path d="M980 432v28" stroke="#f8fbff" fill="none" stroke-width="2" stroke-dasharray="none"/>
+</g></svg>

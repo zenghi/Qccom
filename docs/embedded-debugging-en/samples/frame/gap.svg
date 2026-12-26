@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 442" width="1080" height="442" role="img" aria-labelledby="title desc">
+<title id="title">QCCOM · 100 ms timeout · SUM8</title>
+<desc id="desc">A 100 ms gap produces two valid frames. A 101 ms gap separates the first seven bytes from 4D. Only the second frame passes verification.</desc>
+<rect width="1080" height="442" rx="20" fill="#0a141e"/>
+<g font-family="DejaVu Sans Mono, Consolas, monospace" font-weight="bold">
+<text x="42" y="56" fill="#60f1d6" font-size="27" text-anchor="start">QCCOM    /    RX</text>
+<text x="1038" y="56" fill="#c0d0e2" font-size="25" text-anchor="end">SUM8    ·    TIMEOUT   100 ms</text>
+<path d="M42 85H1038M42 254H1038" stroke="#304250" stroke-width="2"/>
+<text x="42" y="138" fill="#f5fbff" font-size="28" text-anchor="start">100 ms</text>
+<text x="42" y="185" fill="#c0d0e2" font-size="25" text-anchor="start">2 rows</text>
+<rect x="186" y="112" width="484" height="64" rx="7" fill="#133b39"/>
+<text x="214" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">AA</text>
+<text x="275" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">55</text>
+<text x="336" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">04</text>
+<text x="397" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">41</text>
+<text x="458" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">0A</text>
+<text x="519" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">AA</text>
+<text x="580" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">55</text>
+<text x="641" y="154" fill="#60f1d6" font-size="30" text-anchor="middle">4D</text>
+<text x="428.0" y="216" fill="#60f1d6" font-size="25" text-anchor="middle">A  /  PASS</text>
+<rect x="674" y="112" width="362" height="64" rx="7" fill="#133b39"/>
+<text x="702" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">AA</text>
+<text x="763" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">55</text>
+<text x="824" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">02</text>
+<text x="885" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">10</text>
+<text x="946" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">20</text>
+<text x="1007" y="154" fill="#f5fbff" font-size="30" text-anchor="middle">31</text>
+<text x="855.0" y="216" fill="#60f1d6" font-size="25" text-anchor="middle">B  /  PASS</text>
+<text x="42" y="304" fill="#f5fbff" font-size="28" text-anchor="start">101 ms</text>
+<text x="42" y="351" fill="#c0d0e2" font-size="25" text-anchor="start">3 rows</text>
+<rect x="186" y="278" width="423" height="64" rx="7" fill="#452e1e"/>
+<text x="214" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">AA</text>
+<text x="275" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">55</text>
+<text x="336" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">04</text>
+<text x="397" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">41</text>
+<text x="458" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">0A</text>
+<text x="519" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">AA</text>
+<text x="580" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">55</text>
+<text x="397.5" y="382" fill="#ffcb88" font-size="25" text-anchor="middle">PARTIAL  /  UNCHECKED</text>
+<rect x="613" y="278" width="57" height="64" rx="7" fill="#452e1e"/>
+<text x="641" y="320" fill="#ffcb88" font-size="30" text-anchor="middle">4D</text>
+<text x="641.5" y="382" fill="#ffcb88" font-size="25" text-anchor="middle">–</text>
+<rect x="674" y="278" width="362" height="64" rx="7" fill="#133b39"/>
+<text x="702" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">AA</text>
+<text x="763" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">55</text>
+<text x="824" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">02</text>
+<text x="885" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">10</text>
+<text x="946" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">20</text>
+<text x="1007" y="320" fill="#f5fbff" font-size="30" text-anchor="middle">31</text>
+<text x="855.0" y="382" fill="#60f1d6" font-size="25" text-anchor="middle">B  /  PASS</text>
+</g></svg>

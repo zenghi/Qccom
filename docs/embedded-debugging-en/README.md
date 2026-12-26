@@ -17,5 +17,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Decode two Modbus TCP temperatures](13-modbus-float.md) · [简体中文](../modbus-float.zh-CN.md). Use a read-only loopback simulator to distinguish a word-order mismatch from a missing register or a pair spanning two channels.
 - [Check LED current at both tolerance limits](14-led-current.md) · [简体中文](../led-current.zh-CN.md). Compare 24 E24 resistor values and see why the same 360 Ω part passes at ±1% but falls short at ±5%.
 - [Compare PWM timer settings at the same frequency](15-timer-pwm.md) · [简体中文](../timer-pwm.zh-CN.md). See why the closest frequency can miss the target duty and when a narrow pulse rounds to zero.
+- [Distinguish a partial frame timeout from a bad checksum](16-frame-gap.md) · [简体中文](../frame-gap.zh-CN.md). Replay the same 14 bytes at 100 and 101 ms gaps, then try three local TCP examples.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

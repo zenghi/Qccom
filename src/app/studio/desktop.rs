@@ -296,11 +296,113 @@ fn run(a: Action, root: &Path, cancel: Arc<AtomicBool>) -> Result<String, String
     };
     run_fixed(exe, args, root, cancel)
 }
+/// The agent never searches the source project, the temporary copy, or
+/// relative PATH entries for an executable. Preserve the basename after
+/// checking a symlink (cargo may be a rustup proxy).
+fn agent_path(source: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let dirs = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    dirs.into_iter()
+        .filter(move |dir| dir.is_absolute() && dir.canonicalize().is_ok_and(|resolved| !resolved.starts_with(source)))
+}
+pub(super) fn agent_binary(binary: &'static str, source: &Path) -> Option<PathBuf> {
+    if !binary.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let name = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
+    agent_path(source).map(|dir| dir.join(&name)).find(|p| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if !p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0) {
+                return false;
+            }
+        }
+        p.is_file() && p.canonicalize().is_ok_and(|f| !f.starts_with(source))
+    })
+}
+fn agent_environment(cmd: &mut Command, source: &Path) -> Result<(), String> {
+    // An allow-list keeps model keys, cloud tokens, Git overrides and
+    // user-supplied shell wrappers outside the build's inherited environment.
+    cmd.env_clear();
+    for name in [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "SystemRoot",
+        "WINDIR",
+        "COMSPEC",
+        "SystemDrive",
+        "PATHEXT",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "RUSTUP_TOOLCHAIN",
+        "GOROOT",
+        "GOPATH",
+        "GOCACHE",
+        "GOMODCACHE",
+        "VCToolsInstallDir",
+        "VisualStudioVersion",
+        "VSINSTALLDIR",
+        "WindowsSdkDir",
+        "WindowsSDKVersion",
+        "INCLUDE",
+        "LIB",
+        "LIBPATH",
+        "SDKROOT",
+        "MACOSX_DEPLOYMENT_TARGET",
+        "CPATH",
+        "LIBRARY_PATH",
+        "C_INCLUDE_PATH",
+        "CPLUS_INCLUDE_PATH",
+        "PKG_CONFIG_PATH",
+        "CMAKE_PREFIX_PATH",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+    ] {
+        if let Some(v) = std::env::var_os(name) {
+            cmd.env(name, v);
+        }
+    }
+    let path = std::env::join_paths(agent_path(source)).map_err(|_| "无法构造验证工具路径")?;
+    cmd.env("PATH", path)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("GOTOOLCHAIN", "local")
+        .env("GOPROXY", "off")
+        .env("GOENV", "off")
+        .env("GOWORK", "off")
+        .env("PIP_NO_INDEX", "1")
+        .env("npm_config_offline", "true");
+    Ok(())
+}
+pub(super) fn agent_step(program: &Path, args: &'static [&'static str], temp: &Path, source: &Path, cancel: Arc<AtomicBool>) -> Result<String, String> {
+    let mut cmd = Command::new(program);
+    agent_environment(&mut cmd, source)?;
+    run_prepared(cmd, args, temp, cancel)
+}
 fn run_fixed(exe: &str, args: &[&str], root: &Path, cancel: Arc<AtomicBool>) -> Result<String, String> {
+    run_prepared(Command::new(exe), args, root, cancel)
+}
+
+fn run_prepared(mut cmd: Command, args: &[&str], root: &Path, cancel: Arc<AtomicBool>) -> Result<String, String> {
     if cancel.load(Ordering::Acquire) {
         return Err("已取消".into());
     }
-    let mut cmd = Command::new(exe);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -412,5 +514,26 @@ mod tests {
             std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
             assert!(project_file(root.path(), "link").is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod tool_environment_tests {
+    use super::*;
+    #[test]
+    fn verification_inherits_no_agent_or_host_credentials() {
+        let mut cmd = Command::new("test");
+        cmd.env("QCCOM_AI_API_KEY", "test")
+            .env("AWS_SECRET_ACCESS_KEY", "test")
+            .env("NODE_OPTIONS", "test")
+            .env("CARGO_TARGET_DIR", "test");
+        let tmp = tempfile::tempdir().unwrap();
+        agent_environment(&mut cmd, tmp.path()).unwrap();
+        let items = cmd.get_envs().collect::<std::collections::HashMap<_, _>>();
+        for key in ["QCCOM_AI_API_KEY", "AWS_SECRET_ACCESS_KEY", "NODE_OPTIONS", "CARGO_TARGET_DIR", "GH_TOKEN", "GIT_DIR"] {
+            assert!(!items.contains_key(std::ffi::OsStr::new(key)), "{key}");
+        }
+        assert_eq!(cmd.get_envs().find(|(k, _)| *k == "GOPROXY").unwrap().1.unwrap(), "off");
+        assert_eq!(cmd.get_envs().find(|(k, _)| *k == "CARGO_NET_OFFLINE").unwrap().1.unwrap(), "true");
     }
 }

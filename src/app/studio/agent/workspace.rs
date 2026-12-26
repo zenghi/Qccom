@@ -1,7 +1,7 @@
 //! A task sees tracked text and an in-memory overlay. Tool calls can never
 //! install that overlay. Only local review may apply it, or undo the exact
 //! bytes installed by this task.
-use super::super::{desktop, Action};
+use super::tools::Verification;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -130,6 +130,8 @@ pub(super) fn allowed(path: &str) -> bool {
                 | "py"
                 | "pyi"
                 | "js"
+                | "mjs"
+                | "cjs"
                 | "ts"
                 | "jsx"
                 | "tsx"
@@ -468,12 +470,12 @@ impl Workspace {
         Ok(tmp)
     }
 
-    pub fn verify(&self, action: Action, cancel: Arc<AtomicBool>) -> Result<String, String> {
-        if !action.executable() {
-            return Err("只能在临时副本执行检查、测试或构建".into());
-        }
+    pub(super) fn has_input(&self, name: &str) -> bool {
+        self.tracked.contains(name) && ordinary(&self.root, name).is_ok()
+    }
+    pub fn verify(&self, action: Verification, cancel: Arc<AtomicBool>) -> Result<String, String> {
         let tmp = self.copy(&cancel)?;
-        desktop::verification(action, tmp.path(), cancel)
+        action.execute(self, tmp.path(), cancel)
     }
 
     pub fn apply(&mut self, paths: &[String]) -> Result<(), String> {
@@ -712,7 +714,7 @@ mod tests {
         let root = dir.path();
         let w = changes(root);
         assert!(w.copy(&AtomicBool::new(true)).is_err());
-        assert!(w.verify(Action::Status, Arc::new(AtomicBool::new(false))).is_err());
+        assert!(w.verify(Verification::Ninja, Arc::new(AtomicBool::new(false))).is_err());
         let copy = w.copy(&AtomicBool::new(false)).unwrap();
         assert_eq!(fs::read_to_string(copy.path().join("src/a.c")).unwrap(), "\u{feff}int x = 8;\r\nint z = 2;\r\n// 测试\r\n");
         assert_eq!(fs::read_to_string(copy.path().join("src/b.h")).unwrap(), "#define Y 9\n");

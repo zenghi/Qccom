@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.2.0
+
+- Rebuild the project agent as a responsive workspace with a docked mode, persistent task controls and dedicated conversation, diff, collaboration, memory and overview views.
+- Keep editable project notes and selected task summaries on this computer. Choose which notes to attach to a new request. Apply project restrictions across alternate paths.
+- Run up to three independent read-only investigations on the selected model. Inspect each tool history, select reports and review the coordinator's request separately.
+- Detect supported build systems and missing tools. Add CTest, Make, Ninja, Python unittest, Node.js and Go checks to the approved verification profiles. Project scripts still run with the user's privileges.
+- Connect proposed AT queries to offline assertions, a separately authorized serial transaction and optional evidence sharing. Returning a summary requires a new model request preview.
+
 ## 3.1.0
 
 - Add a project agent with read-only planning, coding, checklists, follow-ups and in-session task switching. Pause a task to change its instructions or inspect a draft.

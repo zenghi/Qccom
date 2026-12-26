@@ -2,6 +2,7 @@
 //! Each write has a fresh, short-lived permit checked by the serial worker.
 use super::*;
 
+pub(super) mod bridge;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Weak};
@@ -219,6 +220,7 @@ impl ResultText {
     }
 }
 struct Report {
+    bridge_id: Option<u128>,
     case: Plan,
     source: String,
     board: String,
@@ -262,7 +264,7 @@ impl Report {
             .collect();
         let mut summary = json!({"schema":"qccom.retest.1","mode":if self.device.is_some(){"serial"}else{"offline"},
              "outcome":self.state.label(),"passed":matches!(self.state,ResultText::Passed),
-             "device_verified":false,"query_passed":self.device.is_some()&&matches!(self.state,ResultText::Passed),
+             "requested_by_agent":self.bridge_id.is_some(), "device_verified":false,"query_passed":self.device.is_some()&&matches!(self.state,ResultText::Passed),
              "device_identity":"operator_supplied","driver_flags_supported":cfg!(windows),
              "offline_rx_sha256":self.offline_sha256,"stopped_at":self.stopped_at,
              "template_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&self.case).unwrap())) ,
@@ -294,6 +296,7 @@ struct Active {
 
 #[derive(Default)]
 pub(super) struct Retest {
+    link: Option<bridge::Bridge>,
     io: Option<Receiver<Result<FileResult, String>>>,
     plan: Plan,
     board: String,
@@ -341,6 +344,7 @@ impl Retest {
         let verdict = evaluate(&self.plan, &mut r, false);
         r.result = outcome(verdict.clone());
         self.offline = Some(Report {
+            bridge_id: None,
             case: self.plan.clone(),
             source: self.source.clone(),
             device: None,
@@ -478,6 +482,8 @@ impl App {
         })
     }
     fn preview_retest(&mut self) -> Result<(), String> {
+        self.check_retest_ticket()?;
+        self.studio.retest.check_link()?;
         let device = self.retest_device()?;
         let rt = &mut self.studio.retest;
         rt.plan.validate()?;
@@ -498,6 +504,8 @@ impl App {
         Ok(())
     }
     fn start_retest(&mut self) -> Result<(), String> {
+        self.check_retest_ticket()?;
+        self.studio.retest.check_link()?;
         let binding = self.retest_device();
         let rt = &mut self.studio.retest;
         let invalid = t("目标或参数已变化，授权失效");
@@ -508,6 +516,7 @@ impl App {
         }
         proof.plan.validate()?;
         let report = Report {
+            bridge_id: rt.linked_id(),
             case: proof.plan,
             source: proof.device.label(),
             board: proof.board,
@@ -619,7 +628,7 @@ impl App {
         if self.studio.retest.active.is_none() && self.studio.retest.approval.is_none() {
             return;
         }
-        let allowed = self.studio.open && self.studio.tab == Tab::Retest;
+        let allowed = self.studio.open && self.studio.tab == Tab::Retest && self.check_retest_ticket().is_ok();
         let binding = if allowed { self.retest_device().ok() } else { None };
         let rt = &mut self.studio.retest;
         ctx.request_repaint_after(Duration::from_millis(40));
@@ -769,6 +778,32 @@ impl Retest {
     }
     fn template_ui(&mut self, ui: &mut egui::Ui) {
         let old = self.plan.clone();
+        if self.link.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(&self.plan.query);
+                ui.weak("× 1 →");
+                ui.monospace(&self.plan.expect);
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.plan.crlf, false, "CR");
+                ui.selectable_value(&mut self.plan.crlf, true, "CRLF");
+                ui.label(t("超时"));
+                ui.add(egui::DragValue::new(&mut self.plan.timeout_ms).range(500..=30000).suffix(" ms").speed(50));
+            });
+        } else {
+            self.manual_template_ui(ui, &old);
+        }
+        let p = &mut self.plan;
+        egui::CollapsingHeader::new(t("对照 MQTT 消息")).default_open(!p.topic.is_empty()).show(ui, |ui| {
+            ui.weak(t("仅读取当前订阅，核对本轮写入确认后收到的第一条同主题消息。留空关闭。"));
+            ui.add(egui::TextEdit::singleline(&mut p.topic).desired_width(f32::INFINITY).hint_text("Topic").char_limit(256));
+            ui.add(egui::TextEdit::singleline(&mut p.payload).desired_width(f32::INFINITY).hint_text(t("期望消息全文")).char_limit(2048));
+        });
+        if self.plan != old {
+            self.changed()
+        }
+    }
+    fn manual_template_ui(&mut self, ui: &mut egui::Ui, old: &Plan) {
         ui.horizontal_wrapped(|ui| {
             ui.strong(t("测试模板"));
             if ui.small_button(t("载入模板")).clicked() {
@@ -812,14 +847,6 @@ impl Retest {
             ui.label(t("超时"));
             ui.add(egui::DragValue::new(&mut p.timeout_ms).range(500..=30000).suffix(" ms").speed(50));
         });
-        egui::CollapsingHeader::new(t("对照 MQTT 消息")).default_open(!p.topic.is_empty()).show(ui, |ui| {
-            ui.weak(t("仅读取当前订阅，核对本轮写入确认后收到的第一条同主题消息。留空关闭。"));
-            ui.add(egui::TextEdit::singleline(&mut p.topic).desired_width(f32::INFINITY).hint_text("Topic").char_limit(256));
-            ui.add(egui::TextEdit::singleline(&mut p.payload).desired_width(f32::INFINITY).hint_text(t("期望消息全文")).char_limit(2048));
-        });
-        if self.plan != old {
-            self.changed()
-        }
     }
     fn sample_ui(&mut self, ui: &mut egui::Ui) -> bool {
         let mut selection = false;
@@ -833,8 +860,10 @@ impl Retest {
                     self.job(ui.ctx(), move || read_file(path, false));
                 }
             }
-            if ui.small_button(t("28 B 示例")).clicked() {
-                self.plan = Plan::default();
+            if (self.link.is_none() || self.plan.query == "AT+CSQ") && ui.small_button(t("28 B 示例")).clicked() {
+                if self.link.is_none() {
+                    self.plan = Plan::default();
+                }
                 self.set_sample(CSQ, t("内置示例").into());
             }
         });
@@ -936,7 +965,7 @@ impl Retest {
                 self.save(ui.ctx(), "qccom-report.json", text.clone());
             }
         }
-        if ui.small_button(t("清空记录与样本")).clicked() {
+        if self.link.is_none() && ui.small_button(t("清空记录与样本")).clicked() {
             self.finished.clear();
             self.offline = None;
             self.sample.clear();
@@ -966,6 +995,9 @@ fn show_summary(ui: &mut egui::Ui, rep: &Report) {
 
 impl App {
     pub(super) fn retest_ui(&mut self, ui: &mut egui::Ui) {
+        if self.retest_link_ui(ui) {
+            return;
+        }
         let rt = &mut self.studio.retest;
         if let Some(res) = ready(&mut rt.io) {
             match res {
@@ -1050,7 +1082,13 @@ impl App {
             ui.spinner();
             return;
         }
-        self.studio.retry_lab.show(ui);
+        if rt.link.is_some() && !rt.finished.is_empty() {
+            rt.reports_ui(ui);
+            return;
+        }
+        if rt.link.is_none() {
+            self.studio.retry_lab.show(ui);
+        }
         rt.template_ui(ui);
         ui.separator();
         let selection = rt.sample_ui(ui);
@@ -1080,9 +1118,9 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::app::studio) mod tests {
     use super::*;
-    fn fixture() -> (App, Receiver<Cmd>) {
+    pub(in crate::app::studio) fn fixture() -> (App, Receiver<Cmd>) {
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut a = App::with_settings(
             &cc,
@@ -1106,16 +1144,28 @@ mod tests {
         a.connected = Some(a.s.port.clone());
         a.connected_at = Some(Instant::now());
         a.ports_seen = false;
+        seed_sample(&mut a);
+        (a, commands)
+    }
+    pub(in crate::app::studio) fn seed_sample(a: &mut App) {
         let r = &mut a.studio.retest;
         r.board = "board-private".into();
         r.firmware = "fw-private".into();
         r.set_sample(CSQ, "fixture".into());
-        (a, commands)
     }
-    fn tick(a: &mut App) {
+    pub(in crate::app::studio) fn preview(a: &mut App) -> Result<(), String> {
+        a.studio.retest.replay()?;
+        a.preview_retest()
+    }
+    pub(in crate::app::studio) fn launch(a: &mut App) -> Result<(), String> {
+        a.start_retest()?;
+        tick(a);
+        Ok(())
+    }
+    pub(in crate::app::studio) fn tick(a: &mut App) {
         a.poll_retest(&a.ctx.clone())
     }
-    fn authorize(a: &mut App, rx: &Receiver<Cmd>) -> Weak<()> {
+    pub(in crate::app::studio) fn authorize(a: &mut App, rx: &Receiver<Cmd>) -> Weak<()> {
         a.studio.retest.replay().unwrap();
         a.preview_retest().unwrap();
         assert!(rx.try_recv().is_err());
@@ -1127,7 +1177,7 @@ mod tests {
         assert!(!serial::retest_allowed(&permit, Instant::now()));
         permit
     }
-    fn response(a: &mut App, key: &Weak<()>, bytes: &[u8]) {
+    pub(in crate::app::studio) fn response(a: &mut App, key: &Weak<()>, bytes: &[u8]) {
         let g = a.conn_gen;
         a.evt_tx.send(Evt::RetestSent(g, b"AT+CSQ\r\n".to_vec(), key.clone())).unwrap();
         for part in bytes.chunks(7) {

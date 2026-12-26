@@ -6,6 +6,7 @@ mod desktop;
 mod evidence;
 mod guard;
 mod patch;
+mod privacy;
 mod provider;
 mod retest;
 mod scene;
@@ -42,7 +43,7 @@ impl App {
     pub(super) fn circuit_local_only(&self) -> (bool, bool) {
         (
             self.local_project(),
-            self.draft_must_stay_local(true, true) || self.studio_root().is_some_and(|p| self.s.ai_ids_local.contains(&p)),
+            self.draft_must_stay_local(true, true) || self.studio_root().is_some_and(|p| self.ids_local_at(&p)),
         )
     }
 }
@@ -66,10 +67,12 @@ enum Answer {
 #[derive(Default)]
 pub(super) struct Studio {
     pub open: bool,
+    docked: bool,
     agent: agent::Agent,
     retest: retest::Retest,
     retry_lab: backoff::Lab,
     safety: guard::Safety,
+    project_paths: privacy::ProjectPaths,
     evidence: evidence::Evidence,
     patch: patch::Review,
     pub(super) capture: evidence::Capture,
@@ -265,24 +268,23 @@ impl App {
         self.code.root().map(PathBuf::from).or_else(|| (!self.gitv.s.root.is_empty()).then(|| PathBuf::from(&self.gitv.s.root)))
     }
     fn local_project(&self) -> bool {
-        self.studio_root().is_some_and(|p| self.s.local_ai_projects.contains(&p))
+        self.studio_root().is_some_and(|p| self.studio.project_paths.project(&p).in_list(&self.s.local_ai_projects))
     }
     fn draft_must_stay_local(&self, source: bool, logs: bool) -> bool {
         self.studio_root().is_some_and(|p| self.restricted_at(&p, source, logs))
     }
     fn restricted_at(&self, p: &PathBuf, source: bool, logs: bool) -> bool {
-        self.s.local_ai_projects.contains(p)
-            || source && self.s.ai_code_local.contains(p)
-            || logs && self.s.ai_logs_local.contains(p)
-            || (source || logs || !self.studio.safety.attached.is_empty()) && self.s.ai_attachments_local.contains(p)
+        let project = self.studio.project_paths.project(p);
+        project.in_list(&self.s.local_ai_projects)
+            || source && project.in_list(&self.s.ai_code_local)
+            || logs && project.in_list(&self.s.ai_logs_local)
+            || (source || logs || !self.studio.safety.attached.is_empty()) && project.in_list(&self.s.ai_attachments_local)
     }
     fn enforce_draft_policy(&mut self) {
         if self.studio.private_draft || self.studio.input.is_empty() {
             return;
         }
-        if self.draft_must_stay_local(self.studio.safety.source, self.studio.safety.log)
-            || self.studio_root().is_some_and(|p| self.s.ai_ids_local.contains(&p) && guard::device_data(&self.studio.input))
-        {
+        if self.draft_must_stay_local(self.studio.safety.source, self.studio.safety.log) || self.studio_root().is_some_and(|p| self.ids_local_at(&p) && guard::device_data(&self.studio.input)) {
             self.studio.private_draft = true;
         }
     }

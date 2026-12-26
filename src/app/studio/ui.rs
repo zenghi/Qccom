@@ -20,70 +20,142 @@ impl App {
             }
         }
         self.enforce_draft_policy();
-        let mut show = true;
-        let size = ctx.screen_rect().size();
+        let viewport = ctx.screen_rect();
+        let inset = if viewport.width() > 900. { 16.0 } else { 3.0 };
+        let mut bounds = viewport.shrink(inset);
+        if self.studio.docked && bounds.width() > 660. {
+            bounds.min.x = bounds.max.x - (bounds.width() * 0.43).clamp(480., 720.);
+        } else if !self.studio.docked && bounds.width() > 860. {
+            bounds.min.x += 56.;
+        }
+        let frame = egui::Frame::new().fill(BG1()).stroke(st(1.0, LINE_HI())).corner_radius(12.).shadow(epaint::Shadow {
+            offset: [0, 6],
+            blur: 24,
+            spread: 0,
+            color: shade(72),
+        });
         egui::Window::new(t("研发助手"))
-            .id(egui::Id::new("qccom-studio-window"))
-            .open(&mut show)
-            .default_width((size.x - 64.).clamp(300., 1070.))
-            .default_height((size.y - 164.).clamp(208., 765.))
-            .default_pos(egui::pos2(((size.x - 1100.) / 2.).max(8.), (size.y * 0.075).max(8.)))
-            .min_width(280.)
-            .max_width((size.x - 38.).max(280.))
-            .resizable(true)
+            .id(egui::Id::new("studio-32"))
+            .title_bar(false)
+            .fixed_pos(bounds.min)
+            .fixed_size(bounds.size() - vec2(2., 2.))
+            .resizable(false)
+            .frame(frame)
             .collapsible(false)
             .show(ctx, |ui| {
                 self.studio.focus_layer = Some(ui.layer_id());
-                ui.horizontal_wrapped(|ui| {
-                    for (tab, name) in [
-                        (Tab::Agent, "工程智能体"),
-                        (Tab::Ask, "AI 助手"),
-                        (Tab::Review, "代码审阅"),
-                        (Tab::Trace, "故障追溯"),
-                        (Tab::Retest, "自动复测"),
-                        (Tab::Scene, "现场快照"),
-                        (Tab::Desktop, "电脑操作"),
-                        (Tab::Models, "模型 API"),
-                    ] {
-                        if ui.selectable_value(&mut self.studio.tab, tab, t(name)).changed() {
-                            self.studio.note.clear();
-                            self.studio.pending = None;
-                            if tab == Tab::Trace && self.studio.origin.is_empty() {
-                                self.studio.trace_slot = self.session_slot;
-                            }
+                ui.set_min_size(bounds.size() - vec2(2., 2.));
+                let rect = ui.max_rect();
+                let mut head = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("head")
+                        .max_rect(Rect::from_min_max(rect.min + vec2(12., 0.), pos2(rect.right() - 10., rect.top() + 48.)))
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                head.spacing_mut().item_spacing.x = 6.;
+                let narrow = rect.width() < 710.;
+                if !narrow {
+                    let (r, _) = head.allocate_exact_size(vec2(26., 30.), Sense::hover());
+                    draw_icon(head.painter(), r.shrink(2.), Icon::Relations, ACCENT());
+                    head.label(RichText::new(t("研发助手")).strong().size(16.));
+                    head.add_space(8.);
+                    head.separator();
+                }
+                let mut page = self.studio.tab;
+                for (tab, label) in [(Tab::Agent, "工程智能体"), (Tab::Ask, "普通问答"), (Tab::Retest, "自动复测")] {
+                    if rect.width() < 510. && tab != Tab::Agent {
+                        continue;
+                    }
+                    head.selectable_value(&mut page, tab, t(label));
+                }
+                let links = [
+                    (Tab::Ask, "普通问答"),
+                    (Tab::Review, "代码审阅"),
+                    (Tab::Trace, "故障追溯"),
+                    (Tab::Retest, "自动复测"),
+                    (Tab::Scene, "现场快照"),
+                    (Tab::Desktop, "电脑操作"),
+                    (Tab::Models, "模型 API"),
+                ];
+                let more = links
+                    .iter()
+                    .find(|(tab, _)| *tab == page && (rect.width() < 510. || !matches!(tab, Tab::Ask | Tab::Retest)))
+                    .map(|v| v.1)
+                    .unwrap_or("更多");
+                head.menu_button(format!("{} ▾", t(more)), |ui| {
+                    for (tab, name) in links {
+                        if ui.selectable_value(&mut page, tab, t(name)).clicked() {
+                            ui.close_menu();
                         }
                     }
                 });
-                ui.separator();
-                if !self.studio.note.is_empty() {
-                    ui.colored_label(ACCENT(), &self.studio.note);
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt(("studio", self.studio.tab as u8))
-                    .auto_shrink([false, true])
-                    .max_height((size.y - 184.).clamp(136., 880.))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.y = 8.;
-                        match self.studio.tab {
-                            Tab::Agent => self.agent_ui(ui),
-                            Tab::Ask => self.workbench_ai(ui),
-                            Tab::Review => self.review_ui(ui),
-                            Tab::Retest => self.retest_ui(ui),
-                            Tab::Trace => self.trace_ui(ui),
-                            Tab::Scene => {
-                                self.capture_ui(ui);
-                                ui.separator();
-                                self.scenes_ui(ui)
-                            }
-                            Tab::Desktop => self.control_ui(ui),
-                            Tab::Models => self.models_ui(ui),
+                head.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, Icon::Close, t("关闭"), false).clicked() {
+                        self.studio.open = false;
+                    }
+                    if viewport.width() > 690. && icon_button(ui, if self.studio.docked { Icon::Maximize } else { Icon::DockRight }, t("切换全屏与右侧停靠"), self.studio.docked).clicked() {
+                        self.studio.docked = !self.studio.docked;
+                    }
+                    if icon_button(ui, Icon::Gear, t("模型 API"), page == Tab::Models).clicked() {
+                        page = Tab::Models;
+                    }
+                    if ui.available_width() > 192. {
+                        let p = &self.studio.profile;
+                        let name = if p.model.is_empty() {
+                            t("配置 API Key").to_string()
+                        } else {
+                            p.model.chars().take(22).collect()
+                        };
+                        if ui.add(egui::Button::new(RichText::new(name).color(TEXT2())).frame(false)).on_hover_text(&p.base).clicked() {
+                            page = Tab::Models;
                         }
+                    }
+                });
+                if page != self.studio.tab {
+                    self.studio.agent.return_to_task = page == Tab::Models && self.studio.tab == Tab::Agent;
+                    self.studio.tab = page;
+                    self.studio.note.clear();
+                    self.studio.pending = None;
+                    if page == Tab::Trace && self.studio.origin.is_empty() {
+                        self.studio.trace_slot = self.session_slot;
+                    }
+                }
+                let mut area = rect.shrink(1.);
+                area.min.y += 48.;
+                ui.painter().hline(area.x_range(), area.top(), st(1., LINE()));
+                let mut content = ui.new_child(egui::UiBuilder::new().id_salt(("studio", page as u8)).max_rect(area));
+                content.set_clip_rect(area.intersect(ui.clip_rect()));
+                if page == Tab::Agent {
+                    self.agent_ui(&mut content);
+                } else {
+                    egui::Frame::new().inner_margin(14).show(&mut content, |ui| {
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 8.;
+                            if !self.studio.note.is_empty() {
+                                ui.colored_label(ACCENT(), &self.studio.note);
+                            }
+                            match page {
+                                Tab::Agent => unreachable!(),
+                                Tab::Ask => self.workbench_ai(ui),
+                                Tab::Review => self.review_ui(ui),
+                                Tab::Retest => self.retest_ui(ui),
+                                Tab::Trace => self.trace_ui(ui),
+                                Tab::Scene => {
+                                    self.capture_ui(ui);
+                                    ui.separator();
+                                    self.scenes_ui(ui)
+                                }
+                                Tab::Desktop => self.control_ui(ui),
+                                Tab::Models => self.models_ui(ui),
+                            }
+                        });
                     });
+                }
             });
-        if !show || !self.studio.open {
-            self.studio.open = false;
+        if !self.studio.open {
             self.studio.pending = None;
+            self.poll_agent(ctx);
         }
         self.poll_retest(ctx);
     }
@@ -91,10 +163,10 @@ impl App {
         eyebrow(ui, t("模型服务"), t("仅在点击请求时联网"));
         let mut private = self.local_project();
         if let Some(root) = self.studio_root() {
+            let project = self.studio.project_paths.project(&root);
             if ui.checkbox(&mut private, t("此工程的研发助手仅使用本机模型")).on_hover_text(root.display().to_string()).changed() {
-                self.s.local_ai_projects.retain(|p| p != &root);
+                project.set(&mut self.s.local_ai_projects, private);
                 if private {
-                    self.s.local_ai_projects.push(root.clone());
                     self.studio.private_draft |= !self.studio.input.is_empty();
                 }
             }
@@ -107,12 +179,9 @@ impl App {
                         (&mut self.s.ai_ids_local, "可识别的设备标识"),
                         (&mut self.s.ai_attachments_local, "所有附加内容"),
                     ] {
-                        let mut enabled = paths.contains(&root);
+                        let mut enabled = project.in_list(paths);
                         if ui.checkbox(&mut enabled, t(name)).changed() {
-                            paths.retain(|p| p != &root);
-                            if enabled {
-                                paths.push(root.clone());
-                            }
+                            project.set(paths, enabled);
                         }
                     }
                 });
@@ -423,7 +492,7 @@ impl App {
             }
         });
         self.enforce_draft_policy();
-        let ids_limited = root.as_ref().is_some_and(|p| self.s.ai_ids_local.contains(p));
+        let ids_limited = root.as_ref().is_some_and(|p| self.ids_local_at(p));
         let st = &mut self.studio;
         if ui
             .add(

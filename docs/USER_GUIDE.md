@@ -56,7 +56,9 @@ Skip the tour once to stop it opening automatically. Standalone tools and comman
 
 ## QCCOM 3.0 quick start
 
-**Try 3.0.2**. Open **AI → Retest → 28 B sample → Run offline checks** to locate `+CSQ: 27,99` in a captured reply. No port, model or API key is required. Device queries require separate approval. See “Serial retests and evidence reports”.
+**Project agent in 3.2.0**. Open **AI → Project agent** and follow the [walkthrough](#project-agent) to reuse project notes, compare three independent investigations, choose from nine build and test profiles, and review a live serial query.
+
+**Try an offline check**. Open **AI → Retest → 28 B sample → Run offline checks** to locate `+CSQ: 27,99` in a captured reply. No port, model or API key is required. Device queries require separate approval. See “Serial retests and evidence reports”.
 
 To investigate a failed reconnect, put the serial log beside the code editor. Right-click the error in the log and select **Trace issue**. Click a line number to inspect the code or a commit ID to see what changed. To resume later, open **AI → Workspace snapshots** in the activity bar and save a snapshot. All these steps work locally without an API key.
 
@@ -106,13 +108,49 @@ Open a project with Git-tracked files and choose a model that supports tool call
 
 1. **Choose a mode.** **Plan** searches code, inspects symbols and Git changes, and proposes next steps. **Code & verify** can also draft changes across files and request checks. Attach **Recent logs** or **Function or selection** as needed. File tools read from disk, so save any edits you want the agent to see.
 2. **Review what leaves your computer.** Click **Preview task** and check the project, model, masked text and attachments before clicking **Start task**. Both modes contact the model. Cloud requests require approval each round by default. **Allow consecutive requests** lets this task automatically send search results, source excerpts and verification output in later requests. Additional charges may apply. Local models default to consecutive requests. Masking can miss sensitive data. Use project data restrictions for confidential work.
-3. **Check the plan and results.** Approve each verification separately. QCCOM copies eligible tracked files and all drafts to a temporary directory for an offline Cargo check or test, or a CMake build. Project code can still access local files and the network. Approve only trusted projects. After a failure, the model can use the output to revise the draft and request another check.
+3. **Check the plan and results.** Approve each verification separately. QCCOM copies eligible tracked files and all drafts to a temporary directory and runs the exact build or test steps in the preview. Project code can still access local files and the network. Approve only trusted projects. After a failure, the model can use the output to revise the draft and request another check.
 4. **Review and apply.** Inspect each diff, choose files, click **Apply selected files** and confirm. Verify again if you apply only a subset. **Undo changes** checks that the files still match what QCCOM wrote. If the branch, index or target files changed, review the current state and start a new task. The agent does not automatically commit, push or flash devices.
 5. **Switch tasks.** Closing the assistant pauses your task. You may still be charged for requests already sent. Choose **New task** to start another investigation and **Tasks** to return. Tasks, unapplied drafts and undo history live in memory for this session only. Review any work you want to keep before quitting.
 
 The default budget is 12 rounds, adjustable from 2 to 24. Each task can use up to 32 rounds and 64 tool calls in total, with changes to up to 16 files of 512 KiB each. The agent edits eligible Git-tracked text files and can create source files in directories that already contain tracked files. Temporary copies are limited to 20,000 files and 256 MiB in total.
 
 After planning, use **Continue coding** to reuse the investigation. Pause to resume later or add instructions to skip queued calls and preview a revised request. In the draft review, click an existing filename to visit its source. The task list holds up to five tasks.
+
+#### Agent workspace in 3.2.0
+
+Use **Chat** to describe the goal, inspect tool output and handle approvals. Check progress and the latest verification in **Overview**, then review individual diffs in **Changes**. **Collaboration** shows independent findings and **Project memory** keeps reusable notes. Switch views as you work in a narrow window.
+
+**Keep a finding for the next session**
+
+1. In **Project memory**, create a note under the board and interface category, such as “115200 baud, 8N1, CRLF for AT queries.” You can also extract a summary after pausing or finishing a task. Check the findings and verification status before saving.
+2. Each local project directory has its own notes, including separate Git worktrees. The limit is 64 notes per project and 6 KiB per note body. Notes are stored locally in plain text. Keep secrets out and restrict sensitive notes to local models.
+3. Reopen the project, search for notes, select the ones to add to your task draft and review the request. The 16 KiB attachment limit includes selected notes hidden by a filter. Saving or pinning a note never sends it. Deleting a note leaves copies already attached to tasks intact.
+
+**Compare three investigations**
+
+Enable **Multi-agent** before previewing a new task. Review and authorize the member requests. Three read-only investigators use the selected model in parallel with independent conversations. One traces the code, another checks risks and edge cases, and the third designs tests. Each gets up to three rounds and eight tool calls. Additional API charges may apply. Members cannot edit, build or operate hardware. In **Collaboration**, select the finished reports to include, then review the main agent request separately. Clear all selections for an independent assessment.
+
+**Choose a project check**
+
+In Plan mode, ask “Detect build tools and list missing programs.” Detection checks filenames and the system `PATH` without running scripts. In Code & verify mode, inspect each proposed command before approving a single run or skipping it.
+
+| Detected input | Available checks |
+| --- | --- |
+| Root `Cargo.toml` | `cargo check --offline` or `cargo test --offline` |
+| Root `CMakeLists.txt` | Configure and build with CMake, optionally followed by CTest. CTest fails if it finds no tests. |
+| Root makefile or `build.ninja` | `make all` or `ninja all`, requiring an `all` target |
+| Python source | Python standard library `unittest discover` |
+| Root `package.json` or JavaScript source | Built-in Node.js runner `node --test` with TAP output |
+| Root `go.mod` | `go test -mod=readonly ./...` |
+
+Prepare the toolchain and dependencies locally. Detection suggests candidates without checking targets or test availability. The copy can lack untracked inputs, installed modules and build caches. Check for missing dependencies before asking the agent to change code after a failure.
+
+**Bring a live result back to the task**
+
+1. In Code & verify mode, ask “Check the signal response on the physical modem with `AT+CSQ`.” The agent can propose one query from the supported AT list. Review the device and assertion to open a single retest or skip the hardware step.
+2. Follow [Serial retests and evidence reports](#serial-retests-and-evidence-reports). Run the offline check again, verify the board, firmware, port and outgoing bytes, and approve this physical write separately. A build approval grants no serial access.
+3. Inspect the pass or failure summary before returning it to the task or declining to share it. It may include write acknowledgement, RX count, timing, fault flags, signal values and MQTT match status. Raw bytes, device IDs, MQTT topics and payloads stay local. A pass establishes only that this response matched. Confirm the firmware version and deployment separately.
+4. To reuse a manual retest from this project, open **Retest**, expand the latest device result and add its summary to the agent draft. This avoids repeating a physical write.
 
 ### Event timeline and raw recording
 

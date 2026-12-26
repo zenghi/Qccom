@@ -103,7 +103,8 @@ enum Click {
     Config,
     Logs,
     Selection,
-    Retest,
+    Project,
+    Ask,
     Import,
     Attach(String, bool),
     FanOut,
@@ -129,12 +130,6 @@ impl Task {
         })
     }
     fn inspector(&self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            pill(ui, self.status(), if self.phase == Phase::Verify { WARN() } else { ACCENT() });
-            if self.network.is_some() || self.running.is_some() {
-                ui.spinner();
-            }
-        });
         if !self.title.is_empty() {
             ui.strong(&self.title);
         }
@@ -243,7 +238,6 @@ impl Task {
         }
         let installed = self.applied();
         let locked = self.active() || installed;
-        ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.strong(t("文件改动"));
             ui.weak(if installed { t("已写入所选文件") } else { t("草稿尚未写入磁盘") });
@@ -253,14 +247,21 @@ impl Task {
             if installed && !self.applied.contains(&f.path) {
                 ui.weak(t("未写入此文件"));
             }
-            if f.render(ui, locked, count <= 3, click) {
-                self.confirm_write = false;
-            }
+            egui::Frame::new().fill(BG1()).corner_radius(8.).inner_margin(10).stroke(st(1., LINE())).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if f.render(ui, locked, count <= 3, click) {
+                    self.confirm_write = false;
+                }
+            });
         }
-        if self.active() {
+    }
+    fn review_actions(&mut self, ui: &mut egui::Ui, click: &mut Click) {
+        if self.active() || self.review.is_empty() {
             return;
         }
+        let installed = self.applied();
         let n = self.review.iter().filter(|r| r.keep).count();
+        let count = self.review.len();
         if !installed && n < count {
             ui.colored_label(WARN(), t("只写入部分文件时，需要重新验证。"));
         }
@@ -286,14 +287,60 @@ impl Task {
             if ui.button(t("撤销写入")).clicked() {
                 self.confirm_write = true;
             }
-        } else if n > 0 && primary_button(ui, &format!("{}  ·  {n}/{count}", t("写入工程"))).clicked() {
-            self.confirm_write = true;
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(n > 0, |ui| {
+                    if primary_button(ui, &format!("{}  ·  {n}/{count}", t("写入工程"))).clicked() {
+                        self.confirm_write = true;
+                    }
+                });
+                if count > 1 && ui.button(if n == count { t("取消全选") } else { t("全选") }).clicked() {
+                    for f in &mut self.review {
+                        f.keep = n != count;
+                    }
+                }
+                if let Some((_, pass)) = &self.checked {
+                    if *pass && n == count {
+                        pill(ui, t("验证通过"), OK());
+                    } else if !*pass {
+                        pill(ui, t("未通过"), ERR());
+                    }
+                } else {
+                    ui.weak(t("当前草稿尚未验证"));
+                }
+            });
         }
     }
 }
 
 mod chat;
 mod layout;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Setup {
+    Ready,
+    Project,
+    Key,
+    Model,
+    LocalOnly,
+}
+impl Setup {
+    fn next(project: bool, profile: &Profile, unavailable: bool, restricted: bool) -> Self {
+        if !project {
+            return Self::Project;
+        }
+        if restricted && profile.validate_address() != Ok(true) {
+            return Self::LocalOnly;
+        }
+        if !unavailable && profile.key.trim().is_empty() && profile.validate_address() == Ok(false) {
+            return Self::Key;
+        }
+        if unavailable || profile.validate(false).is_err() {
+            return Self::Model;
+        }
+        Self::Ready
+    }
+}
 #[derive(Default, Copy, Clone, PartialEq, Eq, Hash)]
 enum Page {
     #[default]
@@ -309,6 +356,8 @@ pub(super) struct Desk {
     focus: bool,
     bottom: bool,
     last_length: usize,
+    expanded: bool,
+    detailed: bool,
 }
 impl Agent {
     pub(super) fn show_chat(&mut self) {
@@ -338,13 +387,16 @@ impl App {
                 return Ok(());
             }
             Click::Device(open) => return self.agent_device(open),
-            Click::Retest => {
-                self.studio.tab = Tab::Retest;
+            Click::Ask => {
+                self.studio.tab = Tab::Ask;
+                return Ok(());
+            }
+            Click::Project => {
+                self.open_agent_project();
                 return Ok(());
             }
             Click::Config => {
-                self.studio.agent.return_to_task = true;
-                self.studio.tab = Tab::Models;
+                self.open_connection();
                 return Ok(());
             }
             Click::Pause => {
@@ -460,5 +512,53 @@ impl App {
             }
             _ => Err("操作不可用".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn onboarding_distinguishes_cloud_local_and_restricted_projects() {
+        let mut p = Profile::default();
+        assert!(Setup::next(false, &p, false, false) == Setup::Project);
+        assert!(Setup::next(true, &p, false, false) == Setup::Key);
+        assert!(Setup::next(true, &p, false, true) == Setup::LocalOnly);
+        p.key = "test-credential".into();
+        assert!(Setup::next(true, &p, false, false) == Setup::Ready);
+        assert!(Setup::next(true, &p, true, false) == Setup::Model);
+        let p = Profile::custom(Wire::Chat, "http://127.0.0.1:1234/v1".into(), "model".into(), String::new());
+        assert!(Setup::next(true, &p, false, true) == Setup::Ready);
+    }
+
+    #[test]
+    fn compact_and_expanded_composer_keep_private_drafts_local() {
+        let ctx = egui::Context::default();
+        let mut task = Task {
+            goal: "context".into(),
+            local_only: true,
+            ..Default::default()
+        };
+        let mut desk = Desk::default();
+        let mut action = Click::None;
+        for width in [320., 480., 820.] {
+            for expanded in [false, true] {
+                desk.expanded = expanded;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 320.))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            task.compose(ui, &mut action, false, &mut desk, Setup::LocalOnly, false);
+                        });
+                    },
+                );
+            }
+        }
+        assert!(action == Click::None && task.local_only);
+        assert_eq!(task.goal, "context");
     }
 }

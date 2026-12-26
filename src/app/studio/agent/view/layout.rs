@@ -66,7 +66,7 @@ impl Agent {
         self.desk = Desk::default();
         self.discard = false;
     }
-    fn rail(&mut self, ui: &mut egui::Ui, aside: bool, root: Option<&Path>, click: &mut Click) {
+    fn rail(&mut self, ui: &mut egui::Ui, aside: bool, root: Option<&Path>) {
         let n = self.memory.count(root);
         let mut new = false;
         let mut swap = None;
@@ -103,13 +103,9 @@ impl Agent {
         if new || swap.is_some() {
             self.swap_to(swap);
         }
-        ui.add_space(12.);
-        ui.separator();
-        if row(ui, Icon::Plug, t("自动复测"), 0, false).clicked() {
-            *click = Click::Retest;
-        }
-        if row(ui, Icon::Gear, t("模型 API"), 0, false).clicked() {
-            *click = Click::Config;
+        if self.task.history.len() > 1 {
+            ui.separator();
+            ui.checkbox(&mut self.desk.detailed, t("展开工具步骤"));
         }
     }
     fn header(&mut self, ui: &mut egui::Ui, rail: bool, root: Option<&Path>, click: &mut Click) {
@@ -128,6 +124,9 @@ impl Agent {
                             ui.close_menu();
                         }
                     }
+                    if !rail {
+                        ui.checkbox(&mut self.desk.detailed, t("展开工具步骤"));
+                    }
                     if ui.button(t("清除此任务…")).clicked() {
                         self.discard = true;
                         ui.close_menu();
@@ -137,23 +136,31 @@ impl Agent {
             if swap.is_some() {
                 self.swap_to(swap);
             }
-            pill(
-                ui,
-                self.task.status(),
-                if matches!(self.task.phase, Phase::Failed | Phase::Verify | Phase::Device) {
-                    WARN()
-                } else {
-                    ACCENT()
-                },
-            );
+            if self.task.phase != Phase::Idle {
+                pill(
+                    ui,
+                    self.task.status(),
+                    if matches!(self.task.phase, Phase::Failed | Phase::Verify | Phase::Device) {
+                        WARN()
+                    } else {
+                        ACCENT()
+                    },
+                );
+            }
             if active && ui.button(t("暂停任务")).clicked() {
                 *click = Click::Pause;
             }
             if ui.available_width() > 100. {
                 let path = self.task.binding.as_ref().map(|b| b.root.as_path()).or(root);
                 if let Some(path) = path {
+                    if self.task.phase == Phase::Idle {
+                        let (r, _) = ui.allocate_exact_size(vec2(17., 17.), Sense::hover());
+                        draw_icon(ui.painter(), r, Icon::Folder, TEXT2());
+                    }
                     ui.add(egui::Label::new(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).color(TEXT2())).truncate())
                         .on_hover_text(path.display().to_string());
+                } else if ui.link(t("先用普通问答")).clicked() {
+                    *click = Click::Ask;
                 }
             }
         });
@@ -169,9 +176,9 @@ impl Agent {
     }
 }
 
-fn hero(ui: &mut egui::Ui, task: &mut Task, desk: &mut Desk) {
+fn hero(ui: &mut egui::Ui, task: &mut Task, desk: &mut Desk, setup: Setup, profile: &Profile, click: &mut Click) {
     let w = ui.available_width();
-    let compact = w < 490.;
+    let compact = w < 490. || ui.clip_rect().height() < 385.;
     let h = if compact { 84. } else { 130. };
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
@@ -204,16 +211,34 @@ fn hero(ui: &mut egui::Ui, task: &mut Task, desk: &mut Desk) {
         p.line_segment([mid - d, mid + d], st(3. * scale, color));
     }
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new(t("今天要在工程里解决什么问题？")).size(if compact { 18. } else { 24. }).strong().color(TEXT()));
-        ui.label(
-            RichText::new(if task.plan_only {
-                t("检索文件、符号、提交和差异，给出带行号的方案。")
-            } else {
-                t("先读代码，再生成多文件草稿。运行验证和写入工程分别确认。")
-            })
-            .size(13.)
-            .color(TEXT2()),
-        );
+        let (title, desc) = match setup {
+            Setup::Project => (t("打开工程，开始协作"), t("选择 Git 工程即可检索源码、审阅改动和运行验证。")),
+            Setup::Key => (t("连接你的模型"), t("在服务商官网创建密钥，回到这里完成配置。")),
+            Setup::Model => (t("检查模型连接"), t("工程智能体需要支持工具调用的模型。")),
+            Setup::LocalOnly => (t("仅限本机模型"), t("此工程或草稿仅限本机模型。请选择本机服务，或先清空受限草稿。")),
+            Setup::Ready => (
+                t("今天要在工程里解决什么问题？"),
+                if task.plan_only {
+                    t("检索文件、符号、提交和差异，给出带行号的方案。")
+                } else {
+                    t("先读代码，再生成多文件草稿。运行验证和写入工程分别确认。")
+                },
+            ),
+        };
+        ui.label(RichText::new(title).size(if compact { 19. } else { 24. }).strong().color(TEXT()));
+        ui.label(RichText::new(desc).size(13.).color(TEXT2()));
+        if setup != Setup::Ready {
+            ui.add_space(5.);
+            if matches!(setup, Setup::Project | Setup::Key) && profile.key.trim().is_empty() && !profile.provider().1.is_empty() && key_portals::portal(&profile.base).is_some() {
+                ui.label(RichText::new(&profile.name).size(12.).color(TEXT2()));
+                if key_portals::key_link(ui, &profile.base) {
+                    *click = Click::Config;
+                }
+            }
+            if setup == Setup::Project && ui.button(t("打开工程")).clicked() {
+                *click = Click::Project;
+            }
+        }
     });
     ui.add_space(if compact { 5. } else { 18. });
     let choices = [
@@ -343,18 +368,21 @@ impl App {
     pub(in crate::app::studio) fn agent_ui(&mut self, ui: &mut egui::Ui) {
         let root = self.studio_root();
         let root = root.as_deref();
+        let restricted = self.draft_must_stay_local(true, self.studio.agent.task.has_logs) || self.studio.agent.task.local_only;
         let stt = &mut self.studio;
+        let unavailable = stt.probes.unsupported(&stt.profile, provider::Probe::Tool);
+        let setup = Setup::next(root.is_some(), &stt.profile, unavailable, restricted);
         let agent = &mut stt.agent;
         let mut click = Click::None;
         let mut center = ui.max_rect();
         let rail = center.width() > 924.;
-        let aside = center.width() > 1180.;
+        let aside = center.width() > 1180. && agent.task.phase != Phase::Idle;
         if rail {
             let mut r = center;
             r.max.x = r.left() + 200.;
             center.min.x = r.right();
             let mut left = panel(ui, "nav", r.shrink2(vec2(12., 18.)));
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut left, |ui| agent.rail(ui, aside, root, &mut click));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut left, |ui| agent.rail(ui, aside, root));
         }
         if aside {
             let mut r = center;
@@ -389,18 +417,33 @@ impl App {
             area = area.shrink2(vec2(margin, 0.));
         }
         let status = task.active() || task.phase == Phase::Paused;
-        let notice = !task.note.is_empty() || !stt.note.is_empty() || root.is_none();
+        let notice = !task.note.is_empty() || !stt.note.is_empty();
+        let review_footer = page == Page::Diff && !task.active() && !task.review.is_empty();
         let editing = compose && page == Page::Chat;
-        if editing || status || notice || agent.discard {
+        if editing || status || notice || agent.discard || review_footer {
             let height: f32 = if agent.discard {
                 98.
-            } else if editing {
-                163.
-            } else if task.phase == Phase::Preview || task.phase == Phase::Team && task.team.waiting() {
-                if area.width() < 590. {
-                    230.
+            } else if review_footer {
+                if task.confirm_write {
+                    126.
+                } else if task.review.iter().any(|f| !f.keep) {
+                    88.
                 } else {
-                    185.
+                    60.
+                }
+            } else if editing {
+                if desk.expanded {
+                    235.
+                } else {
+                    133.
+                }
+            } else if task.phase == Phase::Preview || task.phase == Phase::Team && task.team.waiting() {
+                let local = task.binding.as_ref().is_some_and(|b| b.local);
+                match (local, area.width() < 590.) {
+                    (true, false) => 149.,
+                    (true, true) => 175.,
+                    (false, false) => 185.,
+                    (false, true) => 230.,
                 }
             } else if matches!(task.phase, Phase::Verify | Phase::Device | Phase::Paused) {
                 155.
@@ -440,11 +483,13 @@ impl App {
                         });
                         return;
                     }
-                    if root.is_none() {
-                        ui.colored_label(WARN(), t("请先在代码或 Git 页打开工程"));
-                    }
                     if !stt.note.is_empty() {
-                        ui.colored_label(ACCENT(), &stt.note);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.small_button("×").clicked() {
+                                stt.note.clear();
+                            }
+                            ui.colored_label(ACCENT(), &stt.note);
+                        });
                     }
                     if !task.note.is_empty() {
                         ui.horizontal_wrapped(|ui| {
@@ -454,8 +499,10 @@ impl App {
                             ui.colored_label(if task.phase == Phase::Failed { ERR() } else { WARN() }, &task.note);
                         });
                     }
-                    if editing {
-                        task.compose(ui, &mut click, !stt.input.is_empty() && !stt.inline, desk);
+                    if review_footer {
+                        task.review_actions(ui, &mut click);
+                    } else if editing {
+                        task.compose(ui, &mut click, !stt.input.is_empty() && !stt.inline, desk, setup, target < 120.);
                     } else if matches!(task.phase, Phase::Working | Phase::Sending) {
                         ui.horizontal_wrapped(|ui| {
                             ui.spinner();
@@ -506,15 +553,42 @@ impl App {
                         Page::Chat => {
                             if task.history.is_empty() {
                                 ui.add_space(((area.height() - 395.) * 0.32).clamp(0., 94.));
-                                hero(ui, task, desk);
+                                hero(ui, task, desk, setup, &stt.profile, &mut click);
                             } else if team {
                                 task.collaborators(ui);
                             } else {
                                 if !preview {
-                                    task.timeline(ui);
-                                }
-                                if !task.review.is_empty() && ui.button(format!("{}   ·   {}  ›", t("查看逐行差异"), task.review.len())).clicked() {
-                                    desk.page = Page::Diff;
+                                    task.timeline(ui, desk.detailed);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if !task.review.is_empty() {
+                                            let added: usize = task.review.iter().map(|f| f.added).sum();
+                                            let removed: usize = task.review.iter().map(|f| f.removed).sum();
+                                            if ui.button(format!("{}   ·   {}  ›", t("查看逐行差异"), task.review.len())).clicked() {
+                                                desk.page = Page::Diff;
+                                            }
+                                            ui.colored_label(OK(), format!("+{added}"));
+                                            ui.colored_label(ERR(), format!("−{removed}"));
+                                            if let Some((cmd, pass)) = &task.checked {
+                                                if *pass {
+                                                    pill(ui, t("验证通过"), OK());
+                                                } else {
+                                                    pill(ui, t("未通过"), ERR());
+                                                }
+                                                ui.weak(cmd.title());
+                                            }
+                                        }
+                                        if task.phase == Phase::Done {
+                                            if task.plan_only && ui.button(t("继续编码")).clicked() {
+                                                task.start_coding(desk);
+                                            }
+                                            if ui.link(t("项目记忆")).clicked() {
+                                                desk.page = Page::Memory;
+                                            }
+                                        }
+                                        if matches!(task.phase, Phase::Failed | Phase::Paused) && ui.link(t("模型设置")).clicked() {
+                                            click = Click::Config;
+                                        }
+                                    });
                                 }
                                 if preview {
                                     ui.separator();

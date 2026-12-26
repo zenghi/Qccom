@@ -1,14 +1,18 @@
 //! The assistant owns drafts, never an active port or a terminal handle.
 use super::*;
 mod agent;
+mod ask;
 mod backoff;
+mod connection;
 mod desktop;
 mod evidence;
 mod guard;
+pub(crate) mod key_portals;
 mod patch;
 mod privacy;
 mod provider;
 mod retest;
+mod routing;
 mod scene;
 #[cfg(test)]
 mod tests;
@@ -69,6 +73,9 @@ pub(super) struct Studio {
     pub open: bool,
     docked: bool,
     agent: agent::Agent,
+    ask: ask::AskState,
+    setup: Option<connection::Setup>,
+    saved: provider::Accounts,
     retest: retest::Retest,
     retry_lab: backoff::Lab,
     safety: guard::Safety,
@@ -136,6 +143,7 @@ impl Studio {
             self.note = "此工程或草稿仅限本机模型。请选择本机服务，或先清空受限草稿。".into();
             return;
         }
+        let profile = self.question_profile();
         let question = if list {
             String::new()
         } else {
@@ -149,7 +157,8 @@ impl Studio {
                 || p.project != root
                 || p.endpoint != self.profile.endpoint(false)
                 || p.name != self.profile.name
-                || p.model != self.profile.model
+                || p.model != profile.model
+                || p.key_id != crate::history::store::hash_of(profile.key.as_bytes())
                 || p.stream != self.profile.stream
                 || p.mode != (self.allow_plan, self.allow_edits)
             {
@@ -163,7 +172,6 @@ impl Studio {
             self.safety.reviewed = self.allow_plan || self.allow_edits;
             p.question
         };
-        let profile = self.profile.clone();
         let (tx, rx) = mpsc::sync_channel(256);
         let ctx = ctx.clone();
         self.note = if list { "正在读取模型列表…" } else { "正在等待模型…" }.into();

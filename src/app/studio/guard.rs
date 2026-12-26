@@ -24,6 +24,7 @@ pub(super) struct Preview {
     pub endpoint: String,
     pub project: Option<PathBuf>,
     pub model: String,
+    pub(super) key_id: String,
     pub stream: bool,
     pub mode: (bool, bool),
     pub local: bool,
@@ -102,14 +103,16 @@ impl Studio {
         if question.len() > 96 * 1024 {
             return Err("包含操作说明后超过 96 KiB，请缩短内容".into());
         }
-        let body = serde_json::to_string_pretty(&self.profile.body(&question)).map_err(|e| e.to_string())?;
+        let profile = self.question_profile();
+        let body = serde_json::to_string_pretty(&profile.body(&question)).map_err(|e| e.to_string())?;
         self.safety.preview = Some(Preview {
             question,
             body,
             redactions,
             name: self.profile.name.clone(),
             endpoint: self.profile.endpoint(false),
-            model: self.profile.model.clone(),
+            model: profile.model,
+            key_id: crate::history::store::hash_of(self.profile.key.as_bytes()),
             stream: self.profile.stream,
             mode: (self.allow_plan, self.allow_edits),
             project: root,
@@ -125,7 +128,8 @@ impl Studio {
         if p.project != root
             || p.endpoint != self.profile.endpoint(false)
             || p.name != self.profile.name
-            || p.model != self.profile.model
+            || p.model != self.question_profile().model
+            || p.key_id != crate::history::store::hash_of(self.profile.key.as_bytes())
             || p.stream != self.profile.stream
             || p.mode != (self.allow_plan, self.allow_edits)
             || (!p.local && (private || self.private_draft))

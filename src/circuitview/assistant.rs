@@ -375,7 +375,10 @@ impl CircuitView {
                     {
                         s.status = None;
                     }
-                    ui.label(RichText::new(t("API Key（本次会话）")).size(11.5).color(TEXT2()));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(t("API Key（本次会话）")).size(11.5).color(TEXT2()));
+                        crate::app::studio::key_portals::key_link(ui, &s.profile.base);
+                    });
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut s.profile.key)

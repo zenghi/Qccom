@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.3.0
+
+- Redesign model setup around searchable providers, official API key links, editable model IDs, recent choices and independent connection checks. Save a separate configuration for each service with optional Windows account encryption.
+- Add ten cloud presets, including ZenMux, StepFun, NVIDIA NIM and ModelScope. Offer curated model IDs on ZenMux and OpenRouter and deployment references for inclusionAI Ling and Ring on local servers.
+- Route short questions and team risk review to optional model IDs at the same service. Keep one model by default. Show actual destinations in the request preview and reject stale routing decisions.
+- Rank permitted sources and tests by multiple log fragments or symbols. Prioritize tools by task and verification results. Pause repeated calls that make no progress and surface the scope of local checks.
+- Keep the composer and review actions accessible in compact layouts. Attach logs, selected code or a commit, undo the latest addition, and create read-only follow-ups for evidence review or retest design.
+
 ## 3.2.0
 
 - Rebuild the project agent as a responsive workspace with a docked mode, persistent task controls and dedicated conversation, diff, collaboration, memory and overview views.

@@ -121,6 +121,9 @@ impl Row {
     }
 }
 impl Evidence {
+    pub(super) fn has_rows(&self) -> bool {
+        !self.rows.is_empty()
+    }
     fn gather(buf: &LogBuf, slot: usize, source: String, anchor: u64) -> Self {
         let start = anchor.saturating_sub(12).max(buf.dropped);
         let end = (anchor + 25).min(buf.total());

@@ -2,6 +2,7 @@
 //! The coordinator never executes a worker's text. Only explicitly chosen reports
 //! enter its next (separately previewed) request.
 use super::*;
+use std::borrow::Cow;
 pub(super) const ROLES: [&str; 3] = ["工程分析", "风险审查", "测试设计"];
 
 pub(super) fn instructions(role: usize, last: bool) -> String {
@@ -34,20 +35,55 @@ impl Member {
             .flatten()
     }
 }
+// All investigators use the coordinator's service, key and wire protocol.
+// Only the risk reviewer can override the model ID.
+fn routes(p: &Profile) -> [Cow<'_, Profile>; 3] {
+    let id = p.review_model.trim();
+    let review = if id.is_empty() || id == p.model.trim() {
+        Cow::Borrowed(p)
+    } else {
+        let mut reviewer = p.clone();
+        reviewer.model = id.to_owned();
+        Cow::Owned(reviewer)
+    };
+    [Cow::Borrowed(p), review, Cow::Borrowed(p)]
+}
 impl Team {
+    // Validate the complete group before the first send, including members
+    // already done, so a changed route cannot partially start a batch.
+    fn checked_routes<'a>(&self, p: &'a Profile) -> Result<[Cow<'a, Profile>; 3], String> {
+        let profiles = routes(p);
+        if self.members.len() != profiles.len()
+            || !self
+                .members
+                .iter()
+                .zip(&profiles)
+                .all(|(m, profile)| m.task.binding.as_ref().is_some_and(|b| b.matches(Some(&b.root), profile, &b.extra)))
+        {
+            return Err(t("工程、模型或脱敏设置已变化，请切回原配置或新建任务").into());
+        }
+        Ok(profiles)
+    }
     pub fn prepare(&mut self, binding: &Binding, p: &Profile, question: &str) -> Result<(), String> {
+        if !binding.matches(Some(&binding.root), p, &binding.extra) {
+            return Err(t("工程、模型或脱敏设置已变化，请切回原配置或新建任务").into());
+        }
         let mut members = vec![];
-        for role in 0..3 {
+        for (role, profile) in routes(p).into_iter().enumerate() {
             let mut task = Task {
                 role: Some(role),
                 plan_only: true,
                 cap: 3,
                 ..Default::default()
             };
-            task.binding = Some(binding.clone());
+            let target = Binding::new(&binding.root, &profile, &binding.extra)?;
+            if target.canonical != binding.canonical {
+                return Err(t("工程位置已变化，请新建任务").into());
+            }
+            task.binding = Some(target);
             task.budget = 3;
             task.conversation.user(question);
-            task.preview(p)?;
+            task.preview(&profile)?;
             members.push(Member { task, selected: true });
         }
         self.members = members;
@@ -68,9 +104,16 @@ impl Team {
         }
     }
     pub fn poll(&mut self, ctx: &egui::Context, p: &Profile) {
-        for member in &mut self.members {
+        if !self.busy() {
+            return;
+        }
+        let Ok(profiles) = self.checked_routes(p) else {
+            self.stop();
+            return;
+        };
+        for (member, profile) in self.members.iter_mut().zip(profiles) {
             if member.task.active() {
-                member.task.poll(ctx, p);
+                member.task.poll(ctx, &profile);
             }
         }
         if self.busy() {
@@ -81,14 +124,15 @@ impl Team {
         if self.busy() || !self.waiting() || self.combined {
             return Err("当前没有可并行发送的请求".into());
         }
-        for member in &mut self.members {
+        let profiles = self.checked_routes(p)?;
+        for (member, profile) in self.members.iter_mut().zip(profiles) {
             let u = &mut member.task;
             if u.phase != Phase::Preview {
                 continue;
             }
             u.auto = continuous;
             u.grant = grant;
-            if let Err(e) = u.send(ctx, p) {
+            if let Err(e) = u.send(ctx, &profile) {
                 u.fail(e);
             }
         }
@@ -129,5 +173,60 @@ impl Task {
             return Err(e);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_model_is_bound_and_sent_only_for_risk_review() {
+        let root = tempfile::tempdir().unwrap();
+        let done = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]});
+        let (mut p, server) = provider::agent::tests::server(Wire::Chat, vec![done; 3]);
+        p.review_model = "  independent  ".into();
+        let primary = Binding::new(root.path(), &p, "").unwrap();
+        let mut team = Team::default();
+        team.prepare(&primary, &p, "investigate").unwrap();
+        for (m, expected) in team.members.iter().zip(["fixture", "independent", "fixture"]) {
+            let b = m.task.binding.as_ref().unwrap();
+            assert_eq!(b.model, expected);
+            assert_eq!(b.endpoint, primary.endpoint);
+            assert_eq!(m.task.request.as_ref().unwrap()["model"], expected);
+        }
+        let ctx = egui::Context::default();
+        team.start(&ctx, &p, true, false).unwrap();
+        let start = Instant::now();
+        while team.busy() {
+            assert!(start.elapsed() < Duration::from_secs(15));
+            team.poll(&ctx, &p);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(team.members.iter().all(|m| m.report() == Some("done")));
+        let bodies = server.join().unwrap();
+        assert_eq!(bodies.iter().filter(|v| v["model"] == "independent").count(), 1);
+        assert_eq!(bodies.iter().filter(|v| v["model"] == "fixture").count(), 2);
+        assert_eq!(p.model, "fixture");
+    }
+
+    #[test]
+    fn stale_reviewer_blocks_entire_group_before_dispatch_or_automatic_followup() {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = Profile::custom(Wire::Chat, "http://localhost:3210/v1".into(), "primary".into(), String::new());
+        p.review_model = "  ".into();
+        let mut team = Team::default();
+        team.prepare(&Binding::new(root.path(), &p, "").unwrap(), &p, "investigate").unwrap();
+        assert!(team.members.iter().all(|m| m.task.request.as_ref().unwrap()["model"] == "primary"));
+        p.review_model = "new-reviewer".into();
+        let ctx = egui::Context::default();
+        assert!(team.start(&ctx, &p, true, true).is_err());
+        assert!(team.members.iter().all(|m| m.task.turns == 0 && m.task.network.is_none()));
+        for member in &mut team.members {
+            member.task.phase = Phase::Working;
+            member.task.auto = true;
+        }
+        team.poll(&ctx, &p);
+        assert!(team.members.iter().all(|m| m.task.phase == Phase::Paused && !m.task.auto && m.task.network.is_none()));
     }
 }

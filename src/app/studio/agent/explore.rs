@@ -30,6 +30,10 @@ pub(super) fn tools() -> Vec<Value> {
     search["case_sensitive"] = json!({"type":"boolean","description":"Match case. Default false (ASCII)."});
     let path = json!({"type":"string","description":"Exact tracked source path returned by list_files."});
     vec![
+        tool("rank_sources", "Locate likely implementations and tests from 1–6 literal symbols, error strings or log fragments. Ranks tracked source and drafts by coverage, rarity and nearby matches, ASCII case-insensitive. Returns file and first line per term, not proof. Confirm with read_file.",json!({
+            "terms":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"string","maxLength":128}},
+            "prefix":filters["prefix"]
+        }), &["terms"]),
         tool("list_files", "List permitted Git-tracked source files and new drafts, in project-relative order.", filters, &[]),
         tool(
             "search_code",
@@ -68,6 +72,96 @@ fn check(cancel: &AtomicBool) -> Result<(), String> {
         return Err("已取消工程检索".into());
     }
     Ok(())
+}
+
+/// Return locations rather than snippets. Tool output can be inspected before
+/// disclosure and an actual read is still required to authorize a draft edit.
+fn rank(ws: &Workspace, args: &Value, cancel: &AtomicBool) -> Result<String, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Query {
+        terms: Vec<String>,
+        #[serde(default)]
+        prefix: String,
+    }
+    let query: Query = serde_json::from_value(args.clone()).map_err(|_| "Expected terms and optional directory prefix")?;
+    let dir = query.prefix.trim_end_matches('/');
+    if !single_line(&query.prefix) || query.prefix.starts_with('/') || !matches!(dir, "" | ".") && dir.split('/').any(|s| s.is_empty() || s.starts_with('.') || s.contains(['\\', ':'])) {
+        return Err("Use a repository-relative directory prefix".into());
+    }
+    if !(1..=6).contains(&query.terms.len()) || query.terms.iter().any(|s| !single_line(s) || s.trim().is_empty() || s.chars().count() > 128) {
+        return Err("Provide 1 to 6 specific single-line terms of 1 to 128 characters".into());
+    }
+    let prefix = if matches!(dir, "" | ".") { String::new() } else { format!("{dir}/") };
+    let mut terms = Vec::new();
+    for s in query.terms {
+        let value = s.trim().to_ascii_lowercase();
+        if !terms.contains(&value) {
+            terms.push(value);
+        }
+    }
+    let finders: Vec<_> = terms.iter().map(|s| memchr::memmem::Finder::new(s.as_bytes())).collect();
+    let mut freq = [0usize; 6];
+    let mut candidates = Vec::new();
+    let (mut seen, mut bytes, mut skipped) = (0usize, 0usize, 0usize);
+    let start = Instant::now();
+    let mut partial = false;
+    for path in ws.paths().filter(|p| p.starts_with(&prefix)) {
+        check(cancel)?;
+        if bytes >= 64 * 1024 * 1024 || start.elapsed() > DEADLINE {
+            partial = true;
+            break;
+        }
+        let Ok(source) = ws.inspect(path) else {
+            skipped += 1;
+            continue;
+        };
+        seen += 1;
+        bytes += source.len();
+        let lower = source.to_ascii_lowercase();
+        let mut lines = [0usize; 6];
+        for (i, f) in finders.iter().enumerate() {
+            if let Some(at) = f.find(lower.as_bytes()) {
+                freq[i] += 1;
+                lines[i] = memchr::memchr_iter(b'\n', &lower.as_bytes()[..at]).count() + 1;
+            }
+        }
+        if lines.iter().any(|&line| line > 0) {
+            candidates.push((path, lines));
+        }
+    }
+    // Repeated matches of one term in a generated file never multiply its score.
+    // The logarithmic rarity bonus breaks ties without dominating coverage.
+    let score = |lines: &[usize; 6]| {
+        let mut score = 0usize;
+        for (i, &line) in lines.iter().enumerate().filter(|(_, n)| **n != 0) {
+            score += 32 + (seen / freq[i]).ilog2().min(12) as usize;
+            if lines[..i].iter().any(|&n| n > 0 && line.abs_diff(n) <= 12) {
+                score += 5;
+            }
+        }
+        score
+    };
+    candidates.sort_by_cached_key(|(path, lines)| (std::cmp::Reverse(score(lines)), *path));
+    let mut out = format!(
+        "{} candidates in {seen} files, {skipped} skipped. First lines by term (1-based). Verify with read_file.\n",
+        candidates.len()
+    );
+    if partial {
+        out.push_str("Partial scan. Narrow the directory prefix.\n");
+    }
+    for (path, lines) in candidates.into_iter().take(12) {
+        let mut row = format!("{path}  ");
+        for (i, n) in lines.iter().enumerate().filter(|(_, n)| **n != 0) {
+            row.push_str(&format!("{}=L{n}  ", terms[i]));
+        }
+        if out.len() + row.len() + 1 > PAGE {
+            break;
+        }
+        out.push_str(&row);
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 fn lookup(ws: &Workspace, search: bool, args: &Value, cancel: &AtomicBool) -> Result<String, String> {
@@ -329,6 +423,7 @@ pub(super) fn run(workspace: &Workspace, name: &str, args: &Value, cancel: &Atom
         return Err("工具参数须为对象".into());
     }
     match name {
+        "rank_sources" => rank(workspace, args, cancel),
         "list_files" | "search_code" => lookup(workspace, name == "search_code", args, cancel),
         "git_changes" | "git_history" => git_info(workspace, name == "git_history", args, cancel),
         _ => Err("未知的工程检索工具".into()),
@@ -356,6 +451,33 @@ mod tests {
         }
         fs::write(root.join("src/local.c"), "// retry_ms untracked\n").unwrap();
         tmp
+    }
+
+    #[test]
+    fn ranks_discriminative_sources_above_common_hits_and_tracks_drafts() {
+        let tmp = fixture();
+        let mut ws = Workspace::new(tmp.path()).unwrap();
+        let c = AtomicBool::new(false);
+        let q = json!({"terms":["RETRY_MS","设备","retry_ms"]});
+        let out = run(&ws, "rank_sources", &q, &c).unwrap();
+        assert!(out.lines().nth(1).unwrap().starts_with("src/main.c  retry_ms=L2  设备=L1"), "{out}");
+        assert!(!out.contains("local.c") && !out.contains("secrets.h") && !out.contains("60"));
+        assert!(ws.edit("src/main.c", "60", "61").is_err());
+        ws.read("src/main.c").unwrap();
+        ws.edit("src/main.c", "设备", "模块").unwrap();
+        ws.create("src/test.c", "int test_retry_ms; // 设备").unwrap();
+        assert!(run(&ws, "rank_sources", &q, &c).unwrap().lines().nth(1).unwrap().starts_with("src/test.c"));
+        assert!(run(&ws, "rank_sources", &json!({"terms":["模块"],"prefix":"other"}), &c).unwrap().starts_with("0 candidates"));
+        for q in [
+            json!({"terms":[]}),
+            json!({"terms":["a"],"prefix":"../"}),
+            json!({"terms":["a\nb"]}),
+            json!({"terms":["a"],"cmd":"any"}),
+        ] {
+            assert!(run(&ws, "rank_sources", &q, &c).is_err());
+        }
+        c.store(true, Ordering::Release);
+        assert!(run(&ws, "rank_sources", &q, &c).is_err());
     }
 
     #[test]

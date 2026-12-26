@@ -1,7 +1,9 @@
 //! Model API requests. No project contents, previous answers or machine state
 //! are added behind the user's back. Credentials stay bound to the configured origin.
+mod accounts;
 pub(super) mod agent;
 use super::*;
+pub(super) use accounts::Accounts;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize, Default)]
@@ -29,11 +31,21 @@ pub(super) const PROVIDERS: &[Provider] = &[
     ("讯飞星火", "https://spark-api-open.xf-yun.com/v1", "generalv3.5", Chat),
     ("Z.AI", "https://api.z.ai/api/paas/v4", "glm-4.5", Chat),
     ("xAI · Grok", "https://api.x.ai/v1", "grok-4", Chat),
+    ("阶跃星辰 · StepFun", "https://api.stepfun.com/v1", "step-5", Chat),
+    ("ZenMux", "https://zenmux.ai/api/v1", "inclusionai/ling-3.2-flash", Chat),
     ("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4.1-mini", Chat),
     ("Mistral", "https://api.mistral.ai/v1", "mistral-small-latest", Chat),
     ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", Chat),
     ("Cohere", "https://api.cohere.com/compatibility/v1", "command-a-03-2025", Chat),
     ("Together", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo", Chat),
+    ("Cerebras", "https://api.cerebras.ai/v1", "gpt-oss-120b", Chat),
+    ("SambaNova", "https://api.sambanova.ai/v1", "gpt-oss-120b", Chat),
+    ("Fireworks AI", "https://api.fireworks.ai/inference/v1", "accounts/fireworks/models/glm-5p3-flash", Chat),
+    ("Hugging Face Router", "https://router.huggingface.co/v1", "Qwen/Qwen3-Coder-30B-A3B-Instruct", Chat),
+    ("NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3.5-lightning-30b-a3b", Chat),
+    ("Novita AI", "https://api.novita.ai/openai/v1", "qwen/qwen3.5-27b", Chat),
+    ("DeepInfra", "https://api.deepinfra.com/v1/openai", "Qwen/Qwen3-32B", Chat),
+    ("ModelScope · 魔搭", "https://api-inference.modelscope.cn/v1", "Qwen/Qwen3.5-35B-A3B", Chat),
     ("Ollama", "http://127.0.0.1:11434/v1", "qwen3:8b", Chat),
     ("LM Studio", "http://127.0.0.1:1234/v1", "local-model", Chat),
     ("vLLM / llama.cpp", "http://127.0.0.1:8000/v1", "", Chat),
@@ -46,6 +58,12 @@ pub(super) struct Profile {
     pub name: String,
     pub base: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quick_model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub review_model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<String>,
     #[serde(skip)]
     pub key: String,
     #[serde(default)]
@@ -68,6 +86,9 @@ impl Profile {
             key,
             stream: false,
             sealed: Vec::new(),
+            recent: Vec::new(),
+            quick_model: String::new(),
+            review_model: String::new(),
         }
     }
     pub fn preset(i: usize) -> Self {
@@ -78,6 +99,9 @@ impl Profile {
             model: model.into(),
             key: String::new(),
             sealed: vec![],
+            recent: Vec::new(),
+            quick_model: String::new(),
+            review_model: String::new(),
             stream: true,
         }
     }
@@ -88,46 +112,7 @@ impl Profile {
         crate::data_dir().join("studio").join("provider.json")
     }
     pub fn load() -> Self {
-        let Some(mut p) = std::fs::read(Self::config_path()).ok().and_then(|v| serde_json::from_slice::<Self>(&v).ok()) else {
-            return Self::default();
-        };
-        let (name, base, _, _) = p.provider();
-        if name != p.name || !base.is_empty() && base != p.base {
-            return Self::default();
-        }
-        #[cfg(windows)]
-        if !p.sealed.is_empty() {
-            if let Ok(bytes) = mqtt_ui::dpapi(&p.sealed, false) {
-                if let Ok((id, host, key)) = serde_json::from_slice::<(String, String, String)>(&bytes) {
-                    if id == p.name && host == p.base {
-                        p.key = key
-                    }
-                }
-            }
-        }
-        p.sealed.clear();
-        p
-    }
-    pub fn save(&self, remember: bool) -> Result<(), String> {
-        self.validate_address()?;
-        let mut p = self.clone();
-        p.sealed.clear();
-        if remember && !p.key.is_empty() {
-            #[cfg(windows)]
-            {
-                p.sealed = mqtt_ui::dpapi(&serde_json::to_vec(&(&p.name, &p.base, &p.key)).map_err(|e| e.to_string())?, true)?;
-            }
-            #[cfg(not(windows))]
-            return Err("当前平台仅支持本次会话使用密钥".into());
-        }
-        crate::history::save_file(&Self::config_path(), &serde_json::to_vec(&p).map_err(|e| e.to_string())?)
-    }
-    pub fn forget(&mut self) -> Result<(), String> {
-        self.change_host();
-        // Always clear a saved key, even if the URL is currently half edited.
-        let mut disk = Self::load();
-        disk.change_host();
-        disk.save(false)
+        Accounts::load().0
     }
     pub fn change_host(&mut self) {
         self.key.clear();
@@ -135,7 +120,7 @@ impl Profile {
     }
     pub(super) fn validate_address(&self) -> Result<bool, String> {
         let address = self.base.trim_end_matches('/');
-        let (protocol, path) = address.split_once("://").ok_or("请填写有效的 API 根地址")?;
+        let (protocol, path) = address.split_once("://").ok_or(t("请填写有效的 API 根地址"))?;
         let authority = path.split('/').next().unwrap_or_default();
         let host = authority
             .strip_prefix("[::1]")
@@ -149,23 +134,28 @@ impl Profile {
             || address.contains(['#', '?', '@', '\\'])
             || address.chars().any(|c| c.is_whitespace() || c.is_control())
         {
-            return Err("请使用 HTTPS，只有本机接口可以使用 HTTP".into());
+            return Err(t("请使用 HTTPS，只有本机接口可以使用 HTTP").into());
         }
-        if !self.key.is_empty() && (address.contains(&self.key) || self.model.contains(&self.key)) {
-            return Err("API Key 只能填入密钥框".into());
+        if !self.key.is_empty() && (address.contains(&self.key) || [&self.model, &self.quick_model, &self.review_model].iter().any(|m| m.contains(&self.key))) {
+            return Err(t("API Key 只能填入密钥框").into());
         }
         Ok(local)
     }
     pub(super) fn validate(&self, list: bool) -> Result<(), String> {
         let local = self.validate_address()?;
         if !local && self.key.trim().is_empty() {
-            return Err("请填写 API Key".into());
+            return Err(t("请填写 API Key").into());
         }
         if self.key.bytes().any(|c| !(33..=126).contains(&c)) {
-            return Err("密钥包含空格或无效字符".into());
+            return Err(t("密钥包含空格或无效字符").into());
         }
-        if !list && self.model.trim().is_empty() {
-            return Err("请填写模型或部署 ID".into());
+        if !list
+            && (self.model.trim().is_empty()
+                || [&self.model, &self.quick_model, &self.review_model]
+                    .iter()
+                    .any(|m| m.chars().count() > 256 || m.chars().any(char::is_control)))
+        {
+            return Err(t("请填写模型或部署 ID").into());
         }
         Ok(())
     }
@@ -234,10 +224,10 @@ impl Profile {
         // gateways ignore stream=false and always send assistant text as SSE.
         // A completed text stream cannot attest a structured tool call.
         if probe == Some(Probe::Tool) && stream {
-            return Err("服务返回了流式内容，未确认结构化工具调用".into());
+            return Err(t("服务返回了流式内容，未确认结构化工具调用").into());
         }
         if probe == Some(Probe::Stream) && !stream {
-            return Err("服务返回了普通响应，未确认流式支持".into());
+            return Err(t("服务返回了普通响应，未确认流式支持").into());
         }
         let mut reader = BufReader::new(res.into_reader().take(4 * 1024 * 1024 + 1));
         if !list && stream {
@@ -257,7 +247,7 @@ impl Profile {
                     || matches!(v.pointer("/delta/stop_reason").and_then(Value::as_str), Some("max_tokens" | "refusal"))
                     || matches!(v["type"].as_str(), Some("error" | "response.failed" | "response.incomplete"))
                 {
-                    return Err("服务端中断了回复".into());
+                    return Err(t("服务端中断了回复").into());
                 }
                 if matches!(v["type"].as_str(), Some("message_stop" | "response.completed")) {
                     finished = true;
@@ -272,21 +262,21 @@ impl Profile {
                 if !text.is_empty() {
                     bytes += text.len();
                     if bytes > 256 * 1024 {
-                        return Err("响应超过 256 KiB".into());
+                        return Err(t("响应超过 256 KiB").into());
                     }
                     if !emit(text.into()) {
-                        return Err("已取消".into());
+                        return Err(t("已取消").into());
                     }
                 }
             }
             if bytes == 0 || !finished {
-                return Err("回复不完整，可关闭流式输出后重试".into());
+                return Err(t("回复不完整，可关闭流式输出后重试").into());
             }
         } else {
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).map_err(|_| "读取失败")?;
             if bytes.len() > 4 * 1024 * 1024 {
-                return Err("响应过大".into());
+                return Err(t("响应过大").into());
             }
             let data: Value = serde_json::from_slice(&bytes).map_err(|_| "服务没有返回有效 JSON")?;
             if data.get("error").is_some_and(|e| !e.is_null())
@@ -294,14 +284,14 @@ impl Profile {
                 || matches!(data.pointer("/choices/0/finish_reason").and_then(Value::as_str), Some("length" | "content_filter"))
                 || matches!(data["stop_reason"].as_str(), Some("max_tokens" | "refusal"))
             {
-                return Err("回复不完整，未采纳任何操作".into());
+                return Err(t("回复不完整，未采纳任何操作").into());
             }
             usage.read(&data);
             if probe == Some(Probe::Tool) {
                 return if confirms_probe(&data, self.provider().3) {
                     Ok(Vec::new())
                 } else {
-                    Err("服务未返回指定的结构化工具调用".into())
+                    Err(t("服务未返回指定的结构化工具调用").into())
                 };
             }
             if list {
@@ -310,12 +300,12 @@ impl Profile {
                     .into_iter()
                     .flatten()
                     .filter_map(|v| v["id"].as_str())
-                    .filter(|s| s.len() <= 160)
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 160 && !s.chars().any(char::is_control) && (self.key.is_empty() || !s.contains(&self.key)))
                     .take(1024)
                     .map(str::to_owned)
                     .collect();
                 if names.is_empty() {
-                    return Err("服务没有提供模型列表，可手填部署 ID".into());
+                    return Err(t("服务没有提供模型列表，可手填部署 ID").into());
                 }
                 return Ok(names);
             }
@@ -325,10 +315,10 @@ impl Profile {
                 Responses => data["output"].as_array().into_iter().flatten().map(|v| texts(&v["content"])).collect::<String>(),
             };
             if text.is_empty() || text.len() > 256 * 1024 {
-                return Err("回复为空或超过 256 KiB".into());
+                return Err(t("回复为空或超过 256 KiB").into());
             }
             if !emit(text) {
-                return Err("已取消".into());
+                return Err(t("已取消").into());
             }
         }
         Ok(Vec::new())
@@ -347,10 +337,10 @@ fn checked_response(res: Result<ureq::Response, ureq::Error>) -> Result<ureq::Re
                 500..=599 => "模型服务异常，草稿已保留",
                 _ => "请检查服务地址、模型和请求格式",
             };
-            Err(format!("HTTP {} · {msg}", r.status()))
+            Err(format!("HTTP {} · {}", r.status(), t(msg)))
         }
-        Err(ureq::Error::Transport(e)) if e.to_string().to_ascii_lowercase().contains("timed out") => Err("连接超时，草稿已保留".into()),
-        Err(_) => Err("无法连接模型服务，请检查网络、代理和证书".into()),
+        Err(ureq::Error::Transport(e)) if e.to_string().to_ascii_lowercase().contains("timed out") => Err(t("连接超时，草稿已保留").into()),
+        Err(_) => Err(t("无法连接模型服务，请检查网络、代理和证书").into()),
     }
 }
 fn texts(v: &Value) -> String {
@@ -525,72 +515,29 @@ fn confirms_probe(v: &Value, wire: Wire) -> bool {
         Messages => v["content"].as_array().is_some_and(|a| a.iter().any(|r| r["type"] == "tool_use" && r["name"] == "qccom_ping")),
     }
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Probes {
-    binding: (String, String, String),
-    result: [Option<Result<(), String>>; 3],
-    running: Option<(Probe, Receiver<Result<(), String>>)>,
+    binding: Option<(String, String, String, String)>,
+    pub(super) result: [Option<Result<(), String>>; 3],
 }
 impl Probes {
+    fn identity(p: &Profile) -> (String, String, String, String) {
+        (p.name.clone(), p.endpoint(false), p.model.clone(), crate::history::store::hash_of(p.key.as_bytes()))
+    }
+    pub(super) fn record(&mut self, p: &Profile, kind: Probe, result: Result<(), String>) {
+        let id = Self::identity(p);
+        if self.binding.as_ref() != Some(&id) {
+            *self = Self {
+                binding: Some(id),
+                ..Default::default()
+            };
+        }
+        self.result[kind as usize] = Some(result);
+    }
     pub fn unsupported(&self, p: &Profile, kind: Probe) -> bool {
-        self.binding.0 == p.name && self.binding.1 == p.endpoint(false) && self.binding.2 == p.model && matches!(self.result[kind as usize], Some(Err(_)))
-    }
-    pub fn poll(&mut self, ctx: &egui::Context) {
-        let Some((what, inbox)) = &self.running else { return };
-        match inbox.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(150));
-                return;
-            }
-            Ok(ans) => self.result[*what as usize] = Some(ans),
-            Err(_) => self.result[*what as usize] = Some(Err("检测已中断".into())),
-        }
-        self.running = None;
-    }
-    pub fn ui(&mut self, ui: &mut egui::Ui, p: &Profile, local_only: bool) {
-        let key = (p.name.clone(), p.endpoint(false), p.model.clone());
-        if key != self.binding {
-            *self = Self { binding: key, ..Default::default() };
-        }
-        ui.collapsing(t("能力检测 · 可能产生费用"), |ui| {
-            ui.weak(t("每次点击仅发送一个固定测试请求。工具探测使用空操作，不发送工程内容。"));
-            if self.running.is_some() && ui.button(t("停止检测")).clicked() {
-                self.running = None;
-            }
-            for (probe, label) in [(Probe::Text, "文本对话"), (Probe::Stream, "流式输出"), (Probe::Tool, "工具调用")] {
-                ui.horizontal_wrapped(|ui| {
-                    let slot = &mut self.result[probe as usize];
-                    if ui.add_enabled(self.running.is_none(), egui::Button::new(t(label))).clicked() {
-                        *slot = None;
-                        if local_only && p.validate_address() != Ok(true) {
-                            *slot = Some(Err("此工程只允许本机请求".into()));
-                            return;
-                        }
-                        let (tx, rx) = mpsc::channel();
-                        self.running = Some((probe, rx));
-                        let mut p = p.clone();
-                        p.stream = probe == Probe::Stream;
-                        std::thread::spawn(move || {
-                            let prompt = if probe == Probe::Tool { "Call qccom_ping once." } else { "Reply OK." };
-                            let r = p.perform(prompt, false, Some(probe), &mut Usage::default(), |_| true).map(|_| ());
-                            let _ = tx.send(r);
-                        });
-                    }
-                    if self.running.as_ref().is_some_and(|(id, _)| probe == *id) {
-                        ui.spinner();
-                    } else {
-                        match slot {
-                            None => ui.weak(t("未检测")),
-                            Some(Ok(())) => ui.colored_label(OK(), t("已通过")),
-                            Some(Err(s)) => ui.colored_label(WARN(), s.as_str()),
-                        };
-                    }
-                });
-            }
-        });
+        matches!(self.result[kind as usize], Some(Err(_))) && self.binding.as_ref() == Some(&Self::identity(p))
     }
 }
-
 #[cfg(test)]
 mod capabilities {
     use super::*;

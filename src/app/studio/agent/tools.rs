@@ -62,6 +62,7 @@ pub(super) fn spec(read_only: bool) -> Vec<Value> {
 pub(super) fn title(c: &Call) -> String {
     let name = match c.name.as_str() {
         "list_files" => "浏览工程",
+        "rank_sources" => "定位相关源码",
         "search_code" => "搜索代码",
         "git_changes" => "核对 Git 变更",
         "git_history" => "查看提交",
@@ -345,7 +346,7 @@ pub(super) fn run(ws: &mut Workspace, c: &Call, approved: Option<Verification>, 
             editable(&arg.content)?;
             ws.create(&arg.path, &arg.content)
         }
-        "list_files" | "search_code" | "git_history" | "git_changes" => explore::run(ws, &c.name, &c.args, &cancel),
+        "rank_sources" | "list_files" | "search_code" | "git_history" | "git_changes" => explore::run(ws, &c.name, &c.args, &cancel),
         _ => Err("Unsupported tool".into()),
     }
 }

@@ -2,6 +2,7 @@ use super::*;
 impl App {
     pub(in crate::app) fn studio_ui(&mut self, ctx: &egui::Context) {
         self.studio.poll(ctx);
+        self.poll_agent(ctx);
         self.poll_capture();
         self.studio.probes.poll(ctx);
         self.studio.patch.poll(ctx);
@@ -35,6 +36,7 @@ impl App {
                 self.studio.focus_layer = Some(ui.layer_id());
                 ui.horizontal_wrapped(|ui| {
                     for (tab, name) in [
+                        (Tab::Agent, "工程智能体"),
                         (Tab::Ask, "AI 助手"),
                         (Tab::Review, "代码审阅"),
                         (Tab::Trace, "故障追溯"),
@@ -64,6 +66,7 @@ impl App {
                         ui.set_min_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 8.;
                         match self.studio.tab {
+                            Tab::Agent => self.agent_ui(ui),
                             Tab::Ask => self.workbench_ai(ui),
                             Tab::Review => self.review_ui(ui),
                             Tab::Retest => self.retest_ui(ui),
@@ -226,7 +229,8 @@ impl App {
                 if primary_button(ui, t("保存并返回")).clicked() {
                     match st.profile.save(st.remember) {
                         Ok(()) => {
-                            st.tab = Tab::Ask;
+                            st.tab = if st.agent.return_to_task { Tab::Agent } else { Tab::Ask };
+                            st.agent.return_to_task = false;
                             st.note = "已保存服务配置".into()
                         }
                         Err(e) => st.note = e,

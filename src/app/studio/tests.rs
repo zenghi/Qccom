@@ -19,7 +19,7 @@ fn restricted_project_draft_stays_off_remote_models() {
 
 use super::*;
 
-fn fixture() -> App {
+pub(super) fn fixture() -> App {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx);
     App::with_settings(
@@ -93,7 +93,7 @@ fn all_studio_tabs_at_narrow_and_wide_sizes() {
     app.studio.loaded = true;
     app.studio.open = true;
     for (w, h) in [(480., 370.), (480., 520.), (840., 740.), (1440., 960.)] {
-        for tab in [Tab::Ask, Tab::Review, Tab::Trace, Tab::Retest, Tab::Scene, Tab::Desktop, Tab::Models] {
+        for tab in [Tab::Agent, Tab::Ask, Tab::Review, Tab::Trace, Tab::Retest, Tab::Scene, Tab::Desktop, Tab::Models] {
             app.studio.tab = tab;
             for _ in 0..2 {
                 let out = ctx.run(

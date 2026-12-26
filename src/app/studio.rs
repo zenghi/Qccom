@@ -1,5 +1,6 @@
 //! The assistant owns drafts, never an active port or a terminal handle.
 use super::*;
+mod agent;
 mod backoff;
 mod desktop;
 mod evidence;
@@ -49,6 +50,7 @@ impl App {
 #[derive(Default, PartialEq, Clone, Copy)]
 enum Tab {
     #[default]
+    Agent,
     Ask,
     Review,
     Trace,
@@ -64,6 +66,7 @@ enum Answer {
 #[derive(Default)]
 pub(super) struct Studio {
     pub open: bool,
+    agent: agent::Agent,
     retest: retest::Retest,
     retry_lab: backoff::Lab,
     safety: guard::Safety,

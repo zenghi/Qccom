@@ -37,7 +37,7 @@ enum Kind {
     Other,
 }
 /// +CSQ is a signal sample, not proof of an end-to-end connection.
-fn csq(msg: &str) -> Option<String> {
+pub(super) fn csq(msg: &str) -> Option<String> {
     let (_, body) = msg.split_once("+CSQ:")?;
     let (rssi, ber) = body.trim().split_once(',')?;
     let rssi = rssi.trim().parse::<u8>().ok()?;

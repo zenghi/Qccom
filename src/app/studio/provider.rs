@@ -1,5 +1,6 @@
-//! Explicit one-shot requests. No project contents, previous answers or machine state
+//! Model API requests. No project contents, previous answers or machine state
 //! are added behind the user's back. Credentials stay bound to the configured origin.
+pub(super) mod agent;
 use super::*;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
@@ -227,23 +228,7 @@ impl Profile {
             }
             req.send_string(&b.to_string())
         };
-        let res = match res {
-            Ok(r) if (200..300).contains(&r.status()) => r,
-            Ok(r) | Err(ureq::Error::Status(_, r)) => {
-                let msg = match r.status() {
-                    401 | 403 => "密钥或账户权限无效，请检查模型权限",
-                    429 => "限流或余额不足，请稍后手动重试",
-                    408 | 504 => "模型请求超时，请稍后重试",
-                    300..=399 => "服务返回重定向，已阻止转发鉴权信息",
-                    404 => "接口或模型不存在，请检查基础地址和模型 ID",
-                    500..=599 => "模型服务异常，草稿已保留",
-                    _ => "请检查服务地址、模型和请求格式",
-                };
-                return Err(format!("HTTP {} · {msg}", r.status()));
-            }
-            Err(ureq::Error::Transport(e)) if e.to_string().to_ascii_lowercase().contains("timed out") => return Err("连接超时，草稿已保留".into()),
-            Err(_) => return Err("无法连接模型服务，请检查网络、代理和证书".into()),
-        };
+        let res = checked_response(res)?;
         let stream = res.header("Content-Type").is_some_and(|s| s.starts_with("text/event-stream"));
         // Tool probes explicitly request one non-streaming no-op. Some
         // gateways ignore stream=false and always send assistant text as SSE.
@@ -347,6 +332,25 @@ impl Profile {
             }
         }
         Ok(Vec::new())
+    }
+}
+fn checked_response(res: Result<ureq::Response, ureq::Error>) -> Result<ureq::Response, String> {
+    match res {
+        Ok(r) if (200..300).contains(&r.status()) => Ok(r),
+        Ok(r) | Err(ureq::Error::Status(_, r)) => {
+            let msg = match r.status() {
+                401 | 403 => "密钥或账户权限无效，请检查模型权限",
+                429 => "限流或余额不足，请稍后手动重试",
+                408 | 504 => "模型请求超时，请稍后重试",
+                300..=399 => "服务返回重定向，已阻止转发鉴权信息",
+                404 => "接口或模型不存在，请检查基础地址和模型 ID",
+                500..=599 => "模型服务异常，草稿已保留",
+                _ => "请检查服务地址、模型和请求格式",
+            };
+            Err(format!("HTTP {} · {msg}", r.status()))
+        }
+        Err(ureq::Error::Transport(e)) if e.to_string().to_ascii_lowercase().contains("timed out") => Err("连接超时，草稿已保留".into()),
+        Err(_) => Err("无法连接模型服务，请检查网络、代理和证书".into()),
     }
 }
 fn texts(v: &Value) -> String {

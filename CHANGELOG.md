@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1.0
+
+- Add a project agent with read-only planning, coding, checklists, follow-ups and in-session task switching. Pause a task to change its instructions or inspect a draft.
+- Support native tool turns on Chat Completions, Responses and Anthropic Messages. Preview masked context and limit consecutive requests to an approved project and model.
+- Browse tracked source, inspect symbols, search drafts and review Git changes. Propose edits across files, add source files, review individual diffs and undo selected writes with baseline checks.
+- Run approved Cargo checks, tests or CMake builds on a disposable copy. Return actual results to the agent for additional fixes. Building a project executes its code with the user's privileges.
+
 ## 3.0.2
 
 - Record host receipt times, byte offsets and serial driver warnings alongside BIN captures. Revoke retest authorization on a transport fault. Add CSQ signal interpretation and a local 300-attempt retry experiment.

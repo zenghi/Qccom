@@ -133,3 +133,26 @@ mod block_tests {
         assert_eq!(std::fs::read_to_string(f).unwrap(), original);
     }
 }
+
+impl CodeView {
+    /// Never approve a disk transaction over a dirty, conflicted or formatting tab.
+    pub(crate) fn agent_write_guard(&mut self, root: &Path, paths: &[String]) -> Result<(), String> {
+        for d in &mut self.tabs {
+            if d.virt {
+                continue;
+            }
+            let resolved = d.path.canonicalize().unwrap_or_else(|_| d.path.clone());
+            if !paths.iter().any(|path| {
+                let file = root.join(path);
+                resolved == file || (cfg!(windows) && resolved.to_string_lossy().eq_ignore_ascii_case(&file.to_string_lossy()))
+            }) {
+                continue;
+            }
+            if d.dirty() || d.ext_changed || d.missing || d.format_job.is_some() {
+                return Err(format!("请先处理未保存或已变化的文件 {}", d.path.display()));
+            }
+            d.verify_saved()?;
+        }
+        Ok(())
+    }
+}

@@ -4633,3 +4633,110 @@ BIN 保留原字节。旁边的 JSONL 记录主机接收时间、字节偏移、
 重试间隔实验	Retry backoff lab								Laboratório de intervalos de repetição
 间隔上限	Interval limit								Limite do intervalo
 可识别的设备标识	Recognized device identifiers								Identificadores de dispositivo detectados
+工程智能体	Project agent								Agente de projeto
+手动确认	Manual approval								Confirmação manual
+继续编码	Continue coding								Continuar a programar
+补充要求，跳过尚未执行的操作…	Add instructions and skip pending actions…								Adicione instruções e ignore as ações pendentes…
+按新要求继续	Continue with new instructions								Continuar com as novas instruções
+本轮计划与文件	Plan and files for this turn								Plano e arquivos desta rodada
+跳至源文件	Go to source								Ir para o código
+智能体	Agent								Agente
+未配置模型	No model configured								Nenhum modelo configurado
+请先保存相关编辑	Save related edits first								Salve as alterações relacionadas primeiro
+等待模型	Waiting for model								Aguardando modelo
+任务范围	Task scope								Escopo da tarefa
+按照这份计划开始编码，完成后验证修改。	Implement this plan and verify the changes.								Implemente este plano e verifique as alterações.
+查看逐行差异	Show line-by-line diff								Ver diferenças por linha
+新建任务	New task								Nova tarefa
+任务列表	Tasks								Tarefas
+仅保留在本次会话，关闭软件后清除	Tasks are cleared when QCCOM closes.								As tarefas serão apagadas ao fechar o QCCOM.
+未发送草稿	Unsent draft								Rascunho não enviado
+清除此任务…	Clear this task…								Limpar esta tarefa…
+清除对话、草稿和本次撤销记录，保留已经写入磁盘的文件。	Clear the conversation, drafts and undo history. Files saved to disk will stay in place.								Apagar conversa, rascunhos e histórico de desfazer. Arquivos gravados serão mantidos.
+确认清除	Confirm clear								Confirmar limpeza
+待开始	Ready								Pronto
+等待核对	Awaiting review								Aguardando revisão
+正在分析	Analyzing								Analisando
+运行工具	Running tools								Executando ferramentas
+等待验证授权	Awaiting verification approval								Aguardando aprovação para verificar
+本轮已结束	Turn complete								Rodada concluída
+任务中断	Task interrupted								Tarefa interrompida
+暂停任务	Pause task								Pausar tarefa
+轮	turns								rodadas
+次工具调用	tool calls								chamadas de ferramenta
+任务计划	Task plan								Plano da tarefa
+文件改动	File changes								Arquivos alterados
+当前草稿尚未验证	Draft not yet verified								Rascunho ainda não verificado
+今天要在工程里解决什么问题？	What would you like to work on?								O que deseja resolver neste projeto?
+只读规划	Plan only								Só planejar
+编码与验证	Code and verify								Programar e verificar
+检索文件、符号、提交和差异，给出带行号的方案。	Search files, symbols, commits and diffs to propose a plan with line references.								Pesquise arquivos, símbolos, commits e diferenças e proponha um plano citando linhas.
+先读代码，再生成多文件草稿。运行验证和写入工程分别确认。	Read the code and draft edits across files. Approve checks and file writes separately.								Leia o código e prepare alterações em vários arquivos. Aprove a verificação e a gravação separadamente.
+熟悉工程	Explore project								Explorar projeto
+梳理工程入口、设备通信链路和构建方式。指出关键文件及行号，列出最值得优先排查的三个风险。	Map the entry points, device communication paths and build process. Cite key files and lines. List the top three risks to investigate.								Identifique pontos de entrada, comunicação com dispositivos e compilação. Cite arquivos e linhas e liste os três riscos prioritários.
+审查工作区	Review changes								Revisar alterações
+审查 Git 未提交改动，按严重程度给出证据、复现步骤和缺失的测试。	Review uncommitted Git changes. Rank findings by severity and include evidence, reproduction steps and missing tests.								Revise as alterações sem commit. Ordene por gravidade e indique evidências, reprodução e testes ausentes.
+修复与回归	Fix and test								Corrigir e testar
+定位下面故障的根因，修改相关代码，补充回归用例，运行验证并根据结果继续修复。\\n	Find the root cause of the issue below, fix the code, add regression tests and run checks. Use the results to correct any remaining problems.\\n								Identifique a causa da falha abaixo. Corrija o código, adicione testes de regressão e execute verificações. Ajuste conforme os resultados.\\n
+检查重连逻辑	Check reconnects								Verificar reconexões
+追踪超时与重连逻辑，检查计数回绕、重复发送和断线恢复，补充边界测试并验证。	Trace timeouts and reconnections. Check counter wraparound, duplicate sends and recovery after disconnects. Add and run boundary tests.								Analise tempos limite, reconexões, estouro de contadores, envios duplicados e recuperação. Adicione e execute testes de limites.
+最近日志	Recent logs								Logs recentes
+引用问答草稿	Include chat draft								Incluir rascunho da conversa
+清空输入	Clear input								Limpar entrada
+描述问题、期望结果和验证方法…	Describe the problem, expected outcome and how to verify it…								Descreva o problema, o resultado esperado e a verificação…
+继续追问，保留上下文和未写入的草稿…	Ask a follow-up with the current context and unsaved drafts…								Continue com o contexto e os rascunhos atuais…
+预览任务	Preview task								Prévia da tarefa
+最多	Up to								Até
+本轮请求	Current request								Solicitação atual
+可检索该 Git 工程的受支持源码和提交。代码、差异和验证输出会作为后续请求的上下文。	The agent can search supported source files and commits in this Git project. Later requests include code, diffs and verification output.								O agente pode pesquisar código compatível e commits neste projeto Git. Solicitações seguintes incluem código, diferenças e resultados da verificação.
+检查完整请求 JSON	Inspect full request JSON								Ver JSON completo
+内容将发送到云端，可能按轮次计费。请检查自动脱敏结果。	This request goes to a cloud model. Charges may apply per turn. Check the masked content.								Envio para a nuvem com possível cobrança por rodada. Confira os dados ocultados.
+已核对外发范围和本轮内容	I reviewed the data scope and this request.								Revisei o escopo e o conteúdo desta solicitação.
+本次任务允许连续请求	Allow automatic follow-up requests for this task								Permitir solicitações automáticas nesta tarefa
+后续读取、搜索和草稿结果自动发送到同一模型。关闭后逐轮预览。	Send later reads, search results and drafts to this model automatically. Turn off to preview each request.								Enviar leituras, buscas e rascunhos ao mesmo modelo. Desative para revisar cada rodada.
+本次最多再请求	Up to								Até
+轮，后续工具结果自动发送。	more turns. Tool results are sent automatically.								rodadas adicionais. Os resultados serão enviados automaticamente.
+开始任务	Start task								Iniciar tarefa
+发送本轮	Send request								Enviar solicitação
+模型请求运行一次副本验证	The model requests one check on a project copy.								O modelo solicita uma verificação em uma cópia.
+将复制受支持的跟踪文件和全部草稿。构建和测试会以当前用户权限执行工程代码，可能访问本机与网络。仅在信任并审阅全部代码时运行。	Supported tracked files and all drafts will be copied. Builds and tests run project code with your account permissions and may access your computer and network. Proceed only after reviewing and trusting all code.								Arquivos rastreados compatíveis e rascunhos serão copiados. A compilação e os testes executam código com suas permissões e podem acessar o computador e a rede. Prossiga apenas se revisou e confia em todo o código.
+运行一次	Run once								Executar uma vez
+跳过验证	Skip verification								Ignorar verificação
+恢复任务	Resume task								Retomar tarefa
+已写入所选文件	Selected files saved								Arquivos selecionados gravados
+草稿尚未写入磁盘	Drafts have not been saved to disk								Rascunhos ainda não gravados
+未写入此文件	This file was not saved								Arquivo não gravado
+只写入部分文件时，需要重新验证。	Run checks again if you save only some files.								Verifique novamente se gravar apenas parte dos arquivos.
+还原本次写入前的内容，并移除本次新建的文件。	Restore the previous contents and remove files created by this write.								Restaurar o conteúdo anterior e remover os arquivos criados nesta operação.
+即将更新磁盘文件，未保存的目标文件将阻止写入。	This will update files on disk. Unsaved edits in any target file will block the write.								Os arquivos serão atualizados em disco. Edições não salvas nos destinos impedirão a gravação.
+确认撤销	Confirm undo								Confirmar desfazer
+确认写入	Confirm write								Confirmar gravação
+撤销写入	Undo write								Desfazer gravação
+写入工程	Apply to project								Aplicar ao projeto
+云端模型	Cloud model								Modelo na nuvem
+本机模式	Local mode								Modo local
+请先在代码或 Git 页打开工程	Open a project in Code or Git first.								Abra um projeto em Código ou Git primeiro.
+普通问答	Chat								Conversa
+01  定位	01  Locate								01  Localizar
+读取 Git 跟踪的源码、符号和提交。	Inspect Git-tracked source, symbols and commits.								Inspecione código rastreado, símbolos e commits.
+02  修改	02  Edit								02  Editar
+生成可选择、可撤销的多文件草稿。	Draft edits across files. Select what to apply and undo if needed.								Prepare alterações em vários arquivos. Selecione e desfaça se necessário.
+03  验证	03  Verify								03  Verificar
+在副本运行检查，按失败输出继续修正。	Run checks on a copy and refine the changes based on failures.								Execute verificações em uma cópia e corrija as falhas.
+读盘前请保存相关编辑。任务只保留在本次会话。	Save related edits first. Tasks last for this session only.								Salve as edições antes da leitura. As tarefas duram apenas esta sessão.
+浏览工程	Browse project								Explorar projeto
+搜索代码	Search code								Pesquisar código
+核对 Git 变更	Review Git changes								Revisar alterações Git
+查看提交	Inspect commits								Ver commits
+更新计划	Update plan								Atualizar plano
+读取代码	Read code								Ler código
+索引符号	Index symbols								Indexar símbolos
+修改草稿	Edit draft								Editar rascunho
+新增文件	Create file								Criar arquivo
+副本验证	Verify on a copy								Verificar em cópia
+未知操作	Unknown action								Ação desconhecida
+你	You								Você
+任务已结束	Task complete								Tarefa concluída
+已撤销本次写入	Write undone								Gravação desfeita
+已还原原文件	Original files restored								Arquivos originais restaurados
+已写入 {} 份文件，未提交 Git	Saved {} files without committing								{} arquivos gravados sem commit

@@ -1,0 +1,33 @@
+$timescale 1 us $end
+$scope module demo $end
+$var wire 1 ! pwm_a $end
+$var wire 1 " pwm_b $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+0!
+0"
+$end
+#10
+1!
+1"
+#35
+0!
+#60
+0"
+#110
+1!
+1"
+#135
+0!
+#160
+0"
+#210
+1!
+1"
+#235
+0!
+#260
+0"
+#280

@@ -8,5 +8,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Check TCP and UDP echoes, then decode GBK and UTF-8](04-tcp-udp-loopback.md). Includes a local Python echo server.
 - [Trace a timeout across interleaved request IDs](05-log-context.md) · [简体中文](../log-context.zh-CN.md). Compare three searches on an eight-line serial log.
 - [Check counters across split serial recordings](06-serial-parts.md) · [简体中文](../serial-parts.zh-CN.md). A read-only Python example checks both file boundaries and the records in each part.
+- [Measure PWM pulse width, period and duty cycle](07-vcd-pwm.md) · [简体中文](../vcd-pwm.zh-CN.md). Try four cursor positions on a two-channel VCD trace.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

@@ -20,5 +20,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Distinguish a partial frame timeout from a bad checksum](16-frame-gap.md) · [简体中文](../frame-gap.zh-CN.md). Replay the same 14 bytes at 100 and 101 ms gaps, then try three local TCP examples.
 - [Read the CAN receive period by ID](17-can-period.md) · [简体中文](../can-period.zh-CN.md). Follow a 50 ms gap through a run of 10 ms arrivals and see why the display takes 12 more frames to return to 10 ms.
 - [Locate the padding in a C struct](18-struct-layout.md) · [简体中文](../struct-layout.zh-CN.md). Compare 7-, 8- and 12-byte layouts and see how removing two bytes shifts the second record.
+- [Trace overlapping MQTT subscriptions](19-mqtt-routing.md) · [简体中文](../mqtt-routing.zh-CN.md). Toggle five subscriptions and compare matching filters, queued copies and outbound QoS.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

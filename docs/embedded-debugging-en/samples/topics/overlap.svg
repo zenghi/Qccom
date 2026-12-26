@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="290" viewBox="0 0 880 290" role="img" aria-labelledby="title desc">
+  <title id="title">lab/A/temp · QoS 1</title>
+  <desc id="desc">Three active MQTT subscriptions match. Client A gets one queue entry at QoS 1 and B gets one at QoS 0.</desc>
+  <rect width="880" height="290" rx="18" fill="#0c1824"/>
+  <g fill="none" stroke-width="3" stroke-linecap="round">
+    <path stroke="#57e6ce" d="M200 145C255 145 236 57 302 57M200 145H302M547 57C615 57 582 101 665 101M547 145C615 145 582 101 665 101"/>
+    <path stroke="#ffbc79" d="M200 145C255 145 236 233 302 233M547 233H665"/>
+    <rect x="303" y="24" width="244" height="66" rx="10" stroke="#285c60"/>
+    <rect x="303" y="112" width="244" height="66" rx="10" stroke="#285c60"/>
+    <rect x="303" y="200" width="244" height="66" rx="10" stroke="#855c37"/>
+  </g>
+  <path fill="#57e6ce" d="M655 93l14 8-14 8z"/>
+  <path fill="#ffbc79" d="M655 225l14 8-14 8z"/>
+  <g font-family="monospace" font-size="22" fill="#eef6ff">
+    <text x="32" y="142">lab/A/temp</text><text x="32" y="172" fill="#adbed1">QoS 1</text>
+    <text x="322" y="64">lab/#</text><text x="322" y="152">lab/+/temp</text><text x="322" y="240">#</text>
+    <g fill="#57e6ce"><text x="471" y="64">A q0</text><text x="471" y="152">A q1</text><text x="686" y="109">A · QoS 1</text></g>
+    <g fill="#ffbc79"><text x="471" y="240">B q0</text><text x="686" y="241">B · QoS 0</text></g>
+  </g>
+</svg>

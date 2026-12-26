@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="555" viewBox="0 0 1120 555" role="img" aria-labelledby="title desc">
+<title id="title">20 kHz PWM with a target duty of 33.3 percent</title>
+<desc id="desc">Close-up of the first three falling edges at 1199, 1198 and 1200 input clock ticks. The ideal edge is at 1198.8 ticks. All three periods last 3600 input ticks.</desc>
+<rect x="0" y="0" width="1120" height="555" fill="#0b151d" rx="15"/>
+<text x="40" y="53" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="29" fill="#edf7fc">PWM   /   Falling edge close-up</text>
+<text x="1080" y="53" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="23" fill="#66efdb">72 MHz    20 kHz    33.3%</text>
+<rect x="40" y="79" width="1040" height="1" fill="#394951" rx="0"/>
+<rect x="330" y="134" width="1" height="300" fill="#304454" rx="0"/>
+<text x="330" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="19" fill="#b5c7d5">1197</text>
+<rect x="448" y="134" width="1" height="300" fill="#304454" rx="0"/>
+<text x="448" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="19" fill="#b5c7d5">1198</text>
+<rect x="566" y="134" width="1" height="300" fill="#304454" rx="0"/>
+<text x="566" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="19" fill="#b5c7d5">1199</text>
+<rect x="684" y="134" width="1" height="300" fill="#304454" rx="0"/>
+<text x="684" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="19" fill="#b5c7d5">1200</text>
+<rect x="802" y="134" width="1" height="300" fill="#304454" rx="0"/>
+<text x="802" y="465" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="19" fill="#b5c7d5">1201</text>
+<text x="60" y="119" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="21" fill="#b5c7d5">PSC</text>
+<text x="144" y="119" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="21" fill="#b5c7d5">ARR</text>
+<text x="235" y="119" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="21" fill="#b5c7d5">CCR</text>
+<text x="1080" y="119" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="21" fill="#b5c7d5">Duty</text>
+<text x="542.4" y="119" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#ffca86">1198.8</text>
+<text x="60" y="192" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#edf7fc">0</text>
+<text x="144" y="192" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#edf7fc">3599</text>
+<text x="235" y="192" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#edf7fc">1199</text>
+<rect x="330" y="157" width="236" height="54" fill="#123235" rx="0"/>
+<path d="M330 157H566V211H802" fill="none" stroke="#66efdb" stroke-width="4"/>
+<text x="1080" y="192" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="24" fill="#66efdb">33.305556%</text>
+<text x="60" y="292" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#edf7fc">1</text>
+<text x="144" y="292" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#edf7fc">1799</text>
+<text x="235" y="292" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#edf7fc">599</text>
+<rect x="330" y="257" width="118" height="54" fill="#123235" rx="0"/>
+<path d="M330 257H448V311H802" fill="none" stroke="#66efdb" stroke-width="4"/>
+<text x="1080" y="292" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="24" fill="#66efdb">33.277778%</text>
+<text x="60" y="392" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#edf7fc">2</text>
+<text x="144" y="392" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#edf7fc">1199</text>
+<text x="235" y="392" font-family="DejaVu Sans Mono, monospace" text-anchor="middle" font-size="22" fill="#edf7fc">400</text>
+<rect x="330" y="357" width="354" height="54" fill="#123235" rx="0"/>
+<path d="M330 357H684V411H802" fill="none" stroke="#66efdb" stroke-width="4"/>
+<text x="1080" y="392" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="24" fill="#66efdb">33.333333%</text>
+<path d="M542.4 132V433" stroke="#ffca86" stroke-width="3" stroke-dasharray="6 5"/>
+<text x="40" y="521" font-family="DejaVu Sans Mono, monospace" text-anchor="start" font-size="21" fill="#b5c7d5">Input clock ticks from rising edge</text>
+<text x="1080" y="521" font-family="DejaVu Sans Mono, monospace" text-anchor="end" font-size="21" fill="#b5c7d5">Full period = 3600 ticks</text>
+</svg>

@@ -16,5 +16,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Find the end of an AT+CSQ reply](12-at-csq.md) · [简体中文](../at-csq.zh-CN.md). Step through six RX samples to see how an early OK or missing LF affects line matching.
 - [Decode two Modbus TCP temperatures](13-modbus-float.md) · [简体中文](../modbus-float.zh-CN.md). Use a read-only loopback simulator to distinguish a word-order mismatch from a missing register or a pair spanning two channels.
 - [Check LED current at both tolerance limits](14-led-current.md) · [简体中文](../led-current.zh-CN.md). Compare 24 E24 resistor values and see why the same 360 Ω part passes at ±1% but falls short at ±5%.
+- [Compare PWM timer settings at the same frequency](15-timer-pwm.md) · [简体中文](../timer-pwm.zh-CN.md). See why the closest frequency can miss the target duty and when a narrow pulse rounds to zero.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

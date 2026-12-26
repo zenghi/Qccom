@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" width="1160" height="423" viewBox="0 0 1160 423" aria-labelledby="title desc">
+<title id="title">F1 · QCCOM</title>
+<desc id="desc">Simulation only. The old log contains TXD and RXD. A fresh log after rerouting contains RXD and ground.</desc>
+<rect width="1160" height="423" fill="#091219" rx="18"/>
+<path d="M580 24V399" stroke="#2a404b"/>
+<g transform="translate(20 0)" font-family="DejaVu Sans Mono,Consolas,monospace">
+<text x="12" y="43" fill="#ffab70" font-size="23">F1  /  SIMULATION ONLY</text>
+<g transform="translate(0 66)">
+<g font-family="Plex,DejaVu Sans Mono,Consolas,monospace" stroke-linecap="round" stroke-linejoin="round">
+<path d="M12 76Q12 64 24 64H156L179 87V213Q179 225 167 225H24Q12 225 12 213Z" fill="#103f43" stroke="#428980" stroke-width="2"/>
+<rect x="367" y="64" width="162" height="161" rx="12" fill="#142f52" stroke="#4c79af" stroke-width="2"/>
+<g stroke="#337471" stroke-width="1.6" fill="none">
+<path d="M39 110V92H91L107 76H125M69 149L85 165H128M79 120L92 110H109M46 185V201H68M30 150V178H64M68 210H85L97 198H111"/>
+</g>
+<g stroke="#305583" stroke-width="1.6" fill="none">
+<path d="M470 82H485V106M458 91H477V121M467 175V192H499V159M476 201H511V179M500 168L517 151V93"/>
+</g>
+<text x="12" y="45" font-size="23" fill="#e4eff0" text-anchor="start">U1 · UNO</text>
+<text x="529" y="45" font-size="23" fill="#e4eff0" text-anchor="end">T1 · USB-TTL</text>
+<path d="M31 125h52" stroke="#94a499" stroke-width="4"/>
+<path d="M31 133h52" stroke="#94a499" stroke-width="4"/>
+<path d="M31 141h52" stroke="#94a499" stroke-width="4"/>
+<path d="M31 149h52" stroke="#94a499" stroke-width="4"/>
+<path d="M31 157h52" stroke="#94a499" stroke-width="4"/>
+<rect x="36" y="119" width="42" height="46" rx="3" fill="#09141a" stroke="#5e7777"/>
+<circle cx="43" cy="126" r="2" fill="#80919a"/>
+<path d="M457 123h52" stroke="#94a499" stroke-width="4"/>
+<path d="M457 131h52" stroke="#94a499" stroke-width="4"/>
+<path d="M457 139h52" stroke="#94a499" stroke-width="4"/>
+<path d="M457 147h52" stroke="#94a499" stroke-width="4"/>
+<path d="M457 155h52" stroke="#94a499" stroke-width="4"/>
+<rect x="462" y="117" width="42" height="46" rx="3" fill="#09141a" stroke="#5e7777"/>
+<circle cx="469" cy="124" r="2" fill="#80919a"/>
+<rect x="28" y="83" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="32" y="83" width="11" height="8" fill="#182125"/>
+<rect x="55" y="83" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="59" y="83" width="11" height="8" fill="#182125"/>
+<rect x="32" y="189" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="36" y="189" width="11" height="8" fill="#182125"/>
+<rect x="462" y="94" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="466" y="94" width="11" height="8" fill="#182125"/>
+<rect x="486" y="180" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="490" y="180" width="11" height="8" fill="#182125"/>
+<rect x="5" y="114" width="21" height="54" rx="3" fill="#acbac0" stroke="#d5dedf"/>
+<rect x="519" y="111" width="17" height="60" rx="3" fill="#acbac0" stroke="#d5dedf"/>
+<circle cx="383" cy="99" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="383" cy="99" r="3" fill="#d5d9cc"/>
+<text x="401" y="106" font-size="22" fill="#e4eff0" text-anchor="start">TXD</text>
+<circle cx="383" cy="144" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="383" cy="144" r="3" fill="#d5d9cc"/>
+<text x="401" y="151" font-size="22" fill="#e4eff0" text-anchor="start">RXD</text>
+<circle cx="383" cy="189" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="383" cy="189" r="3" fill="#d5d9cc"/>
+<text x="401" y="196" font-size="22" fill="#e4eff0" text-anchor="start">GND</text>
+<circle cx="163" cy="99" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="163" cy="99" r="3" fill="#d5d9cc"/>
+<text x="146" y="106" font-size="22" fill="#e4eff0" text-anchor="end">D1</text>
+<circle cx="163" cy="189" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="163" cy="189" r="3" fill="#d5d9cc"/>
+<text x="146" y="196" font-size="22" fill="#e4eff0" text-anchor="end">GND</text>
+<text x="146" y="130" font-size="19" fill="#b1c9ca" text-anchor="end">TX</text>
+<path d="M163 189H383" fill="none" stroke="#030911" stroke-width="10"/>
+<path d="M163 189H383" fill="none" stroke="#a9b9cc" stroke-width="5" />
+<circle cx="163" cy="189" r="7" fill="#a9b9cc" stroke="#142429" stroke-width="2"/>
+<circle cx="383" cy="189" r="7" fill="#a9b9cc" stroke="#142429" stroke-width="2"/>
+<path d="M163 99H383" fill="none" stroke="#030911" stroke-width="10"/>
+<path d="M163 99H383" fill="none" stroke="#ffab70" stroke-width="5" />
+<circle cx="163" cy="99" r="7" fill="#ffab70" stroke="#142429" stroke-width="2"/>
+<circle cx="383" cy="99" r="7" fill="#ffab70" stroke="#142429" stroke-width="2"/>
+<text x="268" y="84" font-size="19" fill="#ffab70" text-anchor="middle">TX / TX</text>
+</g>
+</g>
+<path d="M12 325H530" stroke="#284451"/>
+<text x="12" y="368" fill="#e2edf1" font-size="20">U1.D1 + T1.TXD    ·    2 rows</text>
+</g>
+<g transform="translate(600 0)" font-family="DejaVu Sans Mono,Consolas,monospace">
+<text x="12" y="43" fill="#5de9cd" font-size="23">REROUTED  /  SAME CANVAS</text>
+<g transform="translate(0 66)">
+<g font-family="Plex,DejaVu Sans Mono,Consolas,monospace" stroke-linecap="round" stroke-linejoin="round">
+<path d="M12 76Q12 64 24 64H156L179 87V213Q179 225 167 225H24Q12 225 12 213Z" fill="#103f43" stroke="#428980" stroke-width="2"/>
+<rect x="367" y="64" width="162" height="161" rx="12" fill="#142f52" stroke="#4c79af" stroke-width="2"/>
+<g stroke="#337471" stroke-width="1.6" fill="none">
+<path d="M39 110V92H91L107 76H125M69 149L85 165H128M79 120L92 110H109M46 185V201H68M30 150V178H64M68 210H85L97 198H111"/>
+</g>
+<g stroke="#305583" stroke-width="1.6" fill="none">
+<path d="M470 82H485V106M458 91H477V121M467 175V192H499V159M476 201H511V179M500 168L517 151V93"/>
+</g>
+<text x="12" y="45" font-size="23" fill="#e4eff0" text-anchor="start">U1 · UNO</text>
+<text x="529" y="45" font-size="23" fill="#e4eff0" text-anchor="end">T1 · USB-TTL</text>
+<path d="M31 125h52" stroke="#94a499" stroke-width="4"/>
+<path d="M31 133h52" stroke="#94a499" stroke-width="4"/>
+<path d="M31 141h52" stroke="#94a499" stroke-width="4"/>
+<path d="M31 149h52" stroke="#94a499" stroke-width="4"/>
+<path d="M31 157h52" stroke="#94a499" stroke-width="4"/>
+<rect x="36" y="119" width="42" height="46" rx="3" fill="#09141a" stroke="#5e7777"/>
+<circle cx="43" cy="126" r="2" fill="#80919a"/>
+<path d="M457 123h52" stroke="#94a499" stroke-width="4"/>
+<path d="M457 131h52" stroke="#94a499" stroke-width="4"/>
+<path d="M457 139h52" stroke="#94a499" stroke-width="4"/>
+<path d="M457 147h52" stroke="#94a499" stroke-width="4"/>
+<path d="M457 155h52" stroke="#94a499" stroke-width="4"/>
+<rect x="462" y="117" width="42" height="46" rx="3" fill="#09141a" stroke="#5e7777"/>
+<circle cx="469" cy="124" r="2" fill="#80919a"/>
+<rect x="28" y="83" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="32" y="83" width="11" height="8" fill="#182125"/>
+<rect x="55" y="83" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="59" y="83" width="11" height="8" fill="#182125"/>
+<rect x="32" y="189" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="36" y="189" width="11" height="8" fill="#182125"/>
+<rect x="462" y="94" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="466" y="94" width="11" height="8" fill="#182125"/>
+<rect x="486" y="180" width="19" height="8" rx="2" fill="#afc6bb"/>
+<rect x="490" y="180" width="11" height="8" fill="#182125"/>
+<rect x="5" y="114" width="21" height="54" rx="3" fill="#acbac0" stroke="#d5dedf"/>
+<rect x="519" y="111" width="17" height="60" rx="3" fill="#acbac0" stroke="#d5dedf"/>
+<circle cx="383" cy="99" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="383" cy="99" r="3" fill="#d5d9cc"/>
+<text x="401" y="106" font-size="22" fill="#e4eff0" text-anchor="start">TXD</text>
+<circle cx="383" cy="144" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="383" cy="144" r="3" fill="#d5d9cc"/>
+<text x="401" y="151" font-size="22" fill="#e4eff0" text-anchor="start">RXD</text>
+<circle cx="383" cy="189" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="383" cy="189" r="3" fill="#d5d9cc"/>
+<text x="401" y="196" font-size="22" fill="#e4eff0" text-anchor="start">GND</text>
+<circle cx="163" cy="99" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="163" cy="99" r="3" fill="#d5d9cc"/>
+<text x="146" y="106" font-size="22" fill="#e4eff0" text-anchor="end">D1</text>
+<circle cx="163" cy="189" r="9" fill="#111b20" stroke="#c4be8d" stroke-width="3"/>
+<circle cx="163" cy="189" r="3" fill="#d5d9cc"/>
+<text x="146" y="196" font-size="22" fill="#e4eff0" text-anchor="end">GND</text>
+<text x="146" y="130" font-size="19" fill="#b1c9ca" text-anchor="end">TX</text>
+<path d="M163 189H383" fill="none" stroke="#030911" stroke-width="10"/>
+<path d="M163 189H383" fill="none" stroke="#a9b9cc" stroke-width="5" />
+<circle cx="163" cy="189" r="7" fill="#a9b9cc" stroke="#142429" stroke-width="2"/>
+<circle cx="383" cy="189" r="7" fill="#a9b9cc" stroke="#142429" stroke-width="2"/>
+<path d="M163 99H236Q252 99 252 115V128Q252 144 268 144H383" fill="none" stroke="#030911" stroke-width="10"/>
+<path d="M163 99H236Q252 99 252 115V128Q252 144 268 144H383" fill="none" stroke="#5de9cd" stroke-width="5" />
+<circle cx="163" cy="99" r="7" fill="#5de9cd" stroke="#142429" stroke-width="2"/>
+<circle cx="383" cy="144" r="7" fill="#5de9cd" stroke="#142429" stroke-width="2"/>
+<text x="303" y="171" font-size="19" fill="#5de9cd" text-anchor="middle">TX / RX</text>
+</g>
+</g>
+<path d="M12 325H530" stroke="#284451"/>
+<text x="12" y="368" fill="#e2edf1" font-size="20">Old log   3 rows    ·    New log   2 rows</text>
+</g>
+</svg>

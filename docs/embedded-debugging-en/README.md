@@ -12,5 +12,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Compare two NTC voltage dividers](08-ntc-divider.md) · [简体中文](../ntc-divider.zh-CN.md). Check how the same ADC code can give two different temperatures using a 121-row reference table.
 - [Compare parallel I²C pull-ups](09-i2c-pullups.md) · [简体中文](../i2c-pullups.zh-CN.md). Check rise time and sink current across 216 combinations of bus speed, capacitance and resistor count.
 - [Compare Intel HEX addresses and BIN offsets](10-intel-hex.md) · [简体中文](../intel-hex.zh-CN.md). Use four tiny files to distinguish a record split, a one-byte change and a 64 KiB move.
+- [Find stale connections after rewiring](11-wiring-records.md) · [简体中文](../wiring-records.zh-CN.md). Compare six F1 wiring logs with and without scope probes, then check your own exports offline.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

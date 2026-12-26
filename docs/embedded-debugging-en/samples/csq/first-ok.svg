@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="454" viewBox="0 0 1080 454" role="img" aria-labelledby="title desc">
+  <title id="title">AT+CSQ — two ordered lines in samples A and D</title>
+  <desc id="desc">A matches at offsets 0 and 13. D starts with an OK line, so only the offline check can match the reading at 4 and the second OK at 17. All lines include CR LF.</desc>
+  <rect width="1080" height="454" fill="#0b131b" rx="16"/>
+  <g font-family="DejaVu Sans,Arial,sans-serif" fill="#f1f7fd">
+    <text x="40" y="50" font-size="29" font-weight="bold">AT+CSQ</text>
+    <text x="224" y="49" font-size="21" fill="#b6c9db">Match in order</text>
+    <g font-family="DejaVu Sans Mono,monospace" font-size="22" fill="#6ae6d0">
+      <text x="430" y="49">+CSQ: 27,99</text><text x="613" y="49">→  OK</text>
+    </g>
+    <path d="M40 76H1040M40 379H1040" stroke="#344550"/>
+    <g fill="#b6c9db" font-size="18">
+      <text x="41" y="110">RX</text><text x="126" y="110">BYTE OFFSET</text>
+      <text x="747" y="110">OFFLINE</text><text x="914" y="110">LIVE</text>
+    </g>
+    <g font-weight="bold" font-size="30"><text x="45" y="201">A</text><text x="45" y="329">D</text></g>
+    <g font-family="DejaVu Sans Mono,monospace" font-size="18" fill="#b6c9db">
+      <text x="127" y="148">0</text><text x="477" y="148">13</text>
+      <text x="127" y="276">0</text><text x="241" y="276">4</text><text x="590" y="276">17</text>
+    </g>
+    <g stroke-width="1.8">
+      <rect x="126" y="158" width="341" height="65" rx="6" fill="#18374d" stroke="#427093"/>
+      <rect x="477" y="158" width="104" height="65" rx="6" fill="#104039" stroke="#60e5d0"/>
+      <rect x="126" y="286" width="104" height="65" rx="6" fill="#104039" stroke="#60e5d0"/>
+      <rect x="240" y="286" width="341" height="65" rx="6" fill="#34291e" stroke="#ac774a"/>
+      <rect x="591" y="286" width="104" height="65" rx="6" fill="#34291e" stroke="#ac774a"/>
+      <path d="M586 128V232M235 256V360" stroke="#64f1d9" stroke-dasharray="5 5"/>
+    </g>
+    <g font-size="22" font-family="DejaVu Sans Mono,monospace" text-anchor="middle">
+      <text x="297" y="198">+CSQ: 27,99&#92;r&#92;n</text><text x="529" y="198" fill="#71f6df">OK&#92;r&#92;n</text>
+      <text x="178" y="326" fill="#71f6df">OK&#92;r&#92;n</text>
+      <text x="410" y="326" fill="#ffd2a2">+CSQ: 27,99&#92;r&#92;n</text><text x="643" y="326" fill="#ffd2a2">OK&#92;r&#92;n</text>
+    </g>
+    <g font-size="23" font-family="DejaVu Sans Mono,monospace" fill="#71f6df">
+      <text x="742" y="198">[0, 13]</text><text x="906" y="198">[0, 13]</text>
+      <text x="742" y="326">[4, 17]</text><text x="906" y="326" fill="#ffad96">miss1</text>
+    </g>
+    <path d="M48 398V433" stroke="#64f1d9" stroke-width="2" stroke-dasharray="5 5"/>
+    <text x="68" y="422" font-size="19">Live line matching ends here</text>
+    <rect x="513" y="405" width="24" height="20" rx="3" fill="#34291e" stroke="#ac774a"/>
+    <text x="551" y="422" font-size="19">Only offline line matching uses these bytes</text>
+  </g>
+</svg>

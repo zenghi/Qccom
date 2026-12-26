@@ -13,5 +13,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Compare parallel I²C pull-ups](09-i2c-pullups.md) · [简体中文](../i2c-pullups.zh-CN.md). Check rise time and sink current across 216 combinations of bus speed, capacitance and resistor count.
 - [Compare Intel HEX addresses and BIN offsets](10-intel-hex.md) · [简体中文](../intel-hex.zh-CN.md). Use four tiny files to distinguish a record split, a one-byte change and a 64 KiB move.
 - [Find stale connections after rewiring](11-wiring-records.md) · [简体中文](../wiring-records.zh-CN.md). Compare six F1 wiring logs with and without scope probes, then check your own exports offline.
+- [Find the end of an AT+CSQ reply](12-at-csq.md) · [简体中文](../at-csq.zh-CN.md). Step through six RX samples to see how an early OK or missing LF affects line matching.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

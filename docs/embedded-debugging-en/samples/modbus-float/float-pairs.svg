@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="566" viewBox="0 0 1100 566" role="img" aria-labelledby="title detail">
+  <title id="title">Decoding the same Modbus reply in two word orders</title>
+  <desc id="detail">The first sensor has identical words. Swapping the two words in the second channel changes its reading from 25.032196 to 30.03212 degrees Celsius. The two middle registers belong to different channels.</desc>
+  <rect x="0" y="0" width="1100" height="566" fill="#0a131b" rx="16"/>
+  <text x="550" y="52" font-family="DejaVu Sans Mono,monospace" font-size="27" text-anchor="middle" font-weight="bold" fill="#b5c5cd">MODBUS TCP    /    FC03    /    FLOAT</text>
+  <text x="107" y="128" font-family="DejaVu Sans,sans-serif" font-size="21" text-anchor="middle" font-weight="normal" fill="#b5c5cd">Offset</text>
+  <text x="107" y="187" font-family="DejaVu Sans,sans-serif" font-size="22" text-anchor="middle" font-weight="normal" fill="#b5c5cd">Raw</text>
+  <text x="107" y="289" font-family="DejaVu Sans Mono,monospace" font-size="26" text-anchor="middle" font-weight="bold" fill="#b5c5cd">ABCD</text>
+  <text x="107" y="408" font-family="DejaVu Sans Mono,monospace" font-size="26" text-anchor="middle" font-weight="bold" fill="#62ebd7">CDAB</text>
+  <text x="310" y="128" font-family="DejaVu Sans Mono,monospace" font-size="22" text-anchor="middle" font-weight="normal" fill="#b5c5cd">0x0000</text>
+  <rect x="216" y="146" width="188" height="61" fill="#123630" rx="8"/>
+  <text x="310" y="188" font-family="DejaVu Sans Mono,monospace" font-size="33" text-anchor="middle" font-weight="bold" fill="#62ebd7">41C8</text>
+  <text x="520" y="128" font-family="DejaVu Sans Mono,monospace" font-size="22" text-anchor="middle" font-weight="normal" fill="#b5c5cd">0x0001</text>
+  <rect x="426" y="146" width="188" height="61" fill="#123630" rx="8"/>
+  <text x="520" y="188" font-family="DejaVu Sans Mono,monospace" font-size="33" text-anchor="middle" font-weight="bold" fill="#62ebd7">41C8</text>
+  <text x="730" y="128" font-family="DejaVu Sans Mono,monospace" font-size="22" text-anchor="middle" font-weight="normal" fill="#b5c5cd">0x0002</text>
+  <rect x="636" y="146" width="188" height="61" fill="#282e4b" rx="8"/>
+  <text x="730" y="188" font-family="DejaVu Sans Mono,monospace" font-size="33" text-anchor="middle" font-weight="bold" fill="#b4bcff">41C8</text>
+  <text x="940" y="128" font-family="DejaVu Sans Mono,monospace" font-size="22" text-anchor="middle" font-weight="normal" fill="#b5c5cd">0x0003</text>
+  <rect x="846" y="146" width="188" height="61" fill="#282e4b" rx="8"/>
+  <text x="940" y="188" font-family="DejaVu Sans Mono,monospace" font-size="33" text-anchor="middle" font-weight="bold" fill="#b4bcff">41F0</text>
+  <path fill="none" stroke="#62ebd7" stroke-width="2" d="M216 98v-10h398v10"/>
+  <rect x="377" y="72" width="76" height="28" fill="#0a131b" rx="0"/>
+  <text x="415" y="96" font-family="DejaVu Sans,sans-serif" font-size="24" text-anchor="middle" font-weight="bold" fill="#62ebd7">T1</text>
+  <rect x="216" y="232" width="398" height="101" fill="#12212d" rx="8"/>
+  <text x="415" y="262" font-family="DejaVu Sans Mono,monospace" font-size="21" text-anchor="middle" font-weight="normal" fill="#62ebd7">41C8 41C8</text>
+  <text x="415" y="308" font-family="DejaVu Sans Mono,monospace" font-size="32" text-anchor="middle" font-weight="bold" fill="#edf5fa">25.03212 °C</text>
+  <rect x="216" y="350" width="398" height="101" fill="#12212d" rx="8"/>
+  <text x="415" y="380" font-family="DejaVu Sans Mono,monospace" font-size="21" text-anchor="middle" font-weight="normal" fill="#62ebd7">41C8 41C8</text>
+  <text x="415" y="426" font-family="DejaVu Sans Mono,monospace" font-size="32" text-anchor="middle" font-weight="bold" fill="#edf5fa">25.03212 °C</text>
+  <path fill="none" stroke="#b4bcff" stroke-width="2" d="M636 98v-10h398v10"/>
+  <rect x="797" y="72" width="76" height="28" fill="#0a131b" rx="0"/>
+  <text x="835" y="96" font-family="DejaVu Sans,sans-serif" font-size="24" text-anchor="middle" font-weight="bold" fill="#b4bcff">T2</text>
+  <rect x="636" y="232" width="398" height="101" fill="#12212d" rx="8"/>
+  <text x="835" y="262" font-family="DejaVu Sans Mono,monospace" font-size="21" text-anchor="middle" font-weight="normal" fill="#b4bcff">41C8 41F0</text>
+  <text x="835" y="308" font-family="DejaVu Sans Mono,monospace" font-size="32" text-anchor="middle" font-weight="bold" fill="#edf5fa">25.032196 °C</text>
+  <rect x="636" y="350" width="398" height="101" fill="#12212d" rx="8"/>
+  <text x="835" y="380" font-family="DejaVu Sans Mono,monospace" font-size="21" text-anchor="middle" font-weight="normal" fill="#b4bcff">41F0 41C8</text>
+  <text x="835" y="426" font-family="DejaVu Sans Mono,monospace" font-size="32" text-anchor="middle" font-weight="bold" fill="#edf5fa">30.03212 °C</text>
+  <path fill="none" stroke="#405162" stroke-width="2" d="M62 478H1037"/>
+  <text x="550" y="527" font-family="DejaVu Sans Mono,monospace" font-size="25" text-anchor="middle" font-weight="normal" fill="#ffd18e">0x0001 + 0x0002   /   25.03212 °C   /   mixed channels</text>
+</svg>

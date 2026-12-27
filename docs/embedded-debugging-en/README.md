@@ -41,5 +41,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does QCCOM show 29 for byte 41?](37-converter-input.md) · [简体中文](../converter-input.zh-CN.md). Check what a log selection passes to the data converter and recover the original bytes.
 - [Two HEX tools, two bytes each. Which bytes?](38-hex-padding.md) · [简体中文](../hex-padding.zh-CN.md). Compare manual HEX grouping, make byte boundaries explicit and check the order of a Modbus RTU trailer.
 - [Why does a CSV temperature peak turn into a flat line?](39-csv-columns.md) · [简体中文](../csv-columns.zh-CN.md). Move one reading across the 200-row boundary and check the default plot and full-column mean.
+- [Why did a single OLED pixel move within an 18-byte array?](40-oled-bitmap.md) · [简体中文](../oled-bitmap.zh-CN.md). Compare four scan modes, bit order and inversion with two tiny PNGs and 32 reference arrays.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

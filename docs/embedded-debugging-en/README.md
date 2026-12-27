@@ -46,5 +46,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does 4K75 read as 4.8 kΩ with four bands?](42-resistor-bands.md) · [简体中文](../resistor-bands.zh-CN.md). Decode the stripes and compare one reading with both tolerance intervals.
 - [Why does a change from 0x25 to 0xA5 show no field changes?](43-svd-fields.md) · [简体中文](../svd-fields.zh-CN.md). Flip unnamed bits and compare two register dumps with a small fictional SVD.
 - [Two Syslog errors, three rows after filtering. Why?](44-syslog-filter.md) · [简体中文](../syslog-filter.zh-CN.md). Compare level and text filters on eight records, including a message without a priority prefix.
+- [Which 1122 belongs to the CAN payload?](45-slcan-dlc.md) · [简体中文](../slcan-dlc.zh-CN.md). Read the DLC and frame type, then find earlier data when By ID shows RTR.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

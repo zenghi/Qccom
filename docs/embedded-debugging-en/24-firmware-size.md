@@ -51,3 +51,5 @@ Save [sample.c](samples/size/sample.c), [layout.ld](samples/size/layout.ld) and 
 - Compare `seed.map` with `forced.map`. Both totals stay the same, but the BIN files differ at offset `0x20`. The first has `01` there and the second has `00`. Try the [address and byte comparison](https://qccom-lab.violetgoldfinch1.chatgpt.site/ihex-en#AD) to distinguish a content change from a move.
 
 We checked all 25 ordered pairs of the five main builds using both MAP and ELF inputs on Linux x86-64 with GCC 14.2, GNU ld 2.44 and QCCOM's Rust parsing and comparison functions. The totals agreed across formats. Use MAP for object-file attribution. The checks did not involve the desktop client or a physical board. Check your own link output because section layout, startup behavior and build flags vary.
+
+Next, [check whether a missing symbol freed RAM](25-firmware-symbols.md). Compare two identical CSV exports, then use six maps to find two changes that cancel.

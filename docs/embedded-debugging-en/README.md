@@ -26,5 +26,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does 115200 baud turn into 57600 on an STM32F1?](22-uart-brr.md) · [简体中文](../uart-brr.zh-CN.md). Check the peripheral clock, compare two divider calculations and time nine bits of a 0x55 byte.
 - [Why can Auto reject a baud rate at 100% confidence?](23-autobaud.md) · [简体中文](../autobaud.zh-CN.md). Split the same seven bytes across reads and see when to select 14400 baud manually.
 - [Why does a 1 KiB array show up as 2048 in a QCCOM CSV?](24-firmware-size.md) · [简体中文](../firmware-size.zh-CN.md). Compare five linker maps to separate Flash, RAM and alignment padding.
+- [A symbol disappeared. Did the buffer leave RAM?](25-firmware-symbols.md) · [简体中文](../firmware-symbols.zh-CN.md). Tell a missing ELF symbol from a removed array and trace two changes across six GNU ld maps.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

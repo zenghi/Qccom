@@ -1,0 +1,76 @@
+
+Discarded input sections
+
+ .comment       0x00000000       0x20 sample.o
+ .note.GNU-stack
+                0x00000000        0x0 sample.o
+ .comment       0x00000000       0x20 a/page.o
+ .note.GNU-stack
+                0x00000000        0x0 a/page.o
+ .comment       0x00000000       0x20 b/page.o
+ .note.GNU-stack
+                0x00000000        0x0 b/page.o
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+FLASH            0x08000000         0x00010000         xr
+RAM              0x20000000         0x00004000         rw
+*default*        0x00000000         0xffffffff
+
+Linker script and memory map
+
+
+.text           0x08000000        0x0
+ .text          0x08000000        0x0 sample.o
+ .text          0x08000000        0x0 a/page.o
+ .text          0x08000000        0x0 b/page.o
+
+.iplt           0x08000000        0x0
+ .iplt          0x08000000        0x0 sample.o
+
+.rodata         0x08000000       0x10
+ *(.rodata*)
+ .rodata.signature
+                0x08000000       0x10 sample.o
+                0x08000000                signature
+
+.rel.dyn        0x08000010        0x0
+ .rel.got       0x08000010        0x0 sample.o
+ .rel.iplt      0x08000010        0x0 sample.o
+
+.data           0x20000000       0x10 load address 0x08000010
+ *(.data*)
+ .data          0x20000000        0x0 sample.o
+ .data.config   0x20000000       0x10 sample.o
+                0x20000000                config
+ .data          0x20000010        0x0 a/page.o
+ .data          0x20000010        0x0 b/page.o
+
+.got            0x20000010        0x0 load address 0x08000020
+ .got           0x20000010        0x0 sample.o
+
+.got.plt        0x20000010        0x0 load address 0x08000020
+ .got.plt       0x20000010        0x0 sample.o
+
+.igot.plt       0x20000010        0x0 load address 0x08000020
+ .igot.plt      0x20000010        0x0 sample.o
+
+.bss            0x20000010      0x410 load address 0x08000020
+ *(.bss*)
+ .bss           0x20000010        0x0 sample.o
+ .bss.scratch   0x20000010       0x10 sample.o
+                0x20000010                scratch
+ .bss           0x20000020        0x0 a/page.o
+ .bss.rx_page   0x20000020      0x200 a/page.o
+ .bss           0x20000220        0x0 b/page.o
+ .bss.tx_page   0x20000220      0x200 b/page.o
+ *(COMMON)
+
+/DISCARD/
+ *(.comment)
+ *(.note*)
+LOAD sample.o
+LOAD a/page.o
+LOAD b/page.o
+OUTPUT(symbols-new.elf elf32-i386)

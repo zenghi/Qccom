@@ -51,3 +51,5 @@ buffer,sample.o,V,0,0,1024,1024,2048
 - 对比 `seed.map` 和 `forced.map`，两项用量都不变。但两个 BIN 文件在偏移 `0x20` 处分别是 `01` 和 `00`。排查内容变化时，还可以用[地址与字节对照实验](https://qccom-lab.violetgoldfinch1.chatgpt.site/ihex#AD)区分内容和加载位置。
 
 在 Linux x86-64 上使用 GCC 14.2、GNU ld 2.44 和 QCCOM 的 Rust 解析及对比函数，交叉检查了五份主样本的 25 对有序组合，每对分别使用 MAP 和 ELF。两种格式总量一致，按目标文件汇总请用 MAP。未运行桌面客户端或连接硬件。实际工程的段布局、启动方式和编译选项可能不同，先检查本次链接生成的文件。
+
+继续练习：[符号消失后，数组还占 RAM 吗？](firmware-symbols.zh-CN.md) 对比两份相同的 CSV，再用六份 MAP 找出两个互相抵消的数组。

@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="412" viewBox="0 0 1140 412">
+  <title>One CSV row, two RAM outcomes</title>
+  <desc>The symbol buffer disappears in hidden.elf and base.elf. Only base.elf uses less RAM. All three BINs contain the same 32 bytes.</desc>
+  <rect width="1140" height="412" fill="#091722" rx="18"/>
+  <g font-family="DejaVu Sans Mono,monospace" font-size="25" fill="#adc7da">
+    <text x="42" y="56">ELF</text>
+    <text x="270" y="56">buffer</text>
+    <text x="475" y="56">RAM = .data + .bss</text>
+    <text x="1098" y="56" text-anchor="end">RAM</text>
+    <path d="M42 80H1098 M42 317H1098" stroke="#355163" stroke-width="2"/>
+    <g fill="#f3f8ff" font-size="28">
+      <text x="42" y="137">zero.elf</text>
+      <text x="42" y="211">hidden.elf</text>
+      <text x="42" y="285">base.elf</text>
+      <text x="270" y="137">1024 B</text>
+      <g fill="#ffce88">
+        <text x="270" y="211">—</text>
+        <text x="270" y="285">—</text>
+      </g>
+      <g text-anchor="end">
+        <text x="1098" y="137">1056 B</text>
+        <text x="1098" y="211">1056 B</text>
+        <text x="1098" y="285">32 B</text>
+      </g>
+    </g>
+    <path d="M475 127H937 M475 201H937 M475 275H937" stroke="#223a4d" stroke-width="35"/>
+    <path d="M475 127H489 M475 201H489 M475 275H489" stroke="#94bfff" stroke-width="35"/>
+    <path d="M489 127H937 M489 201H937" stroke="#69e2c7" stroke-width="35"/>
+    <text x="42" y="372" fill="#94bfff">16 B .data + 16 B .bss</text>
+    <text x="475" y="372" fill="#69e2c7">+ 1024 B .bss</text>
+    <text x="1098" y="372" text-anchor="end">BIN = 32 B</text>
+  </g>
+</svg>

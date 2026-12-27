@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="944" height="394" viewBox="0 0 944 394" role="img" aria-labelledby="title description">
+  <title id="title">Two ways to encode field 9 with values 105 and 105</title>
+  <desc id="description">Both messages start with 0A 04. Unpacked, 48 69 appears twice. Packed, 4A 02 precedes both 69 values.</desc>
+  <rect width="944" height="394" fill="#0d1925" rx="16"/>
+  <g font-family="DejaVu Sans Mono,monospace" text-anchor="middle">
+    <text x="96" y="43" font-size="18" font-weight="500" fill="#c0d3e5">offset</text>
+    <text x="253" y="43" font-size="18" font-weight="500" fill="#c0d3e5">0</text>
+    <text x="375" y="43" font-size="18" font-weight="500" fill="#c0d3e5">1</text>
+    <text x="497" y="43" font-size="18" font-weight="500" fill="#c0d3e5">2</text>
+    <text x="619" y="43" font-size="18" font-weight="500" fill="#c0d3e5">3</text>
+    <text x="741" y="43" font-size="18" font-weight="500" fill="#c0d3e5">4</text>
+    <text x="863" y="43" font-size="18" font-weight="500" fill="#c0d3e5">5</text>
+    <text x="96" y="102" font-size="21" font-weight="500" fill="#c0d3e5">packed</text>
+    <text x="96" y="136" font-size="24" font-weight="700" fill="#fff">false</text>
+    <rect x="197" y="64" width="112" height="98" rx="8" fill="#273c51"/>
+    <text x="253" y="108" font-size="31" font-weight="700" fill="#edf5ff">0A</text>
+    <text x="253" y="143" font-size="19" font-weight="500" fill="#edf5ff">#1</text>
+    <rect x="319" y="64" width="112" height="98" rx="8" fill="#273c51"/>
+    <text x="375" y="108" font-size="31" font-weight="700" fill="#edf5ff">04</text>
+    <text x="375" y="143" font-size="19" font-weight="500" fill="#edf5ff">len 4</text>
+    <rect x="441" y="64" width="112" height="98" rx="8" fill="#3f3871"/>
+    <text x="497" y="108" font-size="31" font-weight="700" fill="#f0eeff">48</text>
+    <text x="497" y="143" font-size="19" font-weight="500" fill="#f0eeff">#9</text>
+    <rect x="563" y="64" width="112" height="98" rx="8" fill="#19473f"/>
+    <text x="619" y="108" font-size="31" font-weight="700" fill="#a5ffe4">69</text>
+    <text x="619" y="143" font-size="19" font-weight="500" fill="#a5ffe4">105</text>
+    <rect x="685" y="64" width="112" height="98" rx="8" fill="#3f3871"/>
+    <text x="741" y="108" font-size="31" font-weight="700" fill="#f0eeff">48</text>
+    <text x="741" y="143" font-size="19" font-weight="500" fill="#f0eeff">#9</text>
+    <rect x="807" y="64" width="112" height="98" rx="8" fill="#19473f"/>
+    <text x="863" y="108" font-size="31" font-weight="700" fill="#a5ffe4">69</text>
+    <text x="863" y="143" font-size="19" font-weight="500" fill="#a5ffe4">105</text>
+    <path d="M441 172v9H675v-9" fill="none" stroke="#a9a6fc" stroke-width="2.5"/>
+    <path d="M685 172v9H919v-9" fill="none" stroke="#a9a6fc" stroke-width="2.5"/>
+    <text x="96" y="254" font-size="21" font-weight="500" fill="#c0d3e5">packed</text>
+    <text x="96" y="288" font-size="24" font-weight="700" fill="#fff">true</text>
+    <rect x="197" y="216" width="112" height="98" rx="8" fill="#273c51"/>
+    <text x="253" y="260" font-size="31" font-weight="700" fill="#edf5ff">0A</text>
+    <text x="253" y="295" font-size="19" font-weight="500" fill="#edf5ff">#1</text>
+    <rect x="319" y="216" width="112" height="98" rx="8" fill="#273c51"/>
+    <text x="375" y="260" font-size="31" font-weight="700" fill="#edf5ff">04</text>
+    <text x="375" y="295" font-size="19" font-weight="500" fill="#edf5ff">len 4</text>
+    <rect x="441" y="216" width="112" height="98" rx="8" fill="#3f3871"/>
+    <text x="497" y="260" font-size="31" font-weight="700" fill="#f0eeff">4A</text>
+    <text x="497" y="295" font-size="19" font-weight="500" fill="#f0eeff">#9</text>
+    <rect x="563" y="216" width="112" height="98" rx="8" fill="#533f27"/>
+    <text x="619" y="260" font-size="31" font-weight="700" fill="#ffdb9f">02</text>
+    <text x="619" y="295" font-size="19" font-weight="500" fill="#ffdb9f">len 2</text>
+    <rect x="685" y="216" width="112" height="98" rx="8" fill="#19473f"/>
+    <text x="741" y="260" font-size="31" font-weight="700" fill="#a5ffe4">69</text>
+    <text x="741" y="295" font-size="19" font-weight="500" fill="#a5ffe4">105</text>
+    <rect x="807" y="216" width="112" height="98" rx="8" fill="#19473f"/>
+    <text x="863" y="260" font-size="31" font-weight="700" fill="#a5ffe4">69</text>
+    <text x="863" y="295" font-size="19" font-weight="500" fill="#a5ffe4">105</text>
+    <path d="M441 324v9H919v-9" fill="none" stroke="#a9a6fc" stroke-width="2.5"/>
+    <text x="680" y="371" font-size="22" font-weight="700" fill="#a5ffe4">#9   [105, 105]</text>
+  </g>
+</svg>

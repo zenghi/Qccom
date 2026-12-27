@@ -1,0 +1,15 @@
+Hi x 1 | 4 bytes
+  HEX             0A 02 48 69
+  TextView        'Hi'
+  BytesView       48 69
+  NestedView      [105]
+  PackedView      [72, 105]
+  PackedRecordView HEX  0A 03 4A 01 69
+Hi x 2 | 6 bytes
+  HEX             0A 04 48 69 48 69
+  TextView        'HiHi'
+  BytesView       48 69 48 69
+  NestedView      [105, 105]
+  PackedView      [72, 105, 72, 105]
+  PackedRecordView HEX  0A 04 4A 02 69 69
+PASS - 64 payloads, four byte-identical views, field 9 packed and unpacked.

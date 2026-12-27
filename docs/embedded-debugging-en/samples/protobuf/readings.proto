@@ -1,0 +1,31 @@
+syntax = "proto3";
+package qccom.lab;
+
+// Four alternative declarations of field 1. Use one outer message at a time.
+message TextView {
+  string label = 1;
+}
+
+message BytesView {
+  bytes data = 1;
+}
+
+message NestedView {
+  message Record {
+    // Keep a tag before every value, even in proto3.
+    repeated uint32 reading = 9 [packed = false];
+  }
+  Record record = 1;
+}
+
+message PackedView {
+  repeated uint32 sample = 1 [packed = true];
+}
+
+// Control: same nested field numbers and values, different output encoding.
+message PackedRecordView {
+  message Record {
+    repeated uint32 reading = 9 [packed = true];
+  }
+  Record record = 1;
+}

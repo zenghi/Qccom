@@ -1,0 +1,11 @@
+step	dir	text
+1	RX	TIMEOUT timeout port=2\n
+2	RX	time
+3	RX	out port=1\r
+4	TX	timeout port=2
+5	RX	ok port=2\nno timeout port=2\n
+6	RX	TIMEOUT port=2
+7	RX	\n
+8	TX	timeout timeout
+9	RX	port=20 ready\n
+10	RX	OK\n

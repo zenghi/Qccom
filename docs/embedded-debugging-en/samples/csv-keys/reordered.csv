@@ -1,0 +1,5 @@
+bus,sensor,mV
+I2C1,T2,200
+I2C1,T1,100
+I2C2,T3,300
+I2C2,T4,400

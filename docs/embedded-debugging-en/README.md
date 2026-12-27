@@ -50,5 +50,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does a two-byte overlap change only one byte?](46-firmware-overlay.md) · [简体中文](../firmware-overlay.zh-CN.md). Swap two BIN files, compare shared addresses and check how gaps affect the output CRC32.
 - [Same PWM registers, a billion times the period](47-si-units.md) · [简体中文](../si-units.zh-CN.md). Distinguish MHz from mHz, spot a rejected input and see how reusing the displayed frequency changes the error.
 - [Two Modbus reads return 1000. Which table did each come from?](48-modbus-tables.md) · [简体中文](../modbus-tables.zh-CN.md). Compare four simulator tables, follow the ninth input bit and reproduce the guide values offline.
+- [Why does QCCOM flag two CSV rows when no readings changed?](49-csv-keys.md) · [简体中文](../csv-keys.zh-CN.md). Switch the key column, follow duplicate bus names and check how a +1 mV total can hide a sensor mismatch.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

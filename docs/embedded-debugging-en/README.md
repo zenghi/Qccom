@@ -31,5 +31,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Can a scope range of 1.5 V to 1.5 V hide ripple?](27-pwm-ripple.md) · [简体中文](../pwm-ripple.zh-CN.md). Follow a filtered PWM signal from the solver to the stored trace and the CH2 label.
 - [Why does a CubeMX search for one LED export four pins?](28-cubemx-pins.md) · [简体中文](../cubemx-pins.zh-CN.md). Follow one LED across three .ioc files and find three pin settings that change without changing the macros.
 - [Why is a header missing when QCCOM says “All present”?](29-project-paths.md) · [简体中文](../project-paths.zh-CN.md). Compare Keil and IAR manifests, trace the include paths and find two different values for the same macro.
+- [Can serial 17 and MQTT 27 both pass a QCCOM retest?](30-mqtt-retest.md) · [简体中文](../mqtt-retest.zh-CN.md). Try two offline templates and locate the first payload difference in bytes.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

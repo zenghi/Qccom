@@ -1,0 +1,11 @@
+{
+  "query": "AT+CSQ",
+  "crlf": true,
+  "expect": "+CSQ: *",
+  "exact_hex": false,
+  "count": 1,
+  "interval_ms": 1000,
+  "timeout_ms": 3000,
+  "topic": "bench/01/csq",
+  "payload": "{\"csq\":27}"
+}

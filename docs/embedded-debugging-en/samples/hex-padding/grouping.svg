@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 340" width="800" height="340" role="img" aria-labelledby="t d">
+  <title id="t">QCCOM · 12 3</title>
+  <desc id="d">Data converter yields 01 23. Checksums reads 12 03. Orange zeroes show the two different padding positions.</desc>
+  <rect width="800" height="340" fill="#0a151d" rx="18"/>
+  <g text-anchor="middle" font-family="monospace" font-weight="bold" fill="#f4f9ff">
+    <rect x="304" y="21" width="192" height="61" rx="11" fill="#1a3242"/>
+    <text x="400" y="65" font-size="39" xml:space="preserve">12 3</text>
+    <path d="M400 82V103H200V124M400 103H600V124" stroke="#699da4" fill="none" stroke-width="3"/>
+    <g fill="#89f0d4" font-family="sans-serif" font-size="24">
+      <text x="200" y="159">Data converter</text>
+      <text x="600" y="159">Checksums</text>
+    </g>
+    <g fill="#122e3b" stroke="#345866" stroke-width="2">
+      <rect x="85" y="186" width="106" height="86" rx="12"/>
+      <rect x="209" y="186" width="106" height="86" rx="12"/>
+      <rect x="485" y="186" width="106" height="86" rx="12"/>
+      <rect x="609" y="186" width="106" height="86" rx="12"/>
+    </g>
+    <g font-size="50">
+      <text x="138" y="247"><tspan fill="#ffc47d">0</tspan>1</text>
+      <text x="262" y="247">23</text>
+      <text x="538" y="247">12</text>
+      <text x="662" y="247"><tspan fill="#ffc47d">0</tspan>3</text>
+    </g>
+    <g font-size="20" fill="#aec5d3">
+      <text x="138" y="308">#1</text><text x="262" y="308">#2</text>
+      <text x="538" y="308">#1</text><text x="662" y="308">#2</text>
+    </g>
+  </g>
+</svg>

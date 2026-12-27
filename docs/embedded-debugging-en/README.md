@@ -47,5 +47,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does a change from 0x25 to 0xA5 show no field changes?](43-svd-fields.md) · [简体中文](../svd-fields.zh-CN.md). Flip unnamed bits and compare two register dumps with a small fictional SVD.
 - [Two Syslog errors, three rows after filtering. Why?](44-syslog-filter.md) · [简体中文](../syslog-filter.zh-CN.md). Compare level and text filters on eight records, including a message without a priority prefix.
 - [Which 1122 belongs to the CAN payload?](45-slcan-dlc.md) · [简体中文](../slcan-dlc.zh-CN.md). Read the DLC and frame type, then find earlier data when By ID shows RTR.
+- [Why does a two-byte overlap change only one byte?](46-firmware-overlay.md) · [简体中文](../firmware-overlay.zh-CN.md). Swap two BIN files, compare shared addresses and check how gaps affect the output CRC32.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

@@ -1,0 +1,9 @@
+VERSION "QCCOM Lab offline sensor example"
+NS_ :
+BS_:
+BU_: Station Display
+
+BO_ 801 Sample: 3 Station
+ SG_ Mode M : 0|8@1+ (1,0) [0|255] "" Display
+ SG_ Inlet m1 : 8|16@1+ (0.125,-20) [-20|8171.875] "degC" Display
+ SG_ Outlet m2 : 15|16@0+ (0.125,-20) [-20|8171.875] "degC" Display

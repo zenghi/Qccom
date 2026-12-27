@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="578" viewBox="0 0 1120 578" role="img" aria-labelledby="title desc">
+<title id="title">STM32F1 USART at 36 MHz, 115200 baud, 16x sampling</title>
+<desc id="desc">A non-inverted 8N1 0x55 byte has nine bit periods from the falling start edge to the rising stop edge. Compare 313, 312 and 625 peripheral clock ticks per bit.</desc>
+<rect x="0" y="0" width="1120" height="578" fill="#0b161f" rx="18"/>
+<text id="t4" x="40" y="53" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="28" font-weight="700" text-anchor="start">UART   /   0x55   /   8N1</text>
+<text id="t5" x="1080" y="53" fill="#86f2ce" font-family="DejaVu Sans Mono, monospace" font-size="24" font-weight="400" text-anchor="end">36 MHz    115200 baud    16x</text>
+<rect x="40" y="80" width="1040" height="1" fill="#344b5a" rx="0"/>
+<rect x="123" y="160" width="2" height="102" fill="#4b706e" rx="0"/>
+<rect x="217" y="160" width="2" height="102" fill="#213545" rx="0"/>
+<rect x="311" y="160" width="2" height="102" fill="#213545" rx="0"/>
+<rect x="405" y="160" width="2" height="102" fill="#213545" rx="0"/>
+<rect x="499" y="160" width="2" height="102" fill="#213545" rx="0"/>
+<rect x="593" y="160" width="2" height="102" fill="#213545" rx="0"/>
+<rect x="687" y="160" width="2" height="102" fill="#213545" rx="0"/>
+<rect x="781" y="160" width="2" height="102" fill="#213545" rx="0"/>
+<rect x="875" y="160" width="2" height="102" fill="#213545" rx="0"/>
+<rect x="969" y="160" width="2" height="102" fill="#4b706e" rx="0"/>
+<rect x="1063" y="160" width="2" height="102" fill="#213545" rx="0"/>
+<path d="M124 117 V262" fill="none" stroke="#86f2ce" stroke-width="2" stroke-linejoin="round"/>
+<path d="M970 117 V262" fill="none" stroke="#86f2ce" stroke-width="2" stroke-linejoin="round"/>
+<path d="M124 128 H970 M136 121 L124 128 L136 135 M958 121 L970 128 L958 135" fill="none" stroke="#86f2ce" stroke-width="2" stroke-linejoin="round"/>
+<rect x="427" y="104" width="241" height="50" fill="#0b161f" rx="0"/>
+<text id="t22" x="548" y="136" fill="#86f2ce" font-family="DejaVu Sans Mono, monospace" font-size="24" font-weight="700" text-anchor="middle">9 bit periods</text>
+<text id="t23" x="171" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">Start</text>
+<text id="t24" x="171" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">0</text>
+<text id="t25" x="265" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">D0</text>
+<text id="t26" x="265" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">1</text>
+<text id="t27" x="359" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">D1</text>
+<text id="t28" x="359" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">0</text>
+<text id="t29" x="453" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">D2</text>
+<text id="t30" x="453" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">1</text>
+<text id="t31" x="547" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">D3</text>
+<text id="t32" x="547" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">0</text>
+<text id="t33" x="641" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">D4</text>
+<text id="t34" x="641" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">1</text>
+<text id="t35" x="735" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">D5</text>
+<text id="t36" x="735" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">0</text>
+<text id="t37" x="829" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">D6</text>
+<text id="t38" x="829" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">1</text>
+<text id="t39" x="923" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">D7</text>
+<text id="t40" x="923" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">0</text>
+<text id="t41" x="1017" y="287" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="middle">Stop</text>
+<text id="t42" x="1017" y="213" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="700" text-anchor="middle">1</text>
+<path d="M40 174 H124 V237 h94 V174 h94 V237 h94 V174 h94 V237 h94 V174 h94 V237 h94 V174 h94 V237 h94 V174 h94 H1080" fill="none" stroke="#86f2ce" stroke-width="4" stroke-linejoin="round"/>
+<circle cx="124" cy="205.5" r="7" fill="#86f2ce"/>
+<circle cx="970" cy="205.5" r="7" fill="#86f2ce"/>
+<rect x="40" y="315" width="1040" height="225" fill="#142634" rx="13"/>
+<text id="t47" x="67" y="355" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="start">Source</text>
+<text id="t48" x="411" y="355" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="end">BRR</text>
+<text id="t49" x="740" y="355" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="end">Baud</text>
+<text id="t50" x="1048" y="355" fill="#adc4d8" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="400" text-anchor="end">9 bits</text>
+<rect x="67" y="373" width="981" height="1" fill="#334859" rx="0"/>
+<text id="t52" x="67" y="414" fill="#86f2ce" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="400" text-anchor="start">QCCOM</text>
+<text id="t53" x="411" y="414" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="700" text-anchor="end">0x0139</text>
+<text id="t54" x="740" y="414" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="400" text-anchor="end">115016.0</text>
+<text id="t55" x="1048" y="414" fill="#86f2ce" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="700" text-anchor="end">78.25 µs</text>
+<text id="t56" x="67" y="463" fill="#cebafa" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="400" text-anchor="start">F1 HAL</text>
+<text id="t57" x="411" y="463" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="700" text-anchor="end">0x0138</text>
+<text id="t58" x="740" y="463" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="400" text-anchor="end">115384.6</text>
+<text id="t59" x="1048" y="463" fill="#cebafa" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="700" text-anchor="end">78.00 µs</text>
+<text id="t60" x="67" y="512" fill="#ffd095" font-family="DejaVu Sans Mono, monospace" font-size="23" font-weight="400" text-anchor="start">Old 72 MHz BRR</text>
+<text id="t61" x="411" y="512" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="700" text-anchor="end">0x0271</text>
+<text id="t62" x="740" y="512" fill="#eef6ff" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="400" text-anchor="end">57600.0</text>
+<text id="t63" x="1048" y="512" fill="#ffd095" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="700" text-anchor="end">156.25 µs</text>
+</svg>

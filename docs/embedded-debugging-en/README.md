@@ -22,5 +22,7 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Locate the padding in a C struct](18-struct-layout.md) · [简体中文](../struct-layout.zh-CN.md). Compare 7-, 8- and 12-byte layouts and see how removing two bytes shifts the second record.
 - [Trace overlapping MQTT subscriptions](19-mqtt-routing.md) · [简体中文](../mqtt-routing.zh-CN.md). Toggle five subscriptions and compare matching filters, queued copies and outbound QoS.
 - [Read the same bytes as CBOR and MessagePack](20-binary-format.md) · [简体中文](../binary-format.zh-CN.md). Compare two interpretations of three bytes and find a map entry that disappears on JSON export.
+- [Why did two Protobuf readings of 105 turn into "ii"?](21-protobuf-len.md) · [简体中文](../protobuf-len.zh-CN.md). Compare packed and unpacked fields, then encode the same six bytes four ways with a sample schema.
+- [Why does 115200 baud turn into 57600 on an STM32F1?](22-uart-brr.md) · [简体中文](../uart-brr.zh-CN.md). Check the peripheral clock, compare two divider calculations and time nine bits of a 0x55 byte.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

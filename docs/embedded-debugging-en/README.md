@@ -59,5 +59,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does a new subscriber see online after I received offline?](55-mqtt-will.md) · [简体中文](../mqtt-will.zh-CN.md). Compare MQTT Will Retain with publication Retain, trace both exit paths and distinguish an empty message from no replay.
 - [Two floats both show 1. Did the device return the same four bytes?](56-float-precision.md) · [简体中文](../float-precision.zh-CN.md). Flip one bit, compare 13 patterns and check why entering 1.0 puts eight bytes in the send bar.
 - [Why does beta still change an NTC export marked B=table?](57-ntc-rt-table.md) · [简体中文](../ntc-rt-table.zh-CN.md). Test two input mistakes and compare every ADC entry in the exported C table.
+- [QCCOM counts five packets. Why does Preview show only four?](58-send-preview.md) · [简体中文](../send-preview.zh-CN.md). Find hidden bytes in multi-line UTF-8 input, compare serial and MQTT grouping and check a received byte stream.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

@@ -53,5 +53,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does QCCOM flag two CSV rows when no readings changed?](49-csv-keys.md) · [简体中文](../csv-keys.zh-CN.md). Switch the key column, follow duplicate bus names and check how a +1 mV total can hide a sensor mismatch.
 - [Why did the CAN event count rise while both temperatures stayed the same?](50-dbc-mux.md) · [简体中文](../dbc-mux.zh-CN.md). Replay ten multiplexed frames, trace each reading to its timestamp and check how missing samples affect the mean.
 - [Why does QCCOM show three rows when the timeout badge says two?](51-log-tags.md) · [简体中文](../log-tags.zh-CN.md). Replay split text and TX records across 60 views, then separate port 2 from port 20.
+- [Why does one ADDR= match become four after copying a serial log?](52-log-directions.md) · [简体中文](../log-directions.zh-CN.md). Preserve direction markers, compare whole rows with character selections and check how Echo TX affects imported records.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

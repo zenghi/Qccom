@@ -32,5 +32,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does a CubeMX search for one LED export four pins?](28-cubemx-pins.md) · [简体中文](../cubemx-pins.zh-CN.md). Follow one LED across three .ioc files and find three pin settings that change without changing the macros.
 - [Why is a header missing when QCCOM says “All present”?](29-project-paths.md) · [简体中文](../project-paths.zh-CN.md). Compare Keil and IAR manifests, trace the include paths and find two different values for the same macro.
 - [Can serial 17 and MQTT 27 both pass a QCCOM retest?](30-mqtt-retest.md) · [简体中文](../mqtt-retest.zh-CN.md). Try two offline templates and locate the first payload difference in bytes.
+- [A flat line at retry 257. Did the counter wrap?](31-retry-backoff.md) · [简体中文](../retry-backoff.zh-CN.md). Raise a 60-second limit to 61, check 300 rows and turn the single difference into two plot channels.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

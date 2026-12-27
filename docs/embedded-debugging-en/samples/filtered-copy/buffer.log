@@ -1,0 +1,4 @@
+2026-11-18 11:59:59.500 ## Opened log file three.log (3 lines)
+2026-11-18 12:00:00.000 RX cycle=1 start
+2026-11-18 12:00:00.900 TX poll
+2026-11-18 12:00:01.000 RX Cycle=1 done

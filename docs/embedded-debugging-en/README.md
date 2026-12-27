@@ -35,5 +35,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [A flat line at retry 257. Did the counter wrap?](31-retry-backoff.md) · [简体中文](../retry-backoff.zh-CN.md). Raise a 60-second limit to 61, check 300 rows and turn the single difference into two plot channels.
 - [Two channels, one trace. Where did y go?](32-plot-legend.md) · [简体中文](../plot-legend.zh-CN.md). Switch one log direction and compare the hidden channel in two CSV snapshots.
 - [Why does a 200 ms gap show up as +0 ms at midnight?](33-replay-clock.md) · [简体中文](../replay-clock.zh-CN.md). Compare timestamps, scheduled waits and byte progress across eight offline logs.
+- [Why does a 100 ms gap turn into one second after saving a filtered log?](34-filtered-copy.md) · [简体中文](../filtered-copy.zh-CN.md). Compare a selected row with the saved view and locate missing records offline.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

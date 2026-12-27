@@ -37,3 +37,5 @@ Set the lookup table range to −20 through 100 °C in steps of 1 °C. The gener
 This model uses the ADC reference voltage to power the divider. The ideal curves cross when **the NTC resistance equals Rs**. Here Rs equals R25. Changing the fixed resistor moves the crossing to a different temperature. On real boards, check the schematic, thermistor data, ADC input range and calibration before comparing the direction of change at two known temperatures.
 
 [QCCOM toolbox manual](../USER_GUIDE.md#toolbox) · [Match a serial plot to raw samples](https://www.zenghi.com/qccom-guides/lab/en/serial-plot/)
+
+[Why does a 4 V source read 3.2 V after adding a load?](26-adc-load.md)

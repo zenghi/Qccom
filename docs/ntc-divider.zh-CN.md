@@ -37,3 +37,5 @@
 本例假设分压电源就是 ADC 的参考电压。两条理想曲线在 **NTC 阻值等于 Rs** 时相交。本例的 Rs 恰好等于 R25，换一只固定电阻，交点温度也会改变。分析实板时先核对原理图、器件阻温表、ADC 输入量程和校准，再比较两个已知温度下的变化方向。
 
 [QCCOM 工具箱手册](USER_GUIDE.zh-CN.md#工具箱) · [如何在串口曲线上核对原始采样值](https://www.zenghi.com/qccom-guides/lab/serial-plot/)
+
+[给分压电路并联一只电阻，为什么 4 V 会读成 3.2 V？](adc-load.zh-CN.md)

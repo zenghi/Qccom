@@ -27,5 +27,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why can Auto reject a baud rate at 100% confidence?](23-autobaud.md) · [简体中文](../autobaud.zh-CN.md). Split the same seven bytes across reads and see when to select 14400 baud manually.
 - [Why does a 1 KiB array show up as 2048 in a QCCOM CSV?](24-firmware-size.md) · [简体中文](../firmware-size.zh-CN.md). Compare five linker maps to separate Flash, RAM and alignment padding.
 - [A symbol disappeared. Did the buffer leave RAM?](25-firmware-symbols.md) · [简体中文](../firmware-symbols.zh-CN.md). Tell a missing ELF symbol from a removed array and trace two changes across six GNU ld maps.
+- [Why does a 4 V source read 3.2 V with a 0% divider error?](26-adc-load.md) · [简体中文](../adc-load.zh-CN.md). Compare eight resistor pairs and use the same ADC code to test the effect of a 30 kΩ load.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="568" viewBox="0 0 1080 568" role="img" aria-labelledby="title desc">
+<title id="title">Two 15 kΩ resistors, with and without an external 30 kΩ load</title>
+<desc id="desc">The four-volt source divides to two volts without an extra load. A thirty-kilohm resistor in parallel with the lower resistor reduces the equivalent lower arm to ten kilohms, resulting in 1.6 volts.</desc>
+<rect width="1080" height="568" rx="18" fill="#091721"/>
+<g font-family="DejaVu Sans Mono, monospace" font-size="24" fill="#f0f6fa">
+<text x="45" y="53" font-weight="bold" fill="#8befd6">QCCOM · ADC</text>
+<text x="1036" y="53" text-anchor="end" fill="#b4cbd8">12 bit   /   3 V   /   0 … 4095</text>
+<path d="M44 81H1036 M540 106V535" stroke="#344659" stroke-width="2"/>
+<g fill="#b4cbd8" font-size="22"><text x="46" y="130">A · No load</text><text x="582" y="130">B · 30 kΩ load</text></g>
+<g fill="none" stroke="#b4cbd8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+<path d="M190 166V195 M190 247V332 M190 383V420 M190 289H450 M159 420H221 M168 430H212 M178 440H202"/>
+<path d="M725 166V195 M725 247V332 M725 383V420 M725 289H1000 M955 289V332 M955 383V420H725 M694 420H756 M703 430H747 M713 440H737"/>
+<rect x="172" y="195" width="36" height="52" rx="3"/>
+<rect x="172" y="331" width="36" height="52" rx="3"/>
+<rect x="707" y="195" width="36" height="52" rx="3"/>
+<rect x="707" y="331" width="36" height="52" rx="3"/>
+<rect x="937" y="331" width="36" height="52" rx="3" stroke="#ffcf89"/>
+</g>
+<g fill="#8befd6"><circle cx="190" cy="166" r="7"/><circle cx="725" cy="166" r="7"/><circle cx="190" cy="289" r="7"/><circle cx="450" cy="289" r="7"/></g>
+<g fill="#ffcf89"><circle cx="725" cy="289" r="7"/><circle cx="955" cy="289" r="7"/><circle cx="1000" cy="289" r="7"/><circle cx="725" cy="420" r="6"/></g>
+<g text-anchor="end"><text x="150" y="173">4 V</text><text x="686" y="173">4 V</text>
+<text x="150" y="230">15 kΩ</text><text x="150" y="366">15 kΩ</text><text x="686" y="230">15 kΩ</text><text x="686" y="366">15 kΩ</text>
+<text x="916" y="366" fill="#ffcf89">30 kΩ</text></g>
+<g font-weight="bold"><text x="258" y="268" fill="#8befd6">ADC  2.000 V</text><text x="789" y="268" fill="#ffcf89">ADC  1.600 V</text></g>
+<rect x="43" y="472" width="454" height="62" fill="#123d39" rx="12"/>
+<rect x="582" y="472" width="454" height="62" fill="#413225" rx="12"/>
+<g text-anchor="middle" font-weight="bold" font-size="24">
+<text x="270" y="511" fill="#8befd6">R₂  15 kΩ    raw 2730</text>
+<text x="809" y="511" fill="#ffcf89">R₂∥Rₗ  10 kΩ    raw 2184</text></g>
+</g></svg>

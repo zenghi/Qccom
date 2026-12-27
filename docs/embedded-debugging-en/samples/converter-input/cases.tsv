@@ -1,0 +1,49 @@
+view	RX	selection	routed_JSON	mode	field_JSON	result_HEX	original_HEX
+Text	A	none	"A"	Text	"A"	41	41
+Text	A	row	"A\n"	Text	"A\n"	41 0A	41
+Text	A	drag	"A"	Text	"A"	41	41
+Hex	A	none	"41"	Number	"41"	29	41
+Hex	A	row	"41 \n"	Hex	"41"	41	41
+Hex	A	drag	"41"	Number	"41"	29	41
+Hex	A	hex-space	"41 "	Hex	"41"	41	41
+Mixed	A	none	"A"	Text	"A"	41	41
+Mixed	A	row	"A   41 \n"	Text	"A   41 \n"	41 20 20 20 34 31 20 0A	41
+Mixed	A	drag	"A"	Text	"A"	41	41
+Mixed	A	hex-only	"41"	Number	"41"	29	41
+Mixed	A	hex-space	"41 "	Hex	"41"	41	41
+Text	Z	none	"Z"	Text	"Z"	5A	5A
+Text	Z	row	"Z\n"	Text	"Z\n"	5A 0A	5A
+Text	Z	drag	"Z"	Text	"Z"	5A	5A
+Hex	Z	none	"5A"	Text	"5A"	35 41	5A
+Hex	Z	row	"5A \n"	Hex	"5A"	5A	5A
+Hex	Z	drag	"5A"	Text	"5A"	35 41	5A
+Hex	Z	hex-space	"5A "	Hex	"5A"	5A	5A
+Mixed	Z	none	"Z"	Text	"Z"	5A	5A
+Mixed	Z	row	"Z   5A \n"	Text	"Z   5A \n"	5A 20 20 20 35 41 20 0A	5A
+Mixed	Z	drag	"Z"	Text	"Z"	5A	5A
+Mixed	Z	hex-only	"5A"	Text	"5A"	35 41	5A
+Mixed	Z	hex-space	"5A "	Hex	"5A"	5A	5A
+Text	OK	none	"OK"	Text	"OK"	4F 4B	4F 4B
+Text	OK	row	"OK\n"	Text	"OK\n"	4F 4B 0A	4F 4B
+Text	OK	drag	"OK"	Text	"OK"	4F 4B	4F 4B
+Hex	OK	none	"4F 4B"	Hex	"4F 4B"	4F 4B	4F 4B
+Hex	OK	row	"4F 4B \n"	Hex	"4F 4B"	4F 4B	4F 4B
+Hex	OK	drag	"4F 4B"	Hex	"4F 4B"	4F 4B	4F 4B
+Hex	OK	hex-space	"4F 4B "	Hex	"4F 4B"	4F 4B	4F 4B
+Mixed	OK	none	"OK"	Text	"OK"	4F 4B	4F 4B
+Mixed	OK	row	"OK   4F 4B \n"	Text	"OK   4F 4B \n"	4F 4B 20 20 20 34 46 20 34 42 20 0A	4F 4B
+Mixed	OK	drag	"OK"	Text	"OK"	4F 4B	4F 4B
+Mixed	OK	hex-only	"4F 4B"	Hex	"4F 4B"	4F 4B	4F 4B
+Mixed	OK	hex-space	"4F 4B "	Hex	"4F 4B"	4F 4B	4F 4B
+Text	41	none	"41"	Number	"41"	29	34 31
+Text	41	row	"41\n"	Number	"41"	29	34 31
+Text	41	drag	"41"	Number	"41"	29	34 31
+Hex	41	none	"34 31"	Hex	"34 31"	34 31	34 31
+Hex	41	row	"34 31 \n"	Hex	"34 31"	34 31	34 31
+Hex	41	drag	"34 31"	Hex	"34 31"	34 31	34 31
+Hex	41	hex-space	"34 31 "	Hex	"34 31"	34 31	34 31
+Mixed	41	none	"41"	Number	"41"	29	34 31
+Mixed	41	row	"41   34 31 \n"	Hex	"41   34 31"	41 34 31	34 31
+Mixed	41	drag	"41"	Number	"41"	29	34 31
+Mixed	41	hex-only	"34 31"	Hex	"34 31"	34 31	34 31
+Mixed	41	hex-space	"34 31 "	Hex	"34 31"	34 31	34 31

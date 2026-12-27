@@ -1,0 +1,9 @@
+Identical bytes for [n] and {24: n}: 104/256 (24..127)
+HEX          Base64    CBOR items      MessagePack
+81 18 2A     gRgq      [[42]]          {24: 42}
+81 18 17     gRgX      [[23]]          {24: 23}
+81 18 80     gRiA      [[128]]         {24: {}}
+81 18 CC 80  gRjMgA==  [[204], []]     {24: 128}
+81 18 FF     gRj/      [[255]]         {24: -1}
+Different keys, same JSON: {24: 42} and {'24': 42} -> {"24": 42}
+After key conversion: {24: 42, '24': 43} -> {"24": 43}

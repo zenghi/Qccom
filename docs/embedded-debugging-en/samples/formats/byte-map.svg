@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="320" viewBox="0 0 900 320" role="img" aria-labelledby="title desc">
+  <title id="title">81 18 2A in CBOR and MessagePack</title>
+  <desc id="desc">CBOR uses 18 2A for the value 42. In MessagePack, 18 is key 24 and only 2A belongs to the value 42.</desc>
+  <rect width="900" height="320" rx="16" fill="#101c2b"/>
+  <g font-family="DejaVu Sans Mono, monospace" text-anchor="middle">
+    <g fill="#a9bfd5" font-size="16">
+      <text x="30" y="39" text-anchor="start">OFFSET</text>
+      <text x="300" y="39">0</text><text x="530" y="39">1</text><text x="760" y="39">2</text>
+    </g>
+    <g fill="#f5f9ff" font-weight="bold" font-size="36">
+      <text x="300" y="92">81</text><text x="530" y="92">18</text><text x="760" y="92">2A</text>
+    </g>
+    <path d="M415 19V301M645 19V119M645 203V301" stroke="#67809b" stroke-dasharray="4 5"/>
+    <g fill="#253b52">
+      <rect x="190" y="120" width="220" height="76" rx="8"/>
+      <rect x="190" y="213" width="220" height="76" rx="8"/>
+    </g>
+    <g fill="#f4f8ff" font-size="20">
+      <text x="30" y="165" text-anchor="start" font-weight="bold">CBOR</text>
+      <text x="30" y="258" text-anchor="start" font-weight="bold">MessagePack</text>
+      <text x="300" y="165">array(1)</text><text x="300" y="258">map(1)</text>
+    </g>
+    <g fill="#abefdc">
+      <rect x="420" y="120" width="450" height="76" rx="8"/>
+      <rect x="650" y="213" width="220" height="76" rx="8"/>
+    </g>
+    <rect x="420" y="213" width="220" height="76" rx="8" fill="#ffda98"/>
+    <g fill="#102936" font-size="21" font-weight="bold">
+      <text x="645" y="153">uint 42</text>
+      <text x="530" y="258">key 24</text>
+      <text x="760" y="246">uint 42</text>
+    </g>
+    <g fill="#24574f" font-size="17">
+      <text x="645" y="179">1+2</text>
+      <text x="760" y="272">2+1</text>
+    </g>
+  </g>
+</svg>

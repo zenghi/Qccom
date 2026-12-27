@@ -1,0 +1,24 @@
+$timescale 1 ns $end
+$scope module testbench $end
+$var wire 1 ! line $end
+$var wire 4 " data [3:0] $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+0!
+b0000 "
+$end
+#10
+x!
+b10x0 "
+#20
+z!
+b10z0 "
+#30
+1!
+b11z0 "
+#40
+0!
+b1100 "
+#50

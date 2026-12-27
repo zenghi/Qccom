@@ -24,5 +24,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Read the same bytes as CBOR and MessagePack](20-binary-format.md) · [简体中文](../binary-format.zh-CN.md). Compare two interpretations of three bytes and find a map entry that disappears on JSON export.
 - [Why did two Protobuf readings of 105 turn into "ii"?](21-protobuf-len.md) · [简体中文](../protobuf-len.zh-CN.md). Compare packed and unpacked fields, then encode the same six bytes four ways with a sample schema.
 - [Why does 115200 baud turn into 57600 on an STM32F1?](22-uart-brr.md) · [简体中文](../uart-brr.zh-CN.md). Check the peripheral clock, compare two divider calculations and time nine bits of a 0x55 byte.
+- [Why can Auto reject a baud rate at 100% confidence?](23-autobaud.md) · [简体中文](../autobaud.zh-CN.md). Split the same seven bytes across reads and see when to select 14400 baud manually.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

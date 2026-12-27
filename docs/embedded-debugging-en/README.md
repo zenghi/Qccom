@@ -42,5 +42,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Two HEX tools, two bytes each. Which bytes?](38-hex-padding.md) · [简体中文](../hex-padding.zh-CN.md). Compare manual HEX grouping, make byte boundaries explicit and check the order of a Modbus RTU trailer.
 - [Why does a CSV temperature peak turn into a flat line?](39-csv-columns.md) · [简体中文](../csv-columns.zh-CN.md). Move one reading across the 200-row boundary and check the default plot and full-column mean.
 - [Why did a single OLED pixel move within an 18-byte array?](40-oled-bitmap.md) · [简体中文](../oled-bitmap.zh-CN.md). Compare four scan modes, bit order and inversion with two tiny PNGs and 32 reference arrays.
+- [Both addresses say 0x16. Where is 55 in the left BIN?](41-bin-alignment.md) · [简体中文](../bin-alignment.zh-CN.md). Move an insertion across a 16-byte row boundary and compare aligned reports with raw file offsets.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

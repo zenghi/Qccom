@@ -1,0 +1,35 @@
+input	ohms	bands	colors	represented_ohms
+4k7	4700	4	Yellow Violet Red Gold	4700
+4k7	4700	5	Yellow Violet Black Brown Brown	4700
+4.7 kΩ	4700	4	Yellow Violet Red Gold	4700
+4.7 kΩ	4700	5	Yellow Violet Black Brown Brown	4700
+4700	4700	4	Yellow Violet Red Gold	4700
+4700	4700	5	Yellow Violet Black Brown Brown	4700
+4R7	4.7	4	Yellow Violet Gold Gold	4.7
+4R7	4.7	5	Yellow Violet Black Silver Brown	4.7
+4K75	4750	4	Yellow Gray Red Gold	4800
+4K75	4750	5	Yellow Violet Green Brown Brown	4750
+4k74	4740	4	Yellow Violet Red Gold	4700
+4k74	4740	5	Yellow Violet Yellow Brown Brown	4740
+4M7	4700000	4	Yellow Violet Green Gold	4700000
+4M7	4700000	5	Yellow Violet Black Yellow Brown	4700000
+4m7	0.0047	4	-	-
+4m7	0.0047	5	-	-
+0R47	0.47	4	Yellow Violet Silver Gold	0.47
+0R47	0.47	5	-	-
+100m	0.1	4	Brown Black Silver Gold	0.1
+100m	0.1	5	-	-
+1e3	1000	4	Brown Black Red Gold	1000
+1e3	1000	5	Brown Black Black Brown Brown	1000
+9k99	9990	4	Brown Black Orange Gold	10000
+9k99	9990	5	White White White Brown Brown	9990
+4k701	4701	4	Yellow Violet Red Gold	4700
+4k701	4701	5	Yellow Violet Black Brown Brown	4700
+47R	47	4	Yellow Violet Black Gold	47
+47R	47	5	Yellow Violet Black Gold Brown	47
+1M	1000000	4	Brown Black Green Gold	1000000
+1M	1000000	5	Brown Black Black Yellow Brown	1000000
+4k704	4704	4	Yellow Violet Red Gold	4700
+4k704	4704	5	Yellow Violet Black Brown Brown	4700
+4k705	4705	4	Yellow Violet Red Gold	4700
+4k705	4705	5	Yellow Violet Brown Brown Brown	4710

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 515" width="1140" height="515" role="img" aria-labelledby="title desc">
+<title id="title">QCCOM · Keil and IAR missing path comparisons</title>
+<desc id="desc">Three manifests, four repair stages. Every final path count reaches zero, but omitting the Generated include directory still prevents GCC from finding lab_gain.h for Core/main.c.</desc>
+<rect width="1140" height="515" rx="18" fill="#081720"/>
+<g font-family="DejaVu Sans Mono,monospace" fill="#e9f3fa" text-anchor="middle" font-size="24">
+<text x="34" y="56" fill="#71efcc" font-size="30" text-anchor="start">QCCOM  /  Keil + IAR</text>
+<text x="1104" y="56" fill="#b6cadb" font-size="27" text-anchor="end">Core/main.c</text>
+<path d="M34 88H1106 M34 176H1106 M34 417H1106" stroke="#395265" stroke-width="2"/>
+<text x="130" y="125" fill="#b6cadb" font-size="22" text-anchor="middle">Project</text>
+<text x="130" y="154" fill="#b6cadb" font-size="22" text-anchor="middle">file stem</text>
+<text x="318" y="125" fill="#b6cadb" font-size="22" text-anchor="middle">Initial</text>
+<text x="318" y="154" fill="#b6cadb" font-size="22" text-anchor="middle">state</text>
+<text x="469" y="125" fill="#b6cadb" font-size="22" text-anchor="middle">Create</text>
+<text x="469" y="154" fill="#b6cadb" font-size="22" text-anchor="middle">Generated</text>
+<text x="636" y="125" fill="#b6cadb" font-size="22" text-anchor="middle">Restore</text>
+<text x="636" y="154" fill="#b6cadb" font-size="22" text-anchor="middle">scale.c</text>
+<text x="814" y="125" fill="#b6cadb" font-size="22" text-anchor="middle">Restore</text>
+<text x="814" y="154" fill="#b6cadb" font-size="22" text-anchor="middle">lab_gain.h</text>
+<text x="1004" y="125" fill="#b6cadb" font-size="22" text-anchor="middle">GCC</text>
+<text x="1004" y="154" fill="#b6cadb" font-size="22" text-anchor="middle">last step</text>
+<text x="36" y="233" fill="#e9f3fa" font-size="26" text-anchor="start">lab</text>
+<rect x="267" y="196" width="102" height="56" rx="10" fill="#322c29"/>
+<text x="318" y="235" fill="#ffca86" font-size="32" text-anchor="middle">2</text>
+<rect x="418" y="196" width="102" height="56" rx="10" fill="#322c29"/>
+<text x="469" y="235" fill="#ffca86" font-size="32" text-anchor="middle">1</text>
+<rect x="585" y="196" width="102" height="56" rx="10" fill="#103730"/>
+<text x="636" y="235" fill="#71efcc" font-size="32" text-anchor="middle">0</text>
+<rect x="763" y="196" width="102" height="56" rx="10" fill="#103730"/>
+<text x="814" y="235" fill="#71efcc" font-size="32" text-anchor="middle">0</text>
+<text x="1004" y="233" fill="#71efcc" font-size="25" text-anchor="middle">PASS</text>
+<text x="36" y="308" fill="#e9f3fa" font-size="26" text-anchor="start">listed</text>
+<rect x="267" y="271" width="102" height="56" rx="10" fill="#322c29"/>
+<text x="318" y="310" fill="#ffca86" font-size="32" text-anchor="middle">3</text>
+<rect x="418" y="271" width="102" height="56" rx="10" fill="#322c29"/>
+<text x="469" y="310" fill="#ffca86" font-size="32" text-anchor="middle">2</text>
+<rect x="585" y="271" width="102" height="56" rx="10" fill="#322c29"/>
+<text x="636" y="310" fill="#ffca86" font-size="32" text-anchor="middle">1</text>
+<rect x="763" y="271" width="102" height="56" rx="10" fill="#103730"/>
+<text x="814" y="310" fill="#71efcc" font-size="32" text-anchor="middle">0</text>
+<text x="1004" y="308" fill="#71efcc" font-size="25" text-anchor="middle">PASS</text>
+<text x="36" y="383" fill="#e9f3fa" font-size="26" text-anchor="start">no-include</text>
+<rect x="267" y="346" width="102" height="56" rx="10" fill="#322c29"/>
+<text x="318" y="385" fill="#ffca86" font-size="32" text-anchor="middle">2</text>
+<rect x="418" y="346" width="102" height="56" rx="10" fill="#322c29"/>
+<text x="469" y="385" fill="#ffca86" font-size="32" text-anchor="middle">2</text>
+<rect x="585" y="346" width="102" height="56" rx="10" fill="#322c29"/>
+<text x="636" y="385" fill="#ffca86" font-size="32" text-anchor="middle">1</text>
+<rect x="763" y="346" width="102" height="56" rx="10" fill="#103730"/>
+<text x="814" y="385" fill="#71efcc" font-size="32" text-anchor="middle">0</text>
+<text x="1004" y="383" fill="#ffca86" font-size="25" text-anchor="middle">MISSING .h</text>
+<text x="34" y="460" fill="#b6cadb" font-size="22" text-anchor="start">Numbers = missing paths in the project reader.</text>
+<text x="34" y="492" fill="#ffca86" font-size="22" text-anchor="start">Last row: lab_gain.h exists, but its directory is absent from -I.</text>
+</g></svg>

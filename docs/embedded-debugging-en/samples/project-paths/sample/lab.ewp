@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <configuration>
+    <name>Bench</name>
+    <settings><name>ICCARM</name><data>
+      <option><name>CCDefines</name><state>PIN_LAB=1</state></option>
+      <option><name>CCIncludePath2</name>
+        <state>$PROJ_DIR$\Core</state>
+        <state>$PROJ_DIR$\Generated</state>
+      </option>
+    </data></settings>
+  </configuration>
+  <group><name>Lab</name>
+    <file><name>$PROJ_DIR$\Core\main.c</name></file>
+    <file><name>$PROJ_DIR$\Core\filter.CPP</name></file>
+    <file><name>$PROJ_DIR$\Generated\scale.c</name></file>
+    <file><name>$PROJ_DIR$\Core\board.h</name></file>
+    <file><name>$PROJ_DIR$\Core\startup.s</name></file>
+  </group>
+</project>

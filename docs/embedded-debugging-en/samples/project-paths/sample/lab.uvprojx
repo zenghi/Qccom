@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Project>
+  <Targets><Target>
+    <TargetName>Bench</TargetName>
+    <TargetOption><TargetArmAds><Cads><VariousControls>
+      <Define>PIN_LAB=1</Define>
+      <IncludePath>Core;Generated</IncludePath>
+    </VariousControls></Cads></TargetArmAds></TargetOption>
+    <Groups><Group><GroupName>Lab</GroupName><Files>
+      <File><FilePath>Core\main.c</FilePath></File>
+      <File><FilePath>Core\filter.CPP</FilePath></File>
+      <File><FilePath>Generated\scale.c</FilePath></File>
+      <File><FilePath>Core\board.h</FilePath></File>
+      <File><FilePath>Core\startup.s</FilePath></File>
+    </Files></Group></Groups>
+  </Target></Targets>
+</Project>

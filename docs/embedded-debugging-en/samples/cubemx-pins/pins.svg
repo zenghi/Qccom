@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="540" viewBox="0 0 1080 540" role="img" aria-labelledby="title alt">
+<title id="title">QCCOM CubeMX pin table on board A</title>
+<desc id="alt">Searching for LED displays only PC13-TAMPER-RTC. The export still holds four pins. Only BUTTON and LED have user labels and generate pairs of definitions.</desc>
+<rect x="0" y="0" width="1080" height="540" rx="20" fill="#081923"/>
+<g font-family="DejaVu Sans Mono, monospace" font-size="23" fill="#eaf2f9">
+<text id="t1" x="44" y="56" font-size="27" fill="#84f3cf" font-weight="700">QCCOM  /  CubeMX</text>
+<text id="t2" x="808" y="56" font-size="26" fill="#aec7d9" font-weight="400">board-a.ioc</text>
+<path d="M44 82H1036" stroke="#36505f" stroke-width="2"/>
+<text id="t4" x="46" y="139" font-size="23" fill="#aec7d9" font-weight="400">Search</text>
+<rect x="166" y="100" width="245" height="58" rx="12" fill="#173844" stroke="#88dfca"/>
+<text id="t6" x="190" y="140" font-size="28" fill="#84f3cf" font-weight="700">LED</text>
+<text id="t7" x="449" y="139" font-size="25" fill="#84f3cf" font-weight="600">1 match</text>
+<text id="t8" x="652" y="139" font-size="23" fill="#aec7d9" font-weight="400">CSV</text>
+<text id="t9" x="732" y="139" font-size="25" fill="#ffcb86" font-weight="600">4 pins</text>
+<text id="t10" x="44" y="213" font-size="22" fill="#aec7d9" font-weight="400">Pin</text>
+<text id="t11" x="342" y="213" font-size="22" fill="#aec7d9" font-weight="400">Signal</text>
+<text id="t12" x="584" y="213" font-size="22" fill="#aec7d9" font-weight="400">Label</text>
+<text id="t13" x="802" y="213" font-size="22" fill="#aec7d9" font-weight="400">#define</text>
+<text id="t14" x="44" y="258" font-size="23" fill="#eaf2f9" font-weight="400">PA2</text>
+<text id="t15" x="342" y="258" font-size="23" fill="#eaf2f9" font-weight="400">USART2_TX</text>
+<text id="t16" x="584" y="258" font-size="23" fill="#eaf2f9" font-weight="400">—</text>
+<text id="t17" x="802" y="258" font-size="23" fill="#aec7d9" font-weight="400">—</text>
+<text id="t18" x="44" y="315" font-size="23" fill="#eaf2f9" font-weight="400">PA3</text>
+<text id="t19" x="342" y="315" font-size="23" fill="#eaf2f9" font-weight="400">USART2_RX</text>
+<text id="t20" x="584" y="315" font-size="23" fill="#eaf2f9" font-weight="400">—</text>
+<text id="t21" x="802" y="315" font-size="23" fill="#aec7d9" font-weight="400">—</text>
+<text id="t22" x="44" y="372" font-size="23" fill="#eaf2f9" font-weight="400">PB6</text>
+<text id="t23" x="342" y="372" font-size="23" fill="#eaf2f9" font-weight="400">GPIO_Input</text>
+<text id="t24" x="584" y="372" font-size="23" fill="#eaf2f9" font-weight="400">BUTTON</text>
+<text id="t25" x="802" y="372" font-size="23" fill="#ffcb86" font-weight="400">2 lines</text>
+<rect x="29" y="395" width="1022" height="51" rx="9" fill="#153f40"/>
+<text id="t27" x="44" y="429" font-size="23" fill="#84f3cf" font-weight="400">PC13-TAMPER-RTC</text>
+<text id="t28" x="342" y="429" font-size="23" fill="#84f3cf" font-weight="400">GPIO_Output</text>
+<text id="t29" x="584" y="429" font-size="23" fill="#84f3cf" font-weight="400">LED</text>
+<text id="t30" x="802" y="429" font-size="23" fill="#ffcb86" font-weight="400">2 lines</text>
+<path d="M44 470H1036" stroke="#36505f" stroke-width="2"/>
+<text id="t32" x="45" y="512" font-size="23" fill="#ffcb86" font-weight="600">4 pins</text>
+<text id="t33" x="327" y="512" font-size="23" fill="#ffcb86" font-weight="600">2 labels</text>
+<text id="t34" x="692" y="512" font-size="23" fill="#ffcb86" font-weight="600">4 macro lines</text>
+</g></svg>

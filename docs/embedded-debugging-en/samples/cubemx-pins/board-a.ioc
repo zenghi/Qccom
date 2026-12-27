@@ -1,0 +1,22 @@
+# Synthetic pin list for the QCCOM CubeMX pin table only.
+Mcu.Name=STM32F103C(8-B)Tx
+Mcu.UserName=STM32F103C8Tx
+Mcu.Package=LQFP48
+ProjectManager.ProjectName=board_a
+Mcu.Pin0=PC13-TAMPER-RTC
+Mcu.Pin1=PA3
+Mcu.Pin2=VP_SYS_VS_Systick
+Mcu.Pin3=PB6
+Mcu.Pin4=PA2
+Mcu.PinsNb=5
+PC13-TAMPER-RTC.Signal=GPIO_Output
+PC13-TAMPER-RTC.GPIO_Label=LED
+PC13-TAMPER-RTC.GPIO_Speed=GPIO_SPEED_FREQ_LOW
+PA3.Signal=USART2_RX
+PA3.Mode=Asynchronous
+VP_SYS_VS_Systick.Signal=SYS_VS_Systick
+PB6.Signal=GPIO_Input
+PB6.GPIO_Label=BUTTON
+PB6.GPIO_PuPd=GPIO_PULLUP
+PA2.Signal=USART2_TX
+PA2.Mode=Asynchronous

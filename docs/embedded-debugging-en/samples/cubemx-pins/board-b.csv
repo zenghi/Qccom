@@ -1,0 +1,5 @@
+Pin,Signal,Label,Mode,Pull,Speed
+PA2,USART2_TX,,Asynchronous,,
+PA3,USART2_RX,,Asynchronous,,
+PA5,GPIO_Output,LED,,,GPIO_SPEED_FREQ_LOW
+PB6,GPIO_Input,BUTTON,,GPIO_PULLUP,

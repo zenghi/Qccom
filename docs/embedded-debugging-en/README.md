@@ -29,5 +29,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [A symbol disappeared. Did the buffer leave RAM?](25-firmware-symbols.md) · [简体中文](../firmware-symbols.zh-CN.md). Tell a missing ELF symbol from a removed array and trace two changes across six GNU ld maps.
 - [Why does a 4 V source read 3.2 V with a 0% divider error?](26-adc-load.md) · [简体中文](../adc-load.zh-CN.md). Compare eight resistor pairs and use the same ADC code to test the effect of a 30 kΩ load.
 - [Can a scope range of 1.5 V to 1.5 V hide ripple?](27-pwm-ripple.md) · [简体中文](../pwm-ripple.zh-CN.md). Follow a filtered PWM signal from the solver to the stored trace and the CH2 label.
+- [Why does a CubeMX search for one LED export four pins?](28-cubemx-pins.md) · [简体中文](../cubemx-pins.zh-CN.md). Follow one LED across three .ioc files and find three pin settings that change without changing the macros.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

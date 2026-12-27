@@ -34,5 +34,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Can serial 17 and MQTT 27 both pass a QCCOM retest?](30-mqtt-retest.md) · [简体中文](../mqtt-retest.zh-CN.md). Try two offline templates and locate the first payload difference in bytes.
 - [A flat line at retry 257. Did the counter wrap?](31-retry-backoff.md) · [简体中文](../retry-backoff.zh-CN.md). Raise a 60-second limit to 61, check 300 rows and turn the single difference into two plot channels.
 - [Two channels, one trace. Where did y go?](32-plot-legend.md) · [简体中文](../plot-legend.zh-CN.md). Switch one log direction and compare the hidden channel in two CSV snapshots.
+- [Why does a 200 ms gap show up as +0 ms at midnight?](33-replay-clock.md) · [简体中文](../replay-clock.zh-CN.md). Compare timestamps, scheduled waits and byte progress across eight offline logs.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

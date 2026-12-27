@@ -1,0 +1,8 @@
+<134>Dec 27 16:00:00 node-7 sensor[42]: READY
+<131>Dec 27 16:00:00 node-7 sensor[42]: READY
+<134>1 2026-12-27T08:00:00Z node-7 sensor 42 SAMPLE - READY
+<131>1 2026-12-27T08:00:00Z node-7 sensor 42 SAMPLE [sample@32473 port="2"] READY
+<14>sensor[42]: READY
+<134>1 2026-12-27T08:00:00Z - - - - - READY
+<134>1 2026-12-27T08:00:00Z node-7 sensor 42 SAMPLE - 传感器就绪
+sensor[42]: READY

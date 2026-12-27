@@ -45,5 +45,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Both addresses say 0x16. Where is 55 in the left BIN?](41-bin-alignment.md) · [简体中文](../bin-alignment.zh-CN.md). Move an insertion across a 16-byte row boundary and compare aligned reports with raw file offsets.
 - [Why does 4K75 read as 4.8 kΩ with four bands?](42-resistor-bands.md) · [简体中文](../resistor-bands.zh-CN.md). Decode the stripes and compare one reading with both tolerance intervals.
 - [Why does a change from 0x25 to 0xA5 show no field changes?](43-svd-fields.md) · [简体中文](../svd-fields.zh-CN.md). Flip unnamed bits and compare two register dumps with a small fictional SVD.
+- [Two Syslog errors, three rows after filtering. Why?](44-syslog-filter.md) · [简体中文](../syslog-filter.zh-CN.md). Compare level and text filters on eight records, including a message without a priority prefix.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

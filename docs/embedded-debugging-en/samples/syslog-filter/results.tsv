@@ -1,0 +1,9 @@
+facility	severity	host	app	text
+16	INFO	node-7	sensor	READY
+16	ERR	node-7	sensor	READY
+16	INFO	node-7	sensor	READY
+16	ERR	node-7	sensor	READY
+1	INFO	192.0.2.7	sensor	READY
+16	INFO	192.0.2.7		READY
+16	INFO	node-7	sensor	传感器就绪
+-	-	192.0.2.7		sensor[42]: READY

@@ -17,7 +17,11 @@ pub(super) fn spec(read_only: bool) -> Vec<Value> {
     );
     tool(
         "read_file",
-        "Read up to 200 lines from the latest draft or tracked file. Copy exact lines, excluding header, to edit_file.",
+        if read_only {
+            "Read up to 200 lines of a tracked file or existing draft. Cite the relative path and line range as evidence."
+        } else {
+            "Read up to 200 lines from the latest draft or tracked file. Copy exact lines, excluding header, to edit_file."
+        },
         json!({
           "path":path,"start":{"type":"integer","minimum":1,"description":"First line, default 1"},"lines":{"type":"integer","minimum":1,"maximum":200}
         }),
@@ -36,10 +40,12 @@ pub(super) fn spec(read_only: bool) -> Vec<Value> {
         &[],
     );
     if !read_only {
+        let line = json!({"type":"integer","minimum":1,"description":"Optional 1-based line where before starts. Use for repeated text. Exact match still required."});
         tool(
             "edit_file",
-            "Propose one unique replacement in the latest version after read_file. Exact text including indentation, no redactions. Empty after removes the matching block. No disk writes.",
-            json!({"path":path,"before":text,"after":text}),
+            "Draft exact replacements in one file after read_file. Preserve indentation. Empty after removes text. Use also for up to seven additional non-overlapping blocks in the same pre-edit version. All succeed or none do. Never edit redactions. No disk writes.",
+            json!({"path":path,"before":text,"after":text,"start_line":line,
+                "also":{"type":"array","maxItems":7,"items":{"type":"object","properties":{"before":text,"after":text,"start_line":line},"required":["before","after"],"additionalProperties":false}}}),
             &["path", "before", "after"],
         );
         tool(
@@ -119,9 +125,9 @@ const COMPILE: Step = ("cmake", &["--build", "build"]);
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 impl Verification {
-    const ALL: [Self; 9] = [Self::Check, Self::Test, Self::Build, Self::CTest, Self::Make, Self::Ninja, Self::Python, Self::Node, Self::Go];
+    pub(super) const ALL: [Self; 9] = [Self::Check, Self::Test, Self::Build, Self::CTest, Self::Make, Self::Ninja, Self::Python, Self::Node, Self::Go];
 
-    fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         match self {
             Self::Check => "cargo_check",
             Self::Test => "cargo_test",
@@ -165,7 +171,7 @@ impl Verification {
         }
     }
 
-    fn supports(self, ws: &Workspace) -> bool {
+    pub(super) fn supports(self, ws: &Workspace) -> bool {
         match self {
             Self::Check | Self::Test => ws.has_input("Cargo.toml"),
             Self::Build | Self::CTest => ws.has_input("CMakeLists.txt"),
@@ -195,7 +201,7 @@ impl Verification {
             .to_string()
     }
 
-    pub(super) fn execute(self, ws: &Workspace, temp: &Path, cancel: Arc<AtomicBool>) -> Result<String, String> {
+    pub(super) fn execute(self, ws: &Workspace, temp: &Path, cancel: Arc<AtomicBool>, attempt: Option<&mut super::repair::Attempt>) -> Result<String, String> {
         if !self.supports(ws) {
             return Err(format!("当前工程未检测到对应的构建文件 · {}", self.key()));
         }
@@ -208,6 +214,9 @@ impl Verification {
                 Ok::<_, String>((path, args))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some(attempt) = attempt {
+            attempt.check(ws, temp, &steps, &cancel)?;
+        }
         let mut out = String::new();
         for (program, args) in steps {
             out = desktop::agent_step(&program, args, temp, &ws.root, cancel.clone())?;
@@ -220,6 +229,19 @@ impl Verification {
 
     fn empty_run(self, output: &str) -> bool {
         match self {
+            Self::Test => {
+                // Cargo may print a separate empty doc-test suite after unit
+                // tests. Count all harness summaries before judging the run.
+                let mut summaries = output
+                    .lines()
+                    .filter_map(|l| {
+                        let line = l.trim().strip_prefix("test result: ok. ")?;
+                        let (n, _) = line.split_once(" passed;")?;
+                        n.parse::<usize>().ok()
+                    })
+                    .peekable();
+                summaries.peek().is_some() && summaries.all(|n| n == 0)
+            }
             Self::Python => output.lines().any(|l| l.trim().starts_with("Ran 0 tests ")),
             Self::Node => output.lines().any(|l| l.trim() == "# tests 0"),
             Self::Go => output.contains("[no test files]") && !output.lines().any(|l| l.starts_with("ok ") || l.starts_with("ok\t")),
@@ -257,6 +279,9 @@ struct Edit {
     path: String,
     before: String,
     after: String,
+    start_line: Option<usize>,
+    #[serde(default)]
+    also: Vec<workspace::Replacement>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -271,12 +296,17 @@ struct Outline {
 }
 
 fn editable(text: &str) -> Result<(), String> {
-    if text.contains("[已隐藏]") || text.contains("[脱敏内容过长") || text.chars().any(|v| matches!(v,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')) {
+    if text.contains("[已隐藏]")
+        || text.contains("[脱敏内容过长")
+        || text.contains("[脱敏结果过长")
+        || text.contains("[内容已截断]")
+        || text.chars().any(|v| matches!(v,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    {
         return Err("Do not edit redacted content or inject directional controls.".to_owned());
     }
     Ok(())
 }
-pub(super) fn run(ws: &mut Workspace, c: &Call, approved: Option<Verification>, cancel: Arc<AtomicBool>) -> Result<String, String> {
+pub(super) fn run(ws: &mut Workspace, c: &Call, approved: Option<Verification>, cancel: Arc<AtomicBool>, attempt: Option<&mut super::repair::Attempt>) -> Result<String, String> {
     ws.check_revision()?;
     match c.name.as_str() {
         "detect_build" if c.args == json!({}) => Ok(Verification::detect(ws)),
@@ -285,7 +315,7 @@ pub(super) fn run(ws: &mut Workspace, c: &Call, approved: Option<Verification>, 
             if approved.as_ref() != Some(&command) {
                 return Err("没有本次验证授权".into());
             }
-            ws.verify(command, cancel)
+            ws.verify_guarded(command, cancel, attempt)
         }
         "read_file" => {
             let arg: Read = parse(&c.args)?;
@@ -337,14 +367,27 @@ pub(super) fn run(ws: &mut Workspace, c: &Call, approved: Option<Verification>, 
         }
         "edit_file" => {
             let arg: Edit = parse(&c.args)?;
-            editable(&arg.before)?;
-            editable(&arg.after)?;
-            ws.edit(&arg.path, &arg.before, &arg.after)
+            let mut edits = arg.also;
+            edits.insert(
+                0,
+                workspace::Replacement {
+                    before: arg.before,
+                    after: arg.after,
+                    start_line: arg.start_line,
+                },
+            );
+            for edit in &edits {
+                editable(&edit.before)?;
+                editable(&edit.after)?;
+            }
+            let output = ws.edit_blocks(&arg.path, &edits)?;
+            Ok(super::repair::draft_feedback(ws, &arg.path, output, &cancel))
         }
         "create_file" => {
             let arg: Create = parse(&c.args)?;
             editable(&arg.content)?;
-            ws.create(&arg.path, &arg.content)
+            let output = ws.create(&arg.path, &arg.content)?;
+            Ok(super::repair::draft_feedback(ws, &arg.path, output, &cancel))
         }
         "rank_sources" | "list_files" | "search_code" | "git_history" | "git_changes" => explore::run(ws, &c.name, &c.args, &cancel),
         _ => Err("Unsupported tool".into()),
@@ -403,20 +446,24 @@ mod verification_tests {
             name: "detect_build".into(),
             args: json!({}),
         };
-        let output = run(&mut ws, &detect, None, cancel.clone()).unwrap();
+        let output = run(&mut ws, &detect, None, cancel.clone(), None).unwrap();
         for key in ["make_build", "ninja_build", "cmake_build", "cmake_test", "go_test", "python_unittest", "node_test"] {
             assert!(output.contains(key), "{key}");
         }
         assert!(!output.contains("cargo_test"));
         assert!(!output.contains("sensitive-custom-content"));
         assert!(!output.contains(&root.display().to_string()));
-        assert!(run(&mut ws, &call("go_test"), None, cancel.clone()).unwrap_err().contains("授权"));
-        assert!(run(&mut ws, &call("make_build"), Some(Verification::Ninja), cancel).unwrap_err().contains("授权"));
+        assert!(run(&mut ws, &call("go_test"), None, cancel.clone(), None).unwrap_err().contains("授权"));
+        assert!(run(&mut ws, &call("make_build"), Some(Verification::Ninja), cancel, None).unwrap_err().contains("授权"));
         assert!(ws.inspect("CMakeLists.txt").is_err());
     }
 
     #[test]
     fn empty_test_suites_are_not_evidence() {
+        let empty = "test result: ok. 0 passed; 0 failed; 2 ignored";
+        assert!(Verification::Test.empty_run(empty));
+        assert!(!Verification::Test.empty_run(&format!("test result: ok. 1 passed; 0 failed\n{empty}")));
+        assert!(!Verification::Test.empty_run(&format!("{empty}\ntest result: ok. 3 passed; 0 failed")));
         assert!(Verification::Python.empty_run("Ran 0 tests in 0.001s"));
         assert!(Verification::Node.empty_run("TAP version 13\n# tests 0\n"));
         assert!(Verification::Go.empty_run("?\tmod/a\t[no test files]"));

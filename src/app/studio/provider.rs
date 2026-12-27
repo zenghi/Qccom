@@ -2,10 +2,14 @@
 //! are added behind the user's back. Credentials stay bound to the configured origin.
 mod accounts;
 pub(super) mod agent;
+pub(super) mod pilot;
+mod stream;
 use super::*;
 pub(super) use accounts::Accounts;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read};
+#[cfg(test)]
+use std::io::BufRead;
+use std::io::{BufReader, Read};
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize, Default)]
 pub(crate) enum Wire {
     #[default]
@@ -170,8 +174,12 @@ impl Profile {
             }
         };
         let base = self.base.trim_end_matches('/');
-        let root = ["/chat/completions", "/responses", "/messages"].iter().find_map(|s| base.strip_suffix(s)).unwrap_or(base);
-        format!("{root}{suffix}")
+        // Normalize the path only. A valid host may itself be named
+        // "responses", "messages" or "models". Never trim the authority.
+        let Some((scheme, rest)) = base.split_once("://") else { return format!("{base}{suffix}") };
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let root = ["/chat/completions", "/responses", "/messages", "/models"].iter().find_map(|s| path.strip_suffix(s)).unwrap_or(path);
+        format!("{scheme}://{authority}{root}{suffix}")
     }
     pub(super) fn body(&self, prompt: &str) -> Value {
         let model = self.model.trim();
@@ -206,7 +214,10 @@ impl Profile {
         }
         Ok(req)
     }
-    pub fn perform(&self, prompt: &str, list: bool, probe: Option<Probe>, usage: &mut Usage, mut emit: impl FnMut(String) -> bool) -> Result<Vec<String>, String> {
+    pub fn perform(&self, prompt: &str, list: bool, probe: Option<Probe>, usage: &mut Usage, emit: impl FnMut(String) -> bool) -> Result<Vec<String>, String> {
+        self.perform_checked(prompt, list, probe, usage, emit).map_err(|e| e.message)
+    }
+    pub(super) fn perform_checked(&self, prompt: &str, list: bool, probe: Option<Probe>, usage: &mut Usage, mut emit: impl FnMut(String) -> bool) -> Result<Vec<String>, RequestError> {
         self.validate(list)?;
         let req = self.connection(list)?;
         let res = if list {
@@ -219,58 +230,19 @@ impl Profile {
             req.send_string(&b.to_string())
         };
         let res = checked_response(res)?;
-        let stream = res.header("Content-Type").is_some_and(|s| s.starts_with("text/event-stream"));
-        // Tool probes explicitly request one non-streaming no-op. Some
-        // gateways ignore stream=false and always send assistant text as SSE.
-        // A completed text stream cannot attest a structured tool call.
-        if probe == Some(Probe::Tool) && stream {
-            return Err(t("服务返回了流式内容，未确认结构化工具调用").into());
-        }
-        if probe == Some(Probe::Stream) && !stream {
-            return Err(t("服务返回了普通响应，未确认流式支持").into());
-        }
+        let stream = res.header("Content-Type").is_some_and(stream::event_stream);
         let mut reader = BufReader::new(res.into_reader().take(4 * 1024 * 1024 + 1));
         if !list && stream {
-            let mut bytes = 0;
-            let mut finished = false;
-            for line in reader.lines() {
-                let line = line.map_err(|_| "读取流式响应失败")?;
-                let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
-                if data == "[DONE]" {
-                    finished = true;
-                    break;
-                }
-                let v: Value = serde_json::from_str(data).map_err(|_| "模型返回的事件格式无效")?;
-                usage.read(&v);
-                if v.get("error").is_some_and(|v| !v.is_null())
-                    || matches!(v.pointer("/choices/0/finish_reason").and_then(Value::as_str), Some("length" | "content_filter"))
-                    || matches!(v.pointer("/delta/stop_reason").and_then(Value::as_str), Some("max_tokens" | "refusal"))
-                    || matches!(v["type"].as_str(), Some("error" | "response.failed" | "response.incomplete"))
-                {
-                    return Err(t("服务端中断了回复").into());
-                }
-                if matches!(v["type"].as_str(), Some("message_stop" | "response.completed")) {
-                    finished = true;
-                    break;
-                }
-                let text = v
-                    .pointer("/choices/0/delta/content")
-                    .or_else(|| v.pointer("/delta/text"))
-                    .or_else(|| if v["type"] == "response.output_text.delta" { v.get("delta") } else { None })
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if !text.is_empty() {
-                    bytes += text.len();
-                    if bytes > 256 * 1024 {
-                        return Err(t("响应超过 256 KiB").into());
-                    }
-                    if !emit(text.into()) {
-                        return Err(t("已取消").into());
-                    }
-                }
+            // A gateway can report a temporary error in a 200 envelope.
+            // Only a completed text reply proves a mismatch. Probe text is
+            // never delivered to chat or interpreted as a tool invocation.
+            if probe == Some(Probe::Tool) {
+                stream::receive(&mut reader, usage, |_| true)?;
+                return Err(RequestError::unsupported(t("服务返回了流式内容，未确认结构化工具调用")));
             }
-            if bytes == 0 || !finished {
-                return Err(t("回复不完整，可关闭流式输出后重试").into());
+            stream::receive(&mut reader, usage, &mut emit)?;
+            if reader.get_ref().limit() == 0 && reader.buffer().is_empty() {
+                return Err(t("响应过大").into());
             }
         } else {
             let mut bytes = Vec::new();
@@ -288,34 +260,41 @@ impl Profile {
             }
             usage.read(&data);
             if probe == Some(Probe::Tool) {
-                return if confirms_probe(&data, self.provider().3) {
-                    Ok(Vec::new())
+                let wire = self.provider().3;
+                if agent::Reply::confirms_probe(&data, wire) {
+                    return Ok(Vec::new());
+                }
+                let response = match wire {
+                    Chat => data.pointer("/choices/0/message").is_some_and(Value::is_object),
+                    Messages => data["content"].as_array().is_some_and(|a| !a.is_empty()),
+                    Responses => data["output"].as_array().is_some_and(|a| !a.is_empty()),
+                };
+                return if response {
+                    Err(RequestError::unsupported(t("服务未返回指定的结构化工具调用")))
                 } else {
-                    Err(t("服务未返回指定的结构化工具调用").into())
+                    Err(t("回复不完整，未采纳任何操作").into())
                 };
             }
             if list {
-                let names: Vec<_> = data["data"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v["id"].as_str())
-                    .filter(|s| !s.trim().is_empty() && s.len() <= 160 && !s.chars().any(char::is_control) && (self.key.is_empty() || !s.contains(&self.key)))
-                    .take(1024)
-                    .map(str::to_owned)
-                    .collect();
+                let names = listed_models(&data, &self.key);
                 if names.is_empty() {
                     return Err(t("服务没有提供模型列表，可手填部署 ID").into());
                 }
                 return Ok(names);
             }
             let text = match self.provider().3 {
-                Chat => data.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").to_owned(),
+                Chat => {
+                    let content = &data["choices"][0]["message"]["content"];
+                    content.as_str().map(str::to_owned).unwrap_or_else(|| texts(content))
+                }
                 Messages => texts(&data["content"]),
                 Responses => data["output"].as_array().into_iter().flatten().map(|v| texts(&v["content"])).collect::<String>(),
             };
-            if text.is_empty() || text.len() > 256 * 1024 {
+            if text.trim().is_empty() || text.len() > 256 * 1024 {
                 return Err(t("回复为空或超过 256 KiB").into());
+            }
+            if probe == Some(Probe::Stream) {
+                return Err(RequestError::unsupported(t("服务返回了普通响应，未确认流式支持")));
             }
             if !emit(text) {
                 return Err(t("已取消").into());
@@ -324,12 +303,56 @@ impl Profile {
         Ok(Vec::new())
     }
 }
+/// Only an actual capability mismatch changes feature availability.
+/// Authentication, network and rate-limit problems leave the last
+/// completed probe intact and are never automatically retried.
+#[derive(Debug)]
+pub(super) struct RequestError {
+    pub message: String,
+    pub incompatible: bool,
+}
+impl RequestError {
+    fn unsupported(reason: &str) -> Self {
+        Self {
+            message: reason.into(),
+            incompatible: true,
+        }
+    }
+}
+impl From<String> for RequestError {
+    fn from(message: String) -> Self {
+        Self { message, incompatible: false }
+    }
+}
+impl From<&str> for RequestError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+fn retry_seconds(header: &str) -> Option<u32> {
+    let s = header.trim();
+    if s.len() > 5 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok().filter(|n| (1..=86_400).contains(n))
+}
+
 fn checked_response(res: Result<ureq::Response, ureq::Error>) -> Result<ureq::Response, String> {
     match res {
         Ok(r) if (200..300).contains(&r.status()) => Ok(r),
         Ok(r) | Err(ureq::Error::Status(_, r)) => {
+            // Only display bounded delay values. Never echo gateway bodies,
+            // arbitrary headers or a redirect. No request is retried here.
+            if matches!(r.status(), 429 | 503) {
+                if let Some(delay) = r.header("Retry-After").and_then(retry_seconds) {
+                    let reason = if r.status() == 429 { t("服务限流") } else { t("服务暂不可用") };
+                    return Err(format!("HTTP {} · {reason} · {}", r.status(), crate::i18n::tf("{} 秒后可手动重试", &[&delay])));
+                }
+            }
             let msg = match r.status() {
                 401 | 403 => "密钥或账户权限无效，请检查模型权限",
+                413 => "请求过大，请缩短正文或减少附件后重试",
                 429 => "限流或余额不足，请稍后手动重试",
                 408 | 504 => "模型请求超时，请稍后重试",
                 300..=399 => "服务返回重定向，已阻止转发鉴权信息",
@@ -343,13 +366,88 @@ fn checked_response(res: Result<ureq::Response, ureq::Error>) -> Result<ureq::Re
         Err(_) => Err(t("无法连接模型服务，请检查网络、代理和证书").into()),
     }
 }
+/// Preserve the deployment's exact ID, including case and version. A
+/// display name on a standard OpenAI item is not an addressable model.
+fn listed_models(data: &Value, key: &str) -> Vec<String> {
+    let (items, native) = if let Some(items) = data["data"].as_array() {
+        (items, false)
+    } else if let Some(items) = data["models"].as_array() {
+        (items, true)
+    } else if let Some(items) = data.as_array() {
+        (items, false)
+    } else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    items
+        .iter()
+        .filter_map(|v| {
+            v.as_str()
+                .or_else(|| v.get("id")?.as_str())
+                .or_else(|| if native { v.get("model").or_else(|| v.get("name"))?.as_str() } else { None })
+        })
+        .filter(|id| valid_deployment(id, key) && seen.insert(*id))
+        .take(1024)
+        .map(str::to_owned)
+        .collect()
+}
+pub(super) fn valid_deployment(id: &str, key: &str) -> bool {
+    !id.is_empty()
+        && id.trim() == id
+        && id.chars().take(257).count() <= 256
+        && !id.chars().any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200b}'|'\u{feff}'))
+        && (key.is_empty() || !id.contains(key))
+}
 fn texts(v: &Value) -> String {
-    v.as_array().into_iter().flatten().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n")
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| matches!(x["type"].as_str(), None | Some("text" | "output_text")))
+        .filter_map(|x| x["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_discovery_preserves_served_ids_filters_spoofing_and_deduplicates_before_limit() {
+        let key = "mock-key";
+        for value in [
+            json!({"data":[{"id":"Ling-3.3-flash","display_name":"wrong"},{"name":"wrong"},"edge:q4"]}),
+            json!({"models":[{"model":"Ling-3.3-flash","name":"wrong"},{"name":"edge:q4"}]}),
+            json!(["Ling-3.3-flash",{"id":"edge:q4"},"mock-key-fake","gpt-\u{202e}4","  ","x\n","edge:q4"]),
+        ] {
+            assert_eq!(listed_models(&value, key), ["Ling-3.3-flash", "edge:q4"]);
+        }
+        let mut ids = vec![json!("same"); 1040];
+        ids.push(json!("last"));
+        assert_eq!(listed_models(&Value::Array(ids), key), ["same", "last"]);
+        assert!(listed_models(&json!({"other":[{"id":"absent"}]}), key).is_empty());
+    }
+    #[test]
+    fn canonical_api_paths_never_change_the_authority_even_for_single_label_services() {
+        for (wire, path) in [(Chat, "/chat/completions"), (Messages, "/messages"), (Responses, "/responses")] {
+            for host in [
+                "https://responses",
+                "https://messages",
+                "https://models",
+                "https://models:8833",
+                "http://[::1]:8080",
+                "http://localhost:1234",
+            ] {
+                for root in ["", "/v1", "/custom/inference/v1"] {
+                    for tail in ["", "/", "/models", "/messages/", "/responses", "/chat/completions/"] {
+                        let p = Profile::custom(wire, format!("{host}{root}{tail}"), "fixture".into(), "fake-key".into());
+                        p.validate(false).unwrap();
+                        assert_eq!(p.endpoint(false), format!("{host}{root}{path}"));
+                        assert_eq!(p.endpoint(true), format!("{host}{root}/models"));
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn no_cross_origin_credentials() {
         for i in 0..PROVIDERS.len() {
@@ -489,6 +587,7 @@ pub(super) enum Probe {
     Tool,
 }
 fn add_probe(b: &mut Value, wire: Wire) {
+    b["stream"] = json!(false);
     let schema = json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
     let func = json!({"name":"qccom_ping","description":"Report compatibility only. No side effects.","parameters":schema});
     match wire {
@@ -508,34 +607,34 @@ fn add_probe(b: &mut Value, wire: Wire) {
         }
     }
 }
-fn confirms_probe(v: &Value, wire: Wire) -> bool {
-    match wire {
-        Chat => v.pointer("/choices/0/message/tool_calls/0/function/name").is_some_and(|v| v == "qccom_ping"),
-        Responses => v["output"].as_array().is_some_and(|a| a.iter().any(|r| r["type"] == "function_call" && r["name"] == "qccom_ping")),
-        Messages => v["content"].as_array().is_some_and(|a| a.iter().any(|r| r["type"] == "tool_use" && r["name"] == "qccom_ping")),
-    }
-}
+// The same provider may route each role to a different deployment. A
+// capability only applies to the precise endpoint, credential and model.
+pub(super) type ProbeId = (String, String, String, String);
+type Checks = [Option<Result<(), String>>; 3];
 #[derive(Default, Clone)]
 pub(super) struct Probes {
-    binding: Option<(String, String, String, String)>,
-    pub(super) result: [Option<Result<(), String>>; 3],
+    by_model: std::collections::HashMap<ProbeId, Checks>,
 }
 impl Probes {
-    fn identity(p: &Profile) -> (String, String, String, String) {
-        (p.name.clone(), p.endpoint(false), p.model.clone(), crate::history::store::hash_of(p.key.as_bytes()))
+    pub(super) fn identity(p: &Profile) -> ProbeId {
+        (p.name.clone(), p.endpoint(false), p.model.trim().to_owned(), crate::history::store::hash_of(p.key.as_bytes()))
+    }
+    pub(super) fn retain_routes(&mut self, p: &Profile) {
+        let (name, url, _, credential) = Self::identity(p);
+        let models = [p.model.trim(), p.quick_model.trim(), p.review_model.trim()];
+        self.by_model.retain(|(n, u, m, c), _| n == &name && u == &url && c == &credential && models.contains(&m.as_str()));
     }
     pub(super) fn record(&mut self, p: &Profile, kind: Probe, result: Result<(), String>) {
-        let id = Self::identity(p);
-        if self.binding.as_ref() != Some(&id) {
-            *self = Self {
-                binding: Some(id),
-                ..Default::default()
-            };
+        self.by_model.entry(Self::identity(p)).or_default()[kind as usize] = Some(result);
+    }
+    pub(super) fn status(&self, p: &Profile, kind: Probe) -> Option<&Result<(), String>> {
+        if self.by_model.is_empty() {
+            return None;
         }
-        self.result[kind as usize] = Some(result);
+        self.by_model.get(&Self::identity(p))?[kind as usize].as_ref()
     }
     pub fn unsupported(&self, p: &Profile, kind: Probe) -> bool {
-        matches!(self.result[kind as usize], Some(Err(_))) && self.binding.as_ref() == Some(&Self::identity(p))
+        matches!(self.status(p, kind), Some(Err(_)))
     }
 }
 #[cfg(test)]
@@ -552,11 +651,112 @@ mod capabilities {
         for wire in [Chat, Messages, Responses] {
             let mut b = json!({});
             add_probe(&mut b, wire);
-            assert!(!confirms_probe(&b, wire));
+            assert!(!agent::Reply::confirms_probe(&b, wire));
         }
-        assert!(confirms_probe(&json!({"content":[{"type":"tool_use","name":"qccom_ping"}]}), Messages));
-        assert!(confirms_probe(&json!({"output":[{"type":"function_call","name":"qccom_ping"}]}), Responses));
-        assert!(confirms_probe(&json!({"choices":[{"message":{"tool_calls":[{"function":{"name":"qccom_ping"}}]}}]}), Chat));
+    }
+
+    #[test]
+    fn compatibility_requires_one_complete_correlated_ping_on_every_protocol() {
+        for (wire, ok, path, id, args, finish) in [
+            (
+                Messages,
+                json!({"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","name":"qccom_ping","input":{},"id":"t"}]}),
+                "/content",
+                "id",
+                "/input",
+                "/stop_reason",
+            ),
+            (
+                Responses,
+                json!({"status":"completed","output":[{"type":"function_call","name":"qccom_ping","call_id":"t","arguments":"{}"}]}),
+                "/output",
+                "call_id",
+                "/arguments",
+                "/status",
+            ),
+            (
+                Chat,
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"tool_calls":[{"id":"t","type":"function","function":{"name":"qccom_ping","arguments":"{}"}}]}}]}),
+                "/choices/0/message/tool_calls",
+                "id",
+                "/function/arguments",
+                "/choices/0/finish_reason",
+            ),
+        ] {
+            let mut variants = vec![ok.clone()];
+            for case in 0..6 {
+                let mut v = ok.clone();
+                let calls = v.pointer_mut(path).unwrap().as_array_mut().unwrap();
+                match case {
+                    0 => calls[0][id] = Value::Null,
+                    1 => *calls[0].pointer_mut(args).unwrap() = if wire == Messages { json!([]) } else { json!("[]") },
+                    2 => *calls[0].pointer_mut(args).unwrap() = if wire == Messages { json!({"x":1}) } else { json!(r#"{"x":1}"#) },
+                    3 => {
+                        let mut second = calls[0].clone();
+                        second[id] = json!("next");
+                        calls.push(second);
+                    }
+                    4 => *v.pointer_mut(finish).unwrap() = json!("incomplete"),
+                    _ => v["incomplete_details"] = json!({"reason":"limited"}),
+                }
+                variants.push(v);
+            }
+            let count = variants.len();
+            let (mut profile, requests) = agent::tests::server(wire, variants);
+            profile.stream = true;
+            for n in 0..count {
+                let result = profile.perform("Call qccom_ping once.", false, Some(Probe::Tool), &mut Usage::default(), |_| panic!("probe leaked text"));
+                assert_eq!(result.is_ok(), n == 0, "case {n}");
+            }
+            let sent = requests.join().unwrap();
+            assert_eq!(sent.len(), count);
+            assert!(sent.iter().all(|r| r["stream"] == false && r["tools"].as_array().unwrap().len() == 1));
+        }
+    }
+    #[test]
+    fn status_200_gateway_errors_cannot_revoke_capabilities_or_reach_chat() {
+        use std::{io::Write, net::TcpListener};
+        for (kind, mime, payload, incompatible) in [
+            (Probe::Stream, "application/json", r#"{"error":{"type":"overloaded"}}"#, false),
+            (Probe::Stream, "application/json", r#"{"choices":[{"message":{"content":"OK"}}]}"#, true),
+            (Probe::Tool, "application/json", "{}", false),
+            (Probe::Tool, "application/json", r#"{"choices":[{"message":{"content":"OK"}}]}"#, true),
+            (Probe::Tool, "text/event-stream", "event: error\ndata: {\"error\":\"busy\"}\n\n", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let service = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            len = v.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                }
+                reader.read_exact(&mut vec![0; len]).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                )
+                .unwrap();
+            });
+            let mut p = Profile::custom(Chat, url, "test".into(), "fixture".into());
+            p.stream = kind == Probe::Stream;
+            let err = p
+                .perform_checked("probe", false, Some(kind), &mut Usage::default(), |_| panic!("probe output reached chat"))
+                .unwrap_err();
+            assert_eq!(err.incompatible, incompatible, "{payload}");
+            service.join().unwrap();
+        }
     }
     #[test]
     fn text_only_sse_cannot_pass_a_tool_probe() {
@@ -601,6 +801,21 @@ mod capabilities {
             assert!(result.unwrap_err().contains("未确认结构化工具调用"));
         }
         server.join().unwrap();
+    }
+    #[test]
+    fn rate_limit_and_overload_hints_use_only_bounded_numeric_delays() {
+        for status in [429, 503] {
+            for value in ["19", "0", "-5", "9999999", "https://example.invalid/private", "10; token=secret"] {
+                let raw = format!("HTTP/1.1 {status} Test\r\nRetry-After: {value}\r\nContent-Length: 0\r\n\r\n");
+                let parsed: ureq::Response = raw.parse().unwrap();
+                let msg = checked_response(Err(ureq::Error::Status(status, parsed))).unwrap_err();
+                assert!(msg.contains(&status.to_string()));
+                assert_eq!(msg.contains("19"), value == "19", "{msg}");
+                for rejected in ["secret", "private", "9999999", "-5"] {
+                    assert!(!msg.contains(rejected), "{msg}");
+                }
+            }
+        }
     }
     #[test]
     fn no_silent_retry_and_no_partial_plan_after_auth_rate_limit_or_broken_stream() {

@@ -266,9 +266,14 @@ impl App {
         self.use_slot(0);
         self.update_connections();
         self.follow_system_theme(ctx);
-        if !self.run_command_shortcut(ctx) {
+        if self.studio.editing(ctx) {
+            self.studio_keyboard(ctx);
+        } else if !self.run_command_shortcut(ctx) {
             let terminal = self.s.terminal && ctx.memory(|m| m.has_focus(self.tv.id()));
             let acts = self.km.poll(ctx, Scope::Debug, terminal);
+            if acts.contains(&Act::ToggleStudio) {
+                self.toggle_studio();
+            }
             self.shortcuts(ctx, &acts, terminal);
         }
         if let Some((path, replay)) = self.open_log.take() {
@@ -280,7 +285,10 @@ impl App {
             }
         }
         self.update_view();
-        self.debug_page(ctx);
+        self.studio_ui(ctx);
+        if !self.studio_full() {
+            self.debug_page(ctx);
+        }
         self.send_button_dialog(ctx);
         self.log_windows(ctx);
         self.tool_windows(ctx);
@@ -511,6 +519,13 @@ impl App {
     }
 
     fn classic_display_controls(&mut self, ui: &mut egui::Ui, show_search: &mut bool) {
+        if !crate::preview::is_workbench()
+            && toolbar_action(ui, Icon::Relations, "AI", self.studio.open, ACCENT())
+                .on_hover_text(self.km.label(Act::ToggleStudio))
+                .clicked()
+        {
+            self.toggle_studio();
+        }
         let mut hex = self.s.view == ViewMode::Hex;
         if ui.checkbox(&mut hex, t("HEX 显示")).changed() {
             self.s.view = if hex { ViewMode::Hex } else { ViewMode::Text };

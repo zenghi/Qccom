@@ -5156,7 +5156,14 @@ impl App {
             self.km.poll(ctx, scope, term_focused)
         };
         acts.extend(queued);
-        let acts = if crate::preview::is_workbench() { self.run_global(ctx, acts) } else { acts };
+        let acts = if crate::preview::is_workbench() {
+            self.run_global(ctx, acts)
+        } else {
+            if acts.contains(&Act::ToggleStudio) {
+                self.toggle_studio();
+            }
+            acts
+        };
         if let Some(slot) = slot {
             self.with_session(slot, |app| app.shortcuts(ctx, &acts, term_focused));
         }
@@ -5259,6 +5266,7 @@ impl App {
                 }
                 Act::NavBack => self.nav_go(true),
                 Act::NavFwd => self.nav_go(false),
+                Act::ToggleStudio => self.toggle_studio(),
                 Act::SideToggle => self.toggle_side(),
                 Act::SideRight => self.set_dock_pos(work::DockPos::Right),
                 Act::SideBottom => self.set_dock_pos(work::DockPos::Bottom),
@@ -5683,19 +5691,23 @@ impl App {
             .show_separator_line(true)
             .show(ctx, |ui| self.status_bar(ui));
         self.ai_ui(ctx);
-        self.studio_ui(ctx);
         if self.tour.is_none() {
             self.shell_menu_notice(ctx);
             self.telemetry_notice(ctx);
         }
         self.send_button_dialog(ctx);
         self.diagnostics.banner(ctx);
+        let previous = (self.page, self.s.tb.tool, self.tb.catalog_open);
         self.activity_bar(ctx);
+        if self.studio_full() && previous != (self.page, self.s.tb.tool, self.tb.catalog_open) {
+            self.studio_reveal_project();
+        }
+        self.studio_ui(ctx);
         self.shells.poll(ctx.input(|i| i.focused));
         let cwd = self.shell_cwd();
         let mcu_slot = self.serial_sidebar_slot();
         let mcu_port = self.serial_port_for(mcu_slot).to_owned();
-        self.shells.ui(ctx, &cwd, &mcu_port, &self.ports, !self.tb.catalog_open);
+        self.shells.ui(ctx, &cwd, &mcu_port, &self.ports, !self.tb.catalog_open && !self.studio_full());
         for e in std::mem::take(&mut self.shells.events) {
             match e {
                 ShellEvt::Toast(m) => self.toast(m, WARN()),
@@ -5775,7 +5787,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 rail_wash(ui);
-                let footer_rows = if matches!(self.upd, Upd::Idle) { 3.0 } else { 4.0 };
+                let footer_rows = if matches!(self.upd, Upd::Idle) { 4.0 } else { 5.0 };
                 let nav_height = (ui.available_height() - footer_rows * (density().rail_height() + ui.spacing().item_spacing.y)).max(1.0);
                 let arrow_height = ui.spacing().interact_size.y.max(24.);
                 let arrow_row = arrow_height + ui.spacing().item_spacing.y;
@@ -5812,9 +5824,6 @@ impl App {
                             (Pane::Compare, Icon::Compare, t("比较"), t("比较与合并：文件夹、文本、十六进制、三方合并")),
                         ] {
                             self.activity_page(ui, pane, icon, name, tip);
-                        }
-                        if activity_label(ui, Icon::Relations, "AI", t("研发助手 · 故障追溯、现场快照和电脑操作"), self.studio.open, None).clicked() {
-                            self.studio.open = !self.studio.open;
                         }
                         let catalog = self.tb.catalog_open;
                         let entry = activity_label(ui, Icon::Toolbox, t("工具箱"), &self.tools_tip(), catalog, None);
@@ -5880,6 +5889,12 @@ impl App {
                     if activity_button(ui, Icon::Chat, &tip, self.page == Page::Community, dot).clicked() {
                         self.toggle_community();
                     }
+                    let help = format!("{}  {}", t("显示 / 隐藏 AI 对话"), self.km.label(Act::ToggleStudio));
+                    let assistant = activity_label(ui, Icon::Relations, "AI", &help, self.studio.open, None);
+                    if assistant.clicked() {
+                        self.toggle_studio();
+                    }
+                    assistant.context_menu(|ui| self.studio_launch_menu(ui));
                     let id = egui::Id::new("gear-menu");
                     if r.clicked() {
                         ui.memory_mut(|m| m.toggle_popup(id));
@@ -6647,7 +6662,10 @@ impl eframe::App for App {
         } else {
             self.main_pane()
         };
-        let acts = if guiding || self.gitv.inspecting() || self.studio.editing(ctx) {
+        let acts = if guiding || self.gitv.inspecting() {
+            Vec::new()
+        } else if self.studio.editing(ctx) {
+            self.studio_keyboard(ctx);
             Vec::new()
         } else {
             self.route_command_recording(ctx);
@@ -6695,7 +6713,13 @@ impl eframe::App for App {
         self.work.serial_tab_rect = None;
         self.work.serial_device_rect = None;
 
-        if self.tb.catalog_open {
+        if self.studio_full() {
+            self.work.rect = None;
+            self.work.main_rect = None;
+            if self.work.detached {
+                self.dock_panel(ctx, &side_acts);
+            }
+        } else if self.tb.catalog_open {
             self.work.rect = None;
             self.work.main_rect = None;
             self.toolbox_catalog(ctx);
@@ -7279,6 +7303,7 @@ pub(crate) enum Icon {
     DockRight,
     DockBottom,
     PopOut,
+    Pin,
 }
 
 /// 统一线宽的矢量小图标，不依赖字体里有没有这个符号
@@ -7288,6 +7313,25 @@ pub(crate) fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
     let u = r.width() / 16.0;
     let pt = |x: f32, y: f32| c0 + vec2(x * u, y * u);
     match icon {
+        Icon::Pin => {
+            p.add(Shape::line(
+                vec![
+                    pt(-4., -6.),
+                    pt(4., -6.),
+                    pt(3., -5.),
+                    pt(3., -1.),
+                    pt(5., 1.),
+                    pt(5., 2.),
+                    pt(-5., 2.),
+                    pt(-5., 1.),
+                    pt(-3., -1.),
+                    pt(-3., -5.),
+                    pt(-4., -6.),
+                ],
+                s,
+            ));
+            p.line_segment([pt(0., 2.), pt(0., 7.)], s);
+        }
         Icon::Sidebar => {
             p.rect_stroke(Rect::from_center_size(c0, vec2(14.0 * u, 12.0 * u)), 2.0, s, egui::StrokeKind::Middle);
             p.line_segment([pt(-2.0, -6.0), pt(-2.0, 6.0)], s);

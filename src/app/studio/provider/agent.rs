@@ -126,12 +126,22 @@ impl Conversation {
     }
 
     pub fn send(&mut self, profile: &Profile, body: Value) -> Result<Reply, String> {
+        self.send_with_timeout(profile, body, std::time::Duration::from_secs(90))
+    }
+
+    pub fn send_with_timeout(&mut self, profile: &Profile, body: Value, timeout: std::time::Duration) -> Result<Reply, String> {
+        self.send_bounded(profile, body, timeout, MAX_BYTES)
+    }
+
+    // A single approved window image can enlarge the outgoing request. The
+    // reply limit, completeness checks and restrictions on tools never change.
+    pub(super) fn send_bounded(&mut self, profile: &Profile, body: Value, timeout: std::time::Duration, request_limit: usize) -> Result<Reply, String> {
         let wire = self.check(profile)?;
         let bytes = serde_json::to_vec(&body).map_err(|_| "任务请求构造失败")?;
-        if body["stream"] != false || body["model"] != profile.model.trim() || bytes.len() > MAX_BYTES || !body[if wire == Wire::Responses { "input" } else { "messages" }].is_array() {
+        if body["stream"] != false || body["model"] != profile.model.trim() || bytes.len() > request_limit || !body[if wire == Wire::Responses { "input" } else { "messages" }].is_array() {
             return Err("模型请求已更改或超出上限，请重新预览".into());
         }
-        let response = checked_response(profile.connection(false)?.send_bytes(&bytes))?;
+        let response = checked_response(profile.connection(false)?.timeout(timeout).send_bytes(&bytes))?;
         if response.header("Content-Type").is_some_and(|s| s.to_ascii_lowercase().starts_with("text/event-stream")) {
             return Err("任务模式要求非流式工具回复".into());
         }
@@ -141,19 +151,7 @@ impl Conversation {
             return Err("任务回复超过 1 MiB".into());
         }
         let data: Value = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
-        let mut reply = Reply::default();
-        reply.usage.read(&data);
-        if !data["error"].is_null() || !data["incomplete_details"].is_null() {
-            return Err(INVALID.into());
-        }
-        let items = match wire {
-            Wire::Chat => reply.chat(&data)?,
-            Wire::Responses => reply.responses(&data)?,
-            Wire::Messages => reply.messages(&data)?,
-        };
-        if reply.text.len() > 128 * 1024 || reply.calls.is_empty() && reply.text.trim().is_empty() {
-            return Err("任务回复为空或超过文本上限".into());
-        }
+        let (reply, items) = Reply::parse(&data, wire)?;
         for call in &reply.calls {
             let offered = body["tools"].as_array().is_some_and(|a| {
                 a.iter().any(|f| {
@@ -175,6 +173,29 @@ impl Conversation {
 }
 
 impl Reply {
+    // Probes and actual task requests must agree on which tool turns
+    // are complete. Decoding alone never changes a conversation.
+    fn parse(data: &Value, wire: Wire) -> Result<(Self, Vec<Value>), String> {
+        let mut reply = Reply::default();
+        reply.usage.read(data);
+        if !data["error"].is_null() || !data["incomplete_details"].is_null() {
+            return Err(INVALID.into());
+        }
+        let items = match wire {
+            Wire::Chat => reply.chat(data)?,
+            Wire::Responses => reply.responses(data)?,
+            Wire::Messages => reply.messages(data)?,
+        };
+        if reply.text.len() > 128 * 1024 || reply.calls.is_empty() && reply.text.trim().is_empty() {
+            return Err("任务回复为空或超过文本上限".into());
+        }
+        Ok((reply, items))
+    }
+
+    pub(super) fn confirms_probe(data: &Value, wire: Wire) -> bool {
+        Self::parse(data, wire).is_ok_and(|(reply, _)| matches!(reply.calls.as_slice(), [one] if one.name=="qccom_ping" && one.args.as_object().is_some_and(|a| a.is_empty())))
+    }
+
     fn call(&mut self, id: &Value, name: &Value, args: &Value, encoded: bool) -> Result<(), String> {
         let id = id.as_str().ok_or(INVALID)?;
         let name = name.as_str().ok_or(INVALID)?;
@@ -218,8 +239,18 @@ impl Reply {
         if m["role"] != "assistant" || !m["refusal"].is_null() || !m["function_call"].is_null() {
             return Err(INVALID.into());
         }
-        if !m["content"].is_null() {
-            self.text = m["content"].as_str().ok_or(INVALID)?.into();
+        match &m["content"] {
+            Value::Null => (),
+            Value::String(text) => self.text.clone_from(text),
+            Value::Array(parts) => {
+                for part in parts {
+                    if part["type"] != "text" {
+                        return Err(INVALID.into());
+                    }
+                    self.text.push_str(part["text"].as_str().ok_or(INVALID)?);
+                }
+            }
+            _ => return Err(INVALID.into()),
         }
         let mut replay = json!({"role":"assistant","content":m["content"]});
         if !m["tool_calls"].is_null() {

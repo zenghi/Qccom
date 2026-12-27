@@ -1,5 +1,5 @@
-//! Local operations use an explicit, narrow vocabulary. Model output never reaches
-//! a shell or the Windows input queue. Window handles are chosen locally.
+//! Local operations use an explicit, narrow vocabulary. This legacy proposal path never routes model output to
+//! a shell or the Windows input queue. See pilot for scoped UI Automation.
 use super::*;
 use std::io::Read;
 use std::path::{Component, Path};
@@ -136,7 +136,7 @@ pub(super) fn project_file(root: &Path, name: &str) -> Result<PathBuf, String> {
     }
     Ok(file)
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub(super) struct Target {
     pub handle: isize,
     pub pid: u32,
@@ -161,6 +161,48 @@ mod native {
         Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
         UI::WindowsAndMessaging::*,
     };
+    fn process_name(pid: u32) -> Option<String> {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+        };
+        let mut data = [0u16; 1024];
+        let mut n = data.len() as u32;
+        // SAFETY: query only the image name of a visible window owner.
+        // The handle is closed on both API outcomes. No path is retained.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let ok = QueryFullProcessImageNameW(handle, 0, data.as_mut_ptr(), &mut n);
+            CloseHandle(handle);
+            if ok == 0 {
+                return None;
+            }
+        }
+        let path = String::from_utf16(data.get(..n as usize)?).ok()?;
+        Some(path.rsplit('\\').next()?.to_ascii_lowercase())
+    }
+
+    pub(in super::super) fn window_application(window: &Target) -> Option<String> {
+        let image = process_name(window.pid)?;
+        if image != "applicationframehost.exe" {
+            return Some(image);
+        }
+        // Windows 10 can host Calculator inside a generic UWP frame.
+        // The frame's caption is not sufficient to identify its app.
+        let class: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
+        let mut pid = 0;
+        unsafe {
+            let child = FindWindowExW(window.handle as HWND, std::ptr::null_mut(), class.as_ptr(), std::ptr::null());
+            if child.is_null() || GetWindowThreadProcessId(child, &mut pid) == 0 || pid == window.pid {
+                return None;
+            }
+        }
+        process_name(pid)
+    }
+
     fn target(hwnd: HWND) -> Option<Target> {
         let mut pid = 0;
         let mut text = [0u16; 512];
@@ -195,6 +237,23 @@ mod native {
         out
     }
     pub(in super::super) fn window_op(t: &Target, a: &Action) -> Result<(), String> {
+        window_on_monitor(t, a, t.handle as HWND)
+    }
+    pub(in super::super) fn split_pair(first: &Target, second: &Target, cancel: &AtomicBool) -> Result<(), String> {
+        let anchor = first.handle as HWND;
+        if first.handle == second.handle || target(anchor).as_ref() != Some(first) || target(second.handle as HWND).as_ref() != Some(second) {
+            return Err("两个窗口必须都存在且标题未变化，请重新列出窗口。".into());
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err("已停止".into());
+        }
+        window_on_monitor(first, &Action::SnapLeft, anchor)?;
+        if cancel.load(Ordering::Acquire) || target(anchor).as_ref() != Some(first) {
+            return Err("已提交左侧窗口调整，右侧窗口未调整。".into());
+        }
+        window_on_monitor(second, &Action::SnapRight, anchor).map_err(|error| format!("已提交左侧窗口调整，右侧未完成。{error}"))
+    }
+    fn window_on_monitor(t: &Target, a: &Action, anchor: HWND) -> Result<(), String> {
         let hwnd = t.handle as HWND;
         if target(hwnd).as_ref() != Some(t) {
             return Err("窗口已关闭或标题已改变，请重新选择".into());
@@ -208,7 +267,7 @@ mod native {
                     return Err("Windows 拒绝了抢占焦点，请手动激活".into());
                 }
             } else if matches!(a, Action::SnapLeft | Action::SnapRight) {
-                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let monitor = MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST);
                 let mut info = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                     ..Default::default()
@@ -240,7 +299,15 @@ mod native {
     }
 }
 #[cfg(windows)]
-pub(super) use native::{window_op, windows};
+pub(super) use native::{split_pair, window_application, window_op, windows};
+#[cfg(not(windows))]
+pub(super) fn window_application(_: &Target) -> Option<String> {
+    None
+}
+#[cfg(not(windows))]
+pub(super) fn split_pair(_: &Target, _: &Target, _: &AtomicBool) -> Result<(), String> {
+    Err("外部窗口控制仅在 Windows 可用".into())
+}
 #[cfg(not(windows))]
 pub(super) fn windows() -> Vec<Target> {
     vec![]

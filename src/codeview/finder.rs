@@ -191,6 +191,14 @@ fn result_menu(ui: &mut egui::Ui, path: &Path, project: bool, action: &mut Optio
     }
 }
 
+/// One explicit, literal project search. The query is never persisted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Lookup {
+    Text,
+    Changed,
+    Symbols,
+}
+
 #[derive(Default)]
 pub(super) struct Finder {
     filters: Filters,
@@ -320,6 +328,22 @@ impl CodeView {
         self.quick = None;
         self.pick = None;
         self.focus_search = false;
+    }
+
+    pub(crate) fn lookup_in_editor(&mut self, ctx: &egui::Context, kind: Lookup, query: &str) -> bool {
+        if self.root.is_none() || query.trim().is_empty() || self.finder.is_some() {
+            return false;
+        }
+        self.open_finder(ctx);
+        let Some(f) = self.finder.as_mut() else { return false };
+        // Use the existing search pipeline and remembered include/exclude
+        // rules. Never inherit a regex or start a language server request.
+        f.filters.results = if kind == Lookup::Symbols { Results::Symbols } else { Results::Text };
+        f.filters.changed_only = kind == Lookup::Changed;
+        f.query = query.to_owned();
+        f.changed(ctx.input(|i| i.time));
+        ctx.request_repaint();
+        true
     }
 
     pub(crate) fn close_finder(&mut self) {
@@ -1022,6 +1046,29 @@ mod tests {
                 panic!("missing match selection")
             };
             assert_eq!(&view.tabs[view.active].buf.text[a..b], "GPIO");
+        }
+    }
+
+    #[test]
+    fn explicit_lookup_preserves_filters_and_never_replaces_an_open_finder() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut v = CodeView::new(CodeSettings::default());
+        assert!(!v.lookup_in_editor(&ctx, Lookup::Text, "AT+CSQ?"));
+        v.root = Some(temp.path().to_owned());
+        let mut saved = Finder { remember: true, ..Default::default() };
+        saved.filters.scope.exclude = "build/**".into();
+        v.save_finder_scope(&saved);
+        for kind in [Lookup::Symbols, Lookup::Changed, Lookup::Text] {
+            assert!(v.lookup_in_editor(&ctx, kind, "AT+CSQ?"));
+            assert!(!v.lookup_in_editor(&ctx, Lookup::Text, "other"));
+            let f = v.finder.as_ref().unwrap();
+            assert!(f.focus && f.due.is_some() && !f.filters.regex && !f.filters.exact);
+            assert_eq!(f.filters.scope.exclude, "build/**");
+            assert_eq!(f.filters.results == Results::Symbols, kind == Lookup::Symbols);
+            assert_eq!(f.filters.changed_only, kind == Lookup::Changed);
+            assert_eq!(&f.query, "AT+CSQ?");
+            v.close_finder();
         }
     }
 

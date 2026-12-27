@@ -1,6 +1,7 @@
 //! Model settings are a local edit transaction. A test runs against its own
 //! snapshot, never against an active task or the ordinary question channel.
 use super::*;
+use catalog::Role;
 use provider::{Probe, Probes};
 
 mod catalog;
@@ -13,8 +14,9 @@ enum Test {
 }
 struct Job {
     test: Test,
+    target: Option<(Role, provider::ProbeId)>,
     started: Instant,
-    rx: Receiver<Result<Vec<String>, String>>,
+    rx: Receiver<Result<Vec<String>, provider::RequestError>>,
 }
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Group {
@@ -43,9 +45,11 @@ pub(super) struct Setup {
     models: Vec<String>,
     search: String,
     picking: bool,
+    saved_hits: Vec<String>,
     catalog: bool,
     probes: Probes,
     job: Option<Job>,
+    check_role: Role,
     feedback: Option<(bool, String)>,
     reload: bool,
 }
@@ -58,6 +62,7 @@ impl Setup {
             remember: st.remember,
             generation: uuid::Uuid::new_v4().as_u128(),
             job: None,
+            check_role: Role::Main,
             probes: st.probes.clone(),
             models: vec![],
             browser: Browser::default(),
@@ -65,6 +70,7 @@ impl Setup {
             focus_key: st.profile.key.is_empty() && st.profile.validate_address() == Ok(false),
             reveal: false,
             picking: false,
+            saved_hits: Vec::new(),
             catalog: false,
             search: String::new(),
             feedback: None,
@@ -74,10 +80,14 @@ impl Setup {
     fn invalidate(&mut self, source_changed: bool) {
         self.job = None;
         self.feedback = None;
-        self.probes = Default::default();
         self.confirm_clear = false;
-        if source_changed {
+        if !source_changed {
+            self.probes.retain_routes(&self.draft);
+        } else {
+            self.probes = Default::default();
+            self.check_role = Role::Main;
             self.models.clear();
+            self.saved_hits.clear();
             if !self.catalog {
                 self.search.clear();
             }
@@ -112,7 +122,21 @@ impl Setup {
             }
         }
         let q = self.browser.query.trim().to_lowercase();
-        if !q.is_empty() && catalog::items(name).any(|e| catalog::matches(e, &q)) {
+        self.saved_hits.clear();
+        if !q.is_empty() {
+            // A preset default is not a saved deployment. Never reuse
+            // saved IDs after editing a custom service address.
+            for id in st.saved.models_at(&self.draft) {
+                if provider::valid_deployment(id, &self.draft.key) && catalog::matches((id, catalog::deployment_alias(id)), &q) && !self.saved_hits.iter().any(|hit| hit == id) {
+                    self.saved_hits.push(id.to_owned());
+                }
+            }
+        }
+        if !self.saved_hits.is_empty() {
+            self.catalog = false;
+            self.picking = false;
+            self.search.clear();
+        } else if !q.is_empty() && catalog::items(name).any(|e| catalog::matches(e, &q)) {
             self.catalog = true;
             self.picking = false;
             self.search = q;
@@ -133,7 +157,18 @@ impl Setup {
         self.reload |= msg == t("连接已在其他窗口更改，请重新载入");
         self.feedback = Some((false, msg));
     }
+    fn check_profile(&self, role: Role) -> Profile {
+        let mut profile = self.draft.clone();
+        let id = role.current(&self.draft).trim();
+        if !id.is_empty() {
+            profile.model = id.to_owned();
+        }
+        profile
+    }
     fn start(&mut self, ctx: &egui::Context, test: Test, private: bool) {
+        self.start_for(ctx, test, private, Role::Main);
+    }
+    fn start_for(&mut self, ctx: &egui::Context, test: Test, private: bool, role: Role) {
         if self.job.is_some() {
             return;
         }
@@ -148,7 +183,8 @@ impl Setup {
         }
         let (tx, rx) = mpsc::sync_channel(1);
         let ctx = ctx.clone();
-        let mut p = self.draft.clone();
+        let mut p = self.check_profile(role);
+        let target = (test != Test::List).then(|| (role, Probes::identity(&p)));
         let start = std::thread::Builder::new().name("qccom-model-check".into()).spawn(move || {
             let probe = match test {
                 Test::List => None,
@@ -156,7 +192,7 @@ impl Setup {
             };
             p.stream = probe == Some(Probe::Stream);
             let prompt = if probe == Some(Probe::Tool) { "Call qccom_ping once." } else { "Reply OK." };
-            let answer = p.perform(prompt, test == Test::List, probe, &mut provider::Usage::default(), |_| true);
+            let answer = p.perform_checked(prompt, test == Test::List, probe, &mut provider::Usage::default(), |_| true);
             let _ = tx.send(answer);
             ctx.request_repaint();
         });
@@ -165,7 +201,12 @@ impl Setup {
             return;
         }
         self.feedback = None;
-        self.job = Some(Job { test, started: Instant::now(), rx });
+        self.job = Some(Job {
+            test,
+            target,
+            started: Instant::now(),
+            rx,
+        });
     }
     fn poll(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
@@ -178,17 +219,27 @@ impl Setup {
             Err(_) => Err(t("检测已中断").into()),
         };
         let job = self.job.take().unwrap();
+        let role = job.target.as_ref().map_or(Role::Main, |(r, _)| *r);
+        let profile = self.check_profile(role);
+        if job.target.is_some_and(|(_, bound)| bound != Probes::identity(&profile)) {
+            self.feedback = None;
+            return;
+        }
         match (job.test, result) {
             (Test::List, Ok(mut models)) => {
                 models.sort_unstable();
                 models.dedup();
                 self.models = models;
+                self.saved_hits.clear();
                 self.picking = true;
                 self.catalog = false;
                 self.search.clear();
                 self.feedback = Some((true, tf("已读取 {} 个模型", &[&self.models.len()])));
             }
-            (Test::List, Err(e)) => self.fail(e),
+            (Test::List, Err(e)) => self.fail(e.message),
+            (Test::Check(kind), Err(error)) if !error.incompatible && kind != Probe::Text => {
+                self.fail(format!("{} · {}", error.message, t("本次未确认能力，保留原检测状态。")));
+            }
             (Test::Check(kind), result) => {
                 let msg = match kind {
                     Probe::Text => t("对话连接正常"),
@@ -197,25 +248,42 @@ impl Setup {
                 };
                 match &result {
                     Ok(_) => self.feedback = Some((true, format!("{msg}  ·  {} ms", job.started.elapsed().as_millis()))),
-                    Err(e) => self.fail(e.clone()),
+                    Err(e) => self.fail(e.message.clone()),
                 }
-                if kind == Probe::Stream && result.is_err() {
+                if kind == Probe::Stream && result.is_err() && self.draft.model.trim() == profile.model.trim() {
                     self.draft.stream = false;
                 }
-                self.probes.record(&self.draft, kind, result.map(|_| ()));
+                self.probes.record(&profile, kind, result.map(|_| ()).map_err(|e| e.message));
+            }
+        }
+        if job.test != Test::List {
+            if let Some((_, message)) = &mut self.feedback {
+                *message = format!("{} · {}", role.label(), message);
             }
         }
     }
-    fn commit(&self, st: &mut Studio) -> Result<(), String> {
+    fn effective_draft(&self) -> Profile {
+        let mut draft = self.draft.clone();
+        // A model may be reassigned with the advanced panel collapsed.
+        // Normalize at the save boundary, independently of UI rendering.
+        if self.probes.unsupported(&draft, Probe::Stream) {
+            draft.stream = false;
+        }
+        draft
+    }
+    fn commit(&self, st: &mut Studio, root: Option<&std::path::Path>) -> Result<(), String> {
         if self.job.is_some() || st.in_flight.is_some() {
             return Err(t("请先结束当前请求").into());
         }
-        self.draft.validate(false)?;
-        st.saved.save(&self.draft, self.remember)?;
+        let profile = self.effective_draft();
+        profile.validate(false)?;
+        st.saved.save(&profile, self.remember)?;
+        let mut recovered = false;
         if st.profile.key != self.draft.key {
+            recovered = st.recover_failed_question(&profile, root);
             st.retire_active_key();
         }
-        st.profile = st.saved.get(&self.draft.name).map(|v| v.0).unwrap_or_else(|| self.draft.clone());
+        st.profile = st.saved.get(&profile.name).map(|v| v.0).unwrap_or(profile);
         st.profile.key = self.draft.key.clone();
         st.remember = self.remember;
         st.probes = self.probes.clone();
@@ -223,7 +291,12 @@ impl Setup {
         st.safety.approval = false;
         st.pending = None;
         st.tab = self.back;
-        st.note = t("已保存服务配置").into();
+        st.note = if recovered {
+            t("已保存配置并恢复脱敏问题，请检查后发送。")
+        } else {
+            t("已保存服务配置")
+        }
+        .into();
         Ok(())
     }
     fn clear_key(&mut self, st: &mut Studio) -> Result<(), String> {
@@ -255,6 +328,7 @@ impl Studio {
     fn retire_active_key(&mut self) {
         let old = &self.profile.key;
         if old.is_empty() {
+            self.ask.reset_credential_context();
             return;
         }
         let scrub = |s: &mut String| {

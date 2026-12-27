@@ -38,6 +38,9 @@ enum Kind {
 }
 /// +CSQ is a signal sample, not proof of an end-to-end connection.
 pub(super) fn csq(msg: &str) -> Option<String> {
+    csq_with_level(msg).map(|(_, text)| text)
+}
+pub(super) fn csq_with_level(msg: &str) -> Option<(u8, String)> {
     let (_, body) = msg.split_once("+CSQ:")?;
     let (rssi, ber) = body.trim().split_once(',')?;
     let rssi = rssi.trim().parse::<u8>().ok()?;
@@ -54,7 +57,7 @@ pub(super) fn csq(msg: &str) -> Option<String> {
         99 => t("未知").to_string(),
         _ => return None,
     };
-    Some(format!("RSSI {strength}    ·    BER {rate}"))
+    Some((rssi, format!("RSSI {strength}    ·    BER {rate}")))
 }
 
 fn classify(msg: &str) -> Kind {
@@ -202,11 +205,7 @@ impl App {
             ui.label(RichText::new(t("从哪条日志开始排查？")).size(21.).strong());
             ui.weak(t("右键日志行可查看前后事件与原始字节。此处分析只在本机进行。"));
             if ui.button(t("查看近期事件")).clicked() {
-                if let Some(id) = self.buf.total().checked_sub(1) {
-                    self.diagnose_row(id);
-                } else {
-                    self.studio.note = "当前会话还没有日志".into();
-                }
+                self.inspect_studio_recent();
             }
             return;
         }
@@ -296,7 +295,7 @@ impl App {
                     a.sel = Some((id, id));
                     a.scroll_to = Some(id);
                 });
-                self.studio.open = false;
+                self.studio_reveal_project();
             } else {
                 self.studio.note = "日志已过期，保留本地快照".into();
             }

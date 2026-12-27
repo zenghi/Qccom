@@ -29,6 +29,10 @@ pub(super) struct Member {
     pub selected: bool,
 }
 impl Member {
+    fn resumable(&self) -> bool {
+        let task = &self.task;
+        task.phase == Phase::Paused && task.network.is_none() && task.running.is_none() && task.turns < task.budget && task.calls + task.pending.len() <= 8
+    }
     pub fn report(&self) -> Option<&str> {
         (self.task.phase == Phase::Done)
             .then(|| self.task.history.iter().rev().find(|x| x.kind == Kind::Assistant).map(|x| x.body.as_str()))
@@ -63,6 +67,63 @@ impl Team {
             return Err(t("工程、模型或脱敏设置已变化，请切回原配置或新建任务").into());
         }
         Ok(profiles)
+    }
+    // Canonicalization may touch network drives. Only do it on an explicit
+    // dispatch or recovery, never on every repaint while a call is pending.
+    fn validate_group(&self) -> Result<(), String> {
+        let first = self.members.first().and_then(|m| m.task.binding.as_ref()).ok_or("缺少工程")?;
+        if first.root.canonicalize().as_ref().ok() != Some(&first.canonical)
+            || !self.members.iter().enumerate().all(|(i, m)| {
+                m.task.role == Some(i)
+                    && m.task.plan_only
+                    && m.task
+                        .binding
+                        .as_ref()
+                        .is_some_and(|b| b.root == first.root && b.canonical == first.canonical && b.extra == first.extra)
+            })
+        {
+            return Err(t("工程位置已变化，请新建任务").into());
+        }
+        Ok(())
+    }
+    pub fn interrupted(&self) -> usize {
+        self.members.iter().filter(|m| m.resumable()).count()
+    }
+    // Interrupted HTTP calls still count against the original budget. Keep
+    // completed reports, selection and the results of completed reads intact.
+    pub fn recover(&mut self, p: &Profile) -> Result<(), String> {
+        if self.combined || self.busy() || (self.waiting() && self.interrupted() == 0) {
+            return Err(t("请先完成协作调查").into());
+        }
+        let profiles = self.checked_routes(p)?;
+        self.validate_group()?;
+        let allowed = tools::spec(true);
+        for member in self.members.iter().filter(|m| m.resumable()) {
+            if member.task.pending.iter().any(|c| c.name == "update_plan" || !allowed.iter().any(|v| v["name"] == c.name)) {
+                return Err(t("协作成员只可在调查阶段使用只读工具").into());
+            }
+        }
+        for (member, profile) in self.members.iter_mut().zip(profiles) {
+            // Existing previews join the next explicit batch unchanged.
+            // Invalidate any stale grant even if another member stalled.
+            if member.task.phase == Phase::Preview {
+                member.task.revoke();
+            }
+            if !member.resumable() {
+                continue;
+            }
+            let task = &mut member.task;
+            task.revoke();
+            task.note.clear();
+            if task.pending.is_empty() {
+                if let Err(e) = task.preview(&profile) {
+                    task.fail(e);
+                }
+            } else {
+                task.phase = Phase::Working;
+            }
+        }
+        Ok(())
     }
     pub fn prepare(&mut self, binding: &Binding, p: &Profile, question: &str) -> Result<(), String> {
         if !binding.matches(Some(&binding.root), p, &binding.extra) {
@@ -125,6 +186,10 @@ impl Team {
             return Err("当前没有可并行发送的请求".into());
         }
         let profiles = self.checked_routes(p)?;
+        self.validate_group()?;
+        if !grant && !self.members.iter().all(|m| m.task.binding.as_ref().is_some_and(|b| b.local)) {
+            return Err(t("任务授权失效或已达到轮次上限").into());
+        }
         for (member, profile) in self.members.iter_mut().zip(profiles) {
             let u = &mut member.task;
             if u.phase != Phase::Preview {

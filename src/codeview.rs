@@ -23,6 +23,7 @@ mod editx;
 mod evolution;
 mod fileops;
 mod finder;
+pub(crate) use finder::Lookup;
 mod format;
 mod gen;
 mod insight;

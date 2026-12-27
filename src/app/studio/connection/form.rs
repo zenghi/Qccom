@@ -6,14 +6,72 @@ fn pane(ui: &mut egui::Ui, rect: Rect, id: &str) -> egui::Ui {
     child.set_clip_rect(ui.clip_rect().intersect(rect.expand(1.)));
     child
 }
-fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(BG1()).stroke(st(1., LINE())).corner_radius(12.).inner_margin(14).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui);
+fn card(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        // A wrapping header or long service address must not enlarge later fields.
+        ui.set_width(width);
+        egui::Frame::new().fill(BG1()).stroke(st(1., LINE())).corner_radius(12.).inner_margin(14).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
     });
 }
+
+fn service_header(ui: &mut egui::Ui, name: &'static str, wire: Wire, active: bool, side: bool) -> bool {
+    let name = t(name);
+    let mut choose = false;
+    ui.horizontal_wrapped(|ui| {
+        if side {
+            ui.label(RichText::new(name).size(22.).strong());
+        } else {
+            choose = ui
+                .add(egui::Button::new(RichText::new(format!("{name}   ▾")).size(16.).strong()).truncate())
+                .on_hover_text(t("选择服务"))
+                .clicked();
+        }
+        // Wrap badges as units. A Frame starting at the end of an egui row
+        // can otherwise lay out a Chinese caption as a one-character column.
+        let mut badge = |text: &str, color: Color32| {
+            let font = FontId::new(10.5, FontFamily::Monospace);
+            let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+            let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(12., 8.), Sense::hover());
+            ui.painter().rect_filled(rect, 5., color.gamma_multiply(0.12));
+            ui.painter().galley(rect.min + vec2(6., 4.), galley, color);
+        };
+        if !name.contains(protocol(wire)) {
+            badge(protocol(wire), VIOLET());
+        }
+        if active {
+            badge(t("当前服务"), OK());
+        }
+    });
+    choose
+}
+
 pub(super) fn field(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(9, 7))
+}
+pub(super) fn model_filter(ui: &mut egui::Ui, text: &mut String, salt: impl std::hash::Hash) -> bool {
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - density().icon_size().x - ui.spacing().item_spacing.x - 18.).max(36.);
+        let edit = ui.add(field(text).desired_width(width).id_salt(salt).char_limit(128).hint_text(t("筛选模型")));
+        if !text.is_empty() && icon_button(ui, Icon::Close, t("清除筛选"), false).clicked() {
+            text.clear();
+            edit.request_focus();
+            return false;
+        }
+        edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+    })
+    .inner
+}
+
+// A shared alias can refer to several providers or several deployments.
+// Enter is a shortcut only when the user's target is unambiguous.
+pub(super) fn entered<T: Copy>(enter: bool, hits: &[T]) -> Option<T> {
+    match hits {
+        [only] if enter => Some(*only),
+        _ => None,
+    }
 }
 fn protocol(w: Wire) -> &'static str {
     match w {
@@ -27,6 +85,16 @@ fn section(ui: &mut egui::Ui, icon: Icon, title: &str) {
     draw_icon(ui.painter(), r, icon, ACCENT());
     ui.label(RichText::new(title).size(15.).strong());
 }
+fn matched_model<'a>(saved: &'a provider::Accounts, name: &str, q: &str) -> Option<&'a str> {
+    if q.is_empty() {
+        return None;
+    }
+    saved
+        .models(name)
+        .find(|id| catalog::matches((id, catalog::deployment_alias(id)), q))
+        .or_else(|| catalog::items(name).find(|&entry| catalog::matches(entry, q)).map(|(id, _)| id))
+}
+
 impl Browser {
     pub(super) fn filtered(&self, saved: &provider::Accounts) -> Vec<usize> {
         let q = self.query.trim().to_lowercase();
@@ -52,10 +120,7 @@ impl Browser {
                     _ => "",
                 };
                 (self.group == Group::All || group == self.group)
-                    && (q.is_empty()
-                        || catalog::items(p.0).any(|entry| catalog::matches(entry, &q))
-                        || saved.has_model(p.0, &q)
-                        || [p.0, t(p.0), alias, p.1, p.2, protocol(p.3)].iter().any(|v| v.to_lowercase().contains(&q)))
+                    && (q.is_empty() || matched_model(saved, p.0, &q).is_some() || [p.0, t(p.0), alias, p.1, p.2, protocol(p.3)].iter().any(|v| v.to_lowercase().contains(&q)))
             })
             .map(|(i, _)| i)
             .collect();
@@ -63,7 +128,6 @@ impl Browser {
         matches
     }
     fn show(&mut self, ui: &mut egui::Ui, selected: &str, saved: &provider::Accounts) -> Option<usize> {
-        let mut choice = None;
         ui.horizontal(|ui| {
             section(ui, Icon::Search, t("选择服务"));
             if self.open {
@@ -83,60 +147,80 @@ impl Browser {
             }
         });
         let filtered = self.filtered(saved);
-        if enter {
-            choice = filtered.first().copied();
-        }
-        egui::ScrollArea::vertical()
-            .id_salt(("providers", self.group as u8, self.query.is_empty()))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 3.;
-                if filtered.is_empty() {
-                    ui.weak(t("未找到匹配的服务"));
-                    if ui.link(t("清除筛选")).clicked() {
-                        self.group = Group::All;
-                        self.query.clear();
+        let q = self.query.trim().to_lowercase();
+        let mut choice = entered(enter, &filtered);
+        egui::ScrollArea::vertical().id_salt(("providers", self.group as u8, &q)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.;
+            if filtered.is_empty() {
+                ui.weak(t("未找到匹配的服务"));
+                if matches!(self.group, Group::Cloud | Group::Custom) && catalog::ling_match(&q) {
+                    if ui.link(format!("{}  ·  Ling 3.3", t("本机"))).clicked() {
+                        self.group = Group::Local;
                     }
+                } else if ui.link(t("清除筛选")).clicked() {
+                    self.group = Group::All;
+                    self.query.clear();
                 }
-                for i in filtered {
-                    let name = PROVIDERS[i].0;
-                    let active = name == selected;
-                    let configured = saved.names().any(|n| n == name);
-                    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 35.), Sense::click());
-                    let paint = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-                    if active || response.hovered() {
-                        paint.rect_filled(r, 8., if active { ACCENT().gamma_multiply(0.14) } else { BG2() });
-                    }
-                    let c = if active { ACCENT() } else { TEXT() };
-                    let mark = r.left_center() + vec2(18., 0.);
-                    let side = Rect::from_center_size(mark, vec2(24., 24.));
-                    let is_local = PROVIDERS[i].1.starts_with("http://");
-                    paint.rect_filled(side, 7., if active { ACCENT().gamma_multiply(0.16) } else { BG2() });
-                    if is_local || PROVIDERS[i].1.is_empty() {
-                        draw_icon(&paint, side.shrink(4.), if is_local { Icon::Terminal } else { Icon::Plug }, if active { c } else { TEXT2() });
-                    } else {
-                        paint.text(
-                            mark,
-                            Align2::CENTER_CENTER,
-                            name.chars().next().unwrap_or('·'),
-                            FontId::proportional(13.),
-                            if active { c } else { TEXT2() },
-                        );
-                    }
-                    let mut crop = r;
-                    crop.max.x -= 22.;
-                    paint
-                        .with_clip_rect(crop.intersect(ui.clip_rect()))
-                        .text(r.left_center() + vec2(39., 0.), Align2::LEFT_CENTER, t(name), FontId::proportional(13.5), c);
-                    if configured {
-                        paint.circle_filled(r.right_center() - vec2(12., 0.), 3., OK());
-                    }
-                    let hint = if configured { format!("{} · {}", t(name), t("已保存配置")) } else { t(name).to_owned() };
-                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked() {
-                        choice = Some(i);
-                    }
+            }
+            for i in filtered {
+                let name = PROVIDERS[i].0;
+                let active = name == selected;
+                let configured = saved.names().any(|n| n == name);
+                // A search for Ling 3.3 should visibly return that model,
+                // even though the service itself is called vLLM / llama.cpp.
+                let model = matched_model(saved, name, &q);
+                let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), if model.is_some() { 51. } else { 35. }), Sense::click());
+                let paint = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                if active || response.hovered() {
+                    paint.rect_filled(r, 8., if active { ACCENT().gamma_multiply(0.14) } else { BG2() });
                 }
-            });
+                let c = if active { ACCENT() } else { TEXT() };
+                let mark = r.left_center() + vec2(18., 0.);
+                let side = Rect::from_center_size(mark, vec2(24., 24.));
+                let is_local = PROVIDERS[i].1.starts_with("http://");
+                paint.rect_filled(side, 7., if active { ACCENT().gamma_multiply(0.16) } else { BG2() });
+                if is_local || PROVIDERS[i].1.is_empty() {
+                    draw_icon(&paint, side.shrink(4.), if is_local { Icon::Terminal } else { Icon::Plug }, if active { c } else { TEXT2() });
+                } else {
+                    paint.text(
+                        mark,
+                        Align2::CENTER_CENTER,
+                        name.chars().next().unwrap_or('·'),
+                        FontId::proportional(13.),
+                        if active { c } else { TEXT2() },
+                    );
+                }
+                let mut crop = r;
+                crop.max.x -= 22.;
+                paint.with_clip_rect(crop.intersect(ui.clip_rect())).text(
+                    r.left_center() + vec2(39., if model.is_some() { -9. } else { 0. }),
+                    Align2::LEFT_CENTER,
+                    t(name),
+                    FontId::proportional(13.5),
+                    c,
+                );
+                if let Some(id) = model {
+                    paint.with_clip_rect(crop.intersect(ui.clip_rect())).text(
+                        r.left_center() + vec2(39., 10.),
+                        Align2::LEFT_CENTER,
+                        id.rsplit('/').next().unwrap_or(id),
+                        FontId::proportional(12.),
+                        TEXT2(),
+                    );
+                }
+                if configured {
+                    paint.circle_filled(r.right_center() - vec2(12., 0.), 3., OK());
+                }
+                let mut hint = if configured { format!("{} · {}", t(name), t("已保存配置")) } else { t(name).to_owned() };
+                if let Some(id) = model {
+                    hint.push('\n');
+                    hint.push_str(id);
+                }
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked() {
+                    choice = Some(i);
+                }
+            }
+        });
         choice
     }
 }
@@ -205,26 +289,77 @@ impl Setup {
         });
     }
 
+    fn show_saved_hits(&mut self, ui: &mut egui::Ui) {
+        if self.saved_hits.is_empty() {
+            return;
+        }
+        let mut dismiss = false;
+        ui.horizontal(|ui| {
+            dismiss = icon_button(ui, Icon::Close, t("关闭"), false).clicked();
+            ui.add(egui::Label::new(RichText::new(t("已保存的匹配项 · 选择用途")).color(TEXT2())).truncate());
+        });
+        let mut choice = None;
+        egui::ScrollArea::vertical()
+            .max_height(175.)
+            .auto_shrink([false, true])
+            .id_salt(("saved-hits", self.generation))
+            .show(ui, |ui| {
+                for (index, id) in self.saved_hits.iter().enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.add(egui::Label::new(RichText::new(id).monospace().size(12.5)).wrap().selectable(true));
+                        ui.horizontal_wrapped(|ui| {
+                            for role in [Role::Main, Role::Quick, Role::Review] {
+                                if ui
+                                    .add_enabled(self.job.is_none(), egui::Button::new(role.label()).small().selected(role.current(&self.draft) == id))
+                                    .clicked()
+                                {
+                                    choice = Some((role, id.clone()));
+                                }
+                            }
+                        });
+                    });
+                }
+            });
+        if let Some((role, id)) = choice {
+            self.assign_saved(role, &id);
+        }
+        if dismiss {
+            self.saved_hits.clear();
+        }
+    }
+
     fn model(&mut self, ui: &mut egui::Ui, private: bool) {
+        let wide = ui.available_width() >= 430.;
         ui.horizontal_wrapped(|ui| {
             section(ui, Icon::Outline, t("模型名称 / 部署 ID"));
-            ui.weak(t("可直接填写"));
+            if wide {
+                ui.weak(t("可直接填写"));
+            }
             if catalog::items(&self.draft.name).next().is_some() && ui.selectable_label(self.catalog, t("模型库")).clicked() {
                 self.catalog = !self.catalog;
+                self.saved_hits.clear();
                 self.picking = false;
                 self.search.clear();
             }
-            if ui
-                .add_enabled(self.job.is_none(), egui::Button::new(t("读取模型")))
-                .on_hover_text(t("模型列表只发送鉴权请求。"))
-                .clicked()
-            {
+            let reload = if self.models.is_empty() {
+                ui.add_enabled(self.job.is_none(), egui::Button::new(t("读取模型")))
+                    .on_hover_text(t("模型列表只发送鉴权请求。"))
+                    .clicked()
+            } else {
+                let label = format!("{} · {}", t("可选模型"), self.models.len());
+                if ui.add(egui::Button::new(label).selected(self.picking).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
+                    self.picking = !self.picking;
+                    self.saved_hits.clear();
+                    self.catalog = false;
+                    self.search.clear();
+                }
+                ui.add_enabled_ui(self.job.is_none(), |ui| {
+                    icon_button(ui, Icon::Refresh, t("重新读取模型"), false).on_hover_text(t("模型列表只发送鉴权请求。")).clicked()
+                })
+                .inner
+            };
+            if reload {
                 self.start(ui.ctx(), Test::List, private);
-            }
-            if !self.models.is_empty() && ui.link(format!("{}  {} ▾", t("可选模型"), self.models.len())).clicked() {
-                self.picking = !self.picking;
-                self.catalog = false;
-                self.search.clear();
             }
         });
         let default = self.draft.provider().2;
@@ -235,6 +370,7 @@ impl Setup {
                 .hint_text(t("输入模型名，或从服务读取")),
         );
         if editor.changed() {
+            self.saved_hits.clear();
             self.picking = false;
             self.catalog = false;
             self.invalidate(false);
@@ -266,50 +402,45 @@ impl Setup {
                 self.invalidate(false);
             }
         }
+        self.show_saved_hits(ui);
         if self.catalog {
             self.show_catalog(ui);
         }
         if self.picking {
-            let text = ui.add(field(&mut self.search).char_limit(128).hint_text(t("筛选模型")));
-            let q = self.search.trim().to_lowercase();
-            let mut choose = None;
-            let mut first = None;
-            egui::ScrollArea::vertical().id_salt("model-picker").max_height(146.).auto_shrink([false, true]).show(ui, |ui| {
-                for m in &self.models {
-                    if !q.is_empty() && !m.to_lowercase().contains(&q) {
-                        continue;
-                    }
-                    first.get_or_insert(m);
-                    if ui.selectable_label(*m == self.draft.model, m).clicked() {
-                        choose = Some(m);
-                    }
-                }
-                if first.is_none() {
-                    ui.weak(t("没有匹配的模型，可手动输入 ID。"));
-                }
-            });
-            if text.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                choose = first;
-            }
-            if let Some(m) = choose {
-                self.draft.model = m.clone();
-                self.picking = false;
-                self.invalidate(false);
-            }
+            ui.push_id("served-models", |ui| self.show_served(ui));
         }
         if self.draft.name == "豆包 · 火山方舟" {
             ui.weak(t("火山方舟可填写已开通的模型 ID 或接入点 ID。"));
         }
+        self.recommendations(ui);
     }
 
     fn checks(&mut self, ui: &mut egui::Ui, private: bool) {
         ui.weak(t("每次点击仅发送一个固定测试请求。工具探测使用空操作，不发送工程内容。"));
+        ui.add_enabled_ui(self.job.is_none(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for role in [Role::Main, Role::Quick, Role::Review] {
+                    if ui.selectable_value(&mut self.check_role, role, role.label()).changed() {
+                        self.feedback = None;
+                    }
+                }
+            });
+        });
+        let profile = self.check_profile(self.check_role);
+        let id = profile.model.trim();
+        let id = if provider::valid_deployment(id, &profile.key) { id } else { "—" };
+        let display = if self.check_role != Role::Main && self.check_role.current(&self.draft).trim().is_empty() {
+            format!("{} · {id}", t("跟随主模型"))
+        } else {
+            id.to_owned()
+        };
+        ui.add(egui::Label::new(RichText::new(&display).color(ACCENT()).monospace()).truncate()).on_hover_text(&display);
         for (kind, label) in [(Probe::Text, "文本对话"), (Probe::Tool, "工具调用"), (Probe::Stream, "流式输出")] {
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.job.is_none(), egui::Button::new(t(label))).clicked() {
-                    self.start(ui.ctx(), Test::Check(kind), private);
+                    self.start_for(ui.ctx(), Test::Check(kind), private, self.check_role);
                 }
-                match &self.probes.result[kind as usize] {
+                match self.probes.status(&profile, kind) {
                     None => ui.weak(t("未检测")),
                     Some(Ok(())) => ui.colored_label(OK(), t("已通过")),
                     Some(Err(e)) => ui.colored_label(WARN(), e),
@@ -367,29 +498,23 @@ impl App {
         let mut cancel = false;
         let mut save = false;
         let form = egui::ScrollArea::vertical()
-            .id_salt(("profile", setup.draft.name.as_str().to_owned()))
+            .id_salt(("profile", setup.draft.name.as_str().to_owned(), !setup.saved_hits.is_empty()))
             .auto_shrink([false, false])
             .show(&mut fields, |ui| {
                 if body.height() > 645. {
                     ui.add_space(20.);
                 }
+                let card_width = ui.available_width();
                 let (name, base, _, wire) = setup.draft.provider();
-                ui.horizontal_wrapped(|ui| {
-                    if side {
-                        ui.label(RichText::new(t(name)).size(22.).strong());
-                    } else if ui.button(RichText::new(format!("{}   ▾", t(name))).size(16.).strong()).on_hover_text(t("选择服务")).clicked() {
-                        setup.browser.open = true;
-                    }
-                    pill(ui, protocol(wire), VIOLET());
-                    if self.studio.profile.name == name && self.studio.profile.validate(false).is_ok() {
-                        pill(ui, t("当前服务"), OK());
-                    }
-                });
+                let active = self.studio.profile.name == name && self.studio.profile.validate(false).is_ok();
+                if service_header(ui, name, wire, active, side) {
+                    setup.browser.open = true;
+                }
                 if !base.is_empty() {
                     ui.add(egui::Label::new(RichText::new(base).size(12.).color(TEXT2())).wrap().selectable(true));
                 }
                 ui.add_space(3.);
-                card(ui, |ui| {
+                card(ui, card_width, |ui| {
                     setup.credentials(ui, &self.studio.saved);
                     if setup.confirm_clear {
                         ui.colored_label(WARN(), t("立即清除此服务的会话密钥和已保存密钥？"));
@@ -408,7 +533,7 @@ impl App {
                     ui.separator();
                     setup.model(ui, private);
                 });
-                card(ui, |ui| {
+                card(ui, card_width, |ui| {
                     egui::CollapsingHeader::new(t("高级连接设置")).id_salt("advanced").show(ui, |ui| {
                         if setup.probes.unsupported(&setup.draft, Probe::Stream) {
                             setup.draft.stream = false;
@@ -418,9 +543,15 @@ impl App {
                         }
                         ui.collapsing(t("自动分配模型"), |ui| {
                             ui.weak(t("选填。同一服务内按任务选用模型，留空使用主模型。不同模型可能采用不同计费标准。"));
+                            let mut changed = false;
                             for (field_name, model) in [(t("简短问答"), &mut setup.draft.quick_model), (t("协作中的风险审查"), &mut setup.draft.review_model)] {
                                 ui.label(field_name);
-                                ui.add(field(model).id_salt((setup.generation, field_name)).char_limit(256).hint_text(t("模型名称 / 部署 ID")));
+                                changed |= ui
+                                    .add(field(model).id_salt((setup.generation, field_name)).char_limit(256).hint_text(t("模型名称 / 部署 ID")))
+                                    .changed();
+                            }
+                            if changed {
+                                setup.invalidate(false);
                             }
                             ui.weak(t("分析日志、附带代码、操作建议和工程主任务使用主模型。风险审查模型需支持工具调用。"));
                         });
@@ -478,7 +609,7 @@ impl App {
                         setup.feedback = Some((false, t("已停止接收，服务端可能仍在处理").into()));
                     }
                 } else {
-                    let label = t("测试连接");
+                    let label = if setup.check_role == Role::Main { t("测试连接") } else { t("测试主模型") };
                     if ui.add_enabled(ready, egui::Button::new(label)).on_hover_text(t("只发送简短测试消息，可能计费。")).clicked() {
                         setup.start(ui.ctx(), Test::Check(Probe::Text), self.local_project());
                     }
@@ -501,7 +632,8 @@ impl App {
             self.studio.tab = setup.back;
         } else {
             if save {
-                match setup.commit(&mut self.studio) {
+                let root = self.studio_root();
+                match setup.commit(&mut self.studio, root.as_deref()) {
                     Ok(()) => return,
                     Err(e) => {
                         setup.reload = e == t("连接已在其他窗口更改，请重新载入");
@@ -541,6 +673,87 @@ impl App {
                 });
             });
             self.enforce_draft_policy();
+        }
+    }
+}
+
+#[cfg(test)]
+mod responsive_tests {
+    use super::*;
+    #[test]
+    fn saved_deployment_aliases_keep_the_real_service_and_disable_ambiguous_enter() {
+        let mut p = Profile::custom(Wire::Chat, "http://127.0.0.1:19090/v1".into(), "main-local".into(), String::new());
+        p.quick_model = "local/Ling-3.3-flash:Q4".into();
+        p.review_model = "lab/Ling_3.2_flash:Q8".into();
+        p.recent = vec!["legacy-engine".into(), "invalid\u{202e}id".into()];
+        let saved = provider::Accounts::fixture(vec![p.clone()]);
+        let mut browser = Browser::default();
+        for q in ["Ling 3.3", "百灵3.3", "百靈-3.3", "蚂蚁 3.3"] {
+            browser.query = q.into();
+            let entries = browser.filtered(&saved);
+            assert_eq!(entries.iter().map(|&index| PROVIDERS[index].0).collect::<Vec<_>>(), [p.name.as_str(), "vLLM / llama.cpp"]);
+            assert!(entered(true, &entries).is_none());
+            assert_eq!(matched_model(&saved, &p.name, &q.to_lowercase()), Some(p.quick_model.as_str()));
+        }
+        browser.group = Group::Custom;
+        for (query, expected) in [
+            ("百灵3.2", p.review_model.as_str()),
+            ("q4", p.quick_model.as_str()),
+            ("legacy", "legacy-engine"),
+            ("main-local", "main-local"),
+        ] {
+            browser.query = query.into();
+            let entries = browser.filtered(&saved);
+            assert_eq!(entered(true, &entries).map(|i| PROVIDERS[i].0), Some(p.name.as_str()));
+            assert_eq!(matched_model(&saved, &p.name, query), Some(expected));
+        }
+        let mut st = Studio::default();
+
+        st.saved = provider::Accounts::fixture(vec![p.clone()]);
+        st.profile = p.clone();
+        let mut setup = Setup::new(&st, Tab::Ask);
+        setup.browser.query = "百灵".into();
+        setup.select(&st, PROVIDERS.iter().position(|e| e.0 == p.name).unwrap());
+        assert!(setup.saved_hits.contains(&p.quick_model));
+        assert!(setup.saved_hits.contains(&p.review_model));
+        assert_eq!(setup.draft.model, "main-local");
+        setup.assign_saved(Role::Main, "imaginary-id");
+        assert_eq!(setup.draft.model, "main-local");
+        setup.assign_saved(Role::Review, &p.quick_model);
+        assert_eq!(setup.draft.review_model, p.quick_model);
+        assert_eq!(setup.draft.model, "main-local");
+        assert!(setup.job.is_none() && setup.saved_hits.is_empty());
+        setup.browser.query = "百灵3.3".into();
+        setup.select(&st, PROVIDERS.iter().position(|e| e.0 == p.name).unwrap());
+        assert_eq!(setup.saved_hits, [p.quick_model.clone()]);
+        setup.draft.base = "http://localhost:10033".into();
+        setup.change_address();
+        setup.select(&st, PROVIDERS.iter().position(|e| e.0 == p.name).unwrap());
+        setup.assign_saved(Role::Main, &p.quick_model);
+        assert_eq!(setup.draft.model, "main-local");
+        assert!(setup.saved_hits.is_empty());
+        browser.query = "invalid".into();
+        assert!(browser.filtered(&saved).is_empty());
+    }
+    #[test]
+    fn service_badges_wrap_as_whole_items_without_widening_half_screen_fields() {
+        for width in [265., 305., 340., 360., 380.] {
+            for name in ["自定义 · Chat Completions", "An unusually long local provider name", "OpenRouter"] {
+                let ctx = egui::Context::default();
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut input = String::new();
+                        let response = ui.scope(|ui| {
+                            ui.set_width(width);
+                            service_header(ui, name, Wire::Chat, true, false);
+                            card(ui, width, |ui| {
+                                ui.add(field(&mut input));
+                            });
+                        });
+                        assert!(response.response.rect.width() <= width + 1., "{name} at {width} {:?}", response.response.rect);
+                    });
+                });
+            }
         }
     }
 }

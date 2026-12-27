@@ -79,11 +79,63 @@ impl Intent {
     }
 }
 
+// Keep design trade-offs and calculations on the primary model even if
+// an engineering question fits on a single short line.
+fn needs_reasoning(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    [
+        "推导",
+        "估算",
+        "算一下",
+        "计算",
+        "设计方案",
+        "设计一个",
+        "如何设计",
+        "架构",
+        "权衡",
+        "取舍",
+        "选型",
+        "哪个更",
+        "优缺点",
+        "怎么选",
+        "对比",
+        "瓶颈",
+        "并发",
+        "时序",
+        "丢包",
+        "丢帧",
+        "偶发",
+        "死锁",
+        "卡顿",
+        "不稳定",
+        "无响应",
+        "没反应",
+        "没返回",
+        "收不到",
+        "无法",
+        "intermittent",
+        "tradeoff",
+        "trade-off",
+        "compare ",
+        "design ",
+        "estimate ",
+        "calculate ",
+        "deadlock",
+        "race condition",
+        "packet loss",
+        "no response",
+        "not working",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
+}
+
 impl Studio {
     pub(super) fn question_profile(&self) -> Profile {
         let mut p = self.profile.clone();
         let q = self.input.trim();
-        if !p.quick_model.trim().is_empty()
+        if !self.ask.primary_once()
+            && !p.quick_model.trim().is_empty()
             && !self.inline
             && !self.private_draft
             && !self.allow_edits
@@ -96,8 +148,13 @@ impl Studio {
             && !q.contains(['\n', '\r', '`', '{', '}', ';'])
             && !guard::device_data(q)
             && Intent::from_goal(q) == Intent::General
+            && !needs_reasoning(q)
+            && !self.primary_continuation()
         {
             p.model = p.quick_model.trim().to_owned();
+            if self.probes.unsupported(&p, super::provider::Probe::Stream) {
+                p.stream = false;
+            }
         }
         p
     }
@@ -128,6 +185,39 @@ mod tests {
     }
 
     #[test]
+    fn short_continuations_keep_the_primary_exchange_and_new_questions_still_use_quick() {
+        let mut st = Studio::default();
+        st.profile = Profile::custom(Wire::Chat, "https://example.invalid/v1".into(), "main".into(), "test-only".into());
+        st.profile.quick_model = "fast".into();
+        st.input = "分析 MQTT 重连超时的原因".into();
+        st.accept_turn(String::new());
+        for q in [
+            "继续",
+            "第二条具体怎么做？",
+            "第3点呢",
+            "那如果改成 9600 呢？",
+            "expand on step 2",
+            "tell me more",
+            "what if I use DMA?",
+        ] {
+            st.output = "main-answer".into();
+            st.input = q.into();
+            st.preview_question(None, false).unwrap();
+            let p = st.safety.preview.take().unwrap();
+            assert_eq!(p.model, "main", "{q}");
+            assert!(p.question.contains("main-answer"));
+            st.accept_turn("main-answer".into());
+        }
+        st.input = "串口的 8N1 是什么含义？".into();
+        assert_eq!(st.question_profile().model, "fast");
+        assert!(st.previous_exchange(None).is_none());
+        st.input = "继续".into();
+        st.profile.key = "new-test-only".into();
+        assert!(st.previous_exchange(None).is_none());
+        assert_eq!(st.question_profile().model, "fast");
+    }
+
+    #[test]
     fn ambiguous_or_complex_questions_never_leave_main_model_and_stale_routes_stop() {
         let mut st = Studio::default();
         st.profile.key = "fixture-secret".into();
@@ -141,6 +231,10 @@ mod tests {
             "line one\nline two",
             "int a = 0;",
             "修改程序",
+            "估算 115200 8N1 每秒最多传多少字节",
+            "RST 偶发无响应",
+            "Compare DMA and polling",
+            "设计一个双缓冲采样方案",
         ] {
             st.input = input.into();
             assert_eq!(st.question_profile().model, primary);

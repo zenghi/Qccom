@@ -486,7 +486,7 @@ fn prepare_log(path: PathBuf, replay: bool, max_lines: usize, tx: Sender<Result<
 /// 解析日志文件的一行。认得两种格式：
 /// 保存 / 录制的 "2026-10-27 12:34:56.789 RX 内容"（RX / TX / RB / ## 表示方向），
 /// 以及从界面复制的 "12:34:56.789  TX › 内容"（"◆ " 是系统消息，"B › " 是监听口 B）。
-fn parse_log_line(line: &str) -> (Option<NaiveDateTime>, Dir, &str) {
+pub(super) fn parse_log_line(line: &str) -> (Option<NaiveDateTime>, Dir, &str) {
     let mut rest = line;
     let mut ts = None;
     if line.len() >= 27 && line.is_char_boundary(23) {

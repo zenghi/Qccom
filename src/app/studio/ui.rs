@@ -1,7 +1,11 @@
 use super::*;
 impl App {
     pub(in crate::app) fn studio_ui(&mut self, ctx: &egui::Context) {
-        self.studio.poll(ctx);
+        self.studio.surface.begin_frame(ctx.available_rect().size());
+        self.stop_inactive_computer();
+        if let Some(port) = self.studio.poll(ctx) {
+            self.show_studio_port(port);
+        }
         self.poll_agent(ctx);
         self.poll_capture();
         self.studio.patch.poll(ctx);
@@ -23,75 +27,8 @@ impl App {
             self.studio.setup = None;
         }
         self.enforce_draft_policy();
-        let viewport = ctx.screen_rect();
-        let inset = if viewport.width() > 900. { 16.0 } else { 3.0 };
-        let mut bounds = viewport.shrink(inset);
-        if self.studio.docked && bounds.width() > 660. {
-            bounds.min.x = bounds.max.x - (bounds.width() * 0.43).clamp(480., 720.);
-        } else if !self.studio.docked && bounds.width() > 860. {
-            bounds.min.x += 56.;
-        }
-        let frame = egui::Frame::new().fill(BG1()).stroke(st(1.0, LINE_HI())).corner_radius(12.).shadow(epaint::Shadow {
-            offset: [0, 6],
-            blur: 24,
-            spread: 0,
-            color: shade(72),
-        });
-        egui::Window::new(t("研发助手"))
-            .id(egui::Id::new("studio-33"))
-            .title_bar(false)
-            .fixed_pos(bounds.min)
-            .fixed_size(bounds.size() - vec2(2., 2.))
-            .resizable(false)
-            .frame(frame)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                self.studio.focus_layer = Some(ui.layer_id());
-                ui.set_min_size(bounds.size() - vec2(2., 2.));
-                let rect = ui.max_rect();
-                let mut head = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("head")
-                        .max_rect(Rect::from_min_max(rect.min + vec2(12., 0.), pos2(rect.right() - 10., rect.top() + 48.)))
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                self.studio_header(&mut head, viewport.width());
-                let page = self.studio.tab;
-                let mut area = rect.shrink(1.);
-                area.min.y += 48.;
-                ui.painter().hline(area.x_range(), area.top(), st(1., LINE()));
-                let mut content = ui.new_child(egui::UiBuilder::new().id_salt(("studio", page as u8)).max_rect(area));
-                content.set_clip_rect(area.intersect(ui.clip_rect()));
-                if page == Tab::Agent {
-                    self.agent_ui(&mut content);
-                } else if page == Tab::Models {
-                    self.models_ui(&mut content);
-                } else if page == Tab::Ask {
-                    self.workbench_ai(&mut content);
-                } else {
-                    egui::Frame::new().inner_margin(14).show(&mut content, |ui| {
-                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 8.;
-                            if !self.studio.note.is_empty() {
-                                ui.colored_label(ACCENT(), &self.studio.note);
-                            }
-                            match page {
-                                Tab::Agent | Tab::Ask | Tab::Models => unreachable!(),
-                                Tab::Review => self.review_ui(ui),
-                                Tab::Retest => self.retest_ui(ui),
-                                Tab::Trace => self.trace_ui(ui),
-                                Tab::Scene => {
-                                    self.capture_ui(ui);
-                                    ui.separator();
-                                    self.scenes_ui(ui)
-                                }
-                                Tab::Desktop => self.control_ui(ui),
-                            }
-                        });
-                    });
-                }
-            });
+        self.show_studio_surface(ctx);
+        self.stop_inactive_computer();
         if !self.studio.open {
             self.exit_connection();
             self.studio.pending = None;
@@ -191,7 +128,7 @@ impl App {
             match desktop::project_file(root, &path).and_then(|f| self.open_studio_file(&f, n)) {
                 Ok(()) => {
                     self.goto_pane(Pane::Code);
-                    self.studio.open = false
+                    self.studio_reveal_project()
                 }
                 Err(e) => self.studio.note = e,
             }
@@ -199,7 +136,7 @@ impl App {
         if let Some(hash) = commit {
             self.goto_pane(Pane::Git);
             self.gitv.reveal_commit(&hash);
-            self.studio.open = false
+            self.studio_reveal_project()
         }
         if let Some((id, ts)) = log {
             let slot = self.studio.trace_slot;
@@ -211,13 +148,16 @@ impl App {
                     a.auto_scroll = false;
                     a.sel = Some((id, id))
                 });
-                self.studio.open = false;
+                self.studio_reveal_project();
             } else {
                 self.studio.note = "日志已过期，请重新查找".into()
             }
         }
     }
     fn control_ui(&mut self, ui: &mut egui::Ui) {
+        if cfg!(windows) && self.studio.pending.is_none() && ui.button(t("桌面任务")).clicked() {
+            self.open_pilot(false);
+        }
         let mut plan = None;
         if let Some(p) = self.studio.pending.clone() {
             egui::Frame::group(ui.style()).fill(BG2()).show(ui, |ui| {
@@ -356,107 +296,166 @@ impl App {
 }
 
 impl App {
-    fn studio_header(&mut self, ui: &mut egui::Ui, screen_width: f32) {
-        let width = ui.available_width();
-        let original = self.studio.tab;
-        let mut next = original;
-        let mut back = false;
-        ui.spacing_mut().item_spacing.x = 5.;
-        if original == Tab::Models {
-            if ui.button(format!("‹  {}", t("返回"))).clicked() {
-                back = true;
-            }
-            ui.add_space(6.);
-            ui.label(RichText::new(t("模型连接")).size(16.).strong());
+    pub(super) fn studio_content(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        if rect.width() < 140. || rect.height() < 80. {
+            return;
+        }
+        let mut head = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("chat-head")
+                .max_rect(Rect::from_min_max(rect.min + vec2(10., 0.), pos2(rect.right() - 8., rect.top() + 44.)))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        self.studio_header(&mut head);
+        let page = self.studio.tab;
+        let mut area = rect.shrink(1.);
+        area.min.y += 44.;
+        ui.painter().hline(area.x_range(), area.top(), st(1., LINE()));
+        let mut content = ui.new_child(egui::UiBuilder::new().id_salt(("studio", page as u8)).max_rect(area));
+        content.set_clip_rect(area.intersect(ui.clip_rect()));
+        if page == Tab::Agent {
+            self.agent_ui(&mut content);
+        } else if page == Tab::Pilot {
+            self.pilot_ui(&mut content);
+        } else if page == Tab::Models {
+            self.models_ui(&mut content);
+        } else if page == Tab::Ask {
+            self.workbench_ai(&mut content);
         } else {
-            if width > 800. {
-                let (r, _) = ui.allocate_exact_size(vec2(24., 28.), Sense::hover());
-                draw_icon(ui.painter(), r.shrink(2.), Icon::Relations, ACCENT());
-                ui.label(RichText::new(t("研发助手")).strong().size(16.));
-                ui.add_space(6.);
-                ui.separator();
-            }
-            let shortcuts = [
-                (Tab::Agent, "工程智能体"),
-                (Tab::Ask, "普通问答"),
-                (Tab::Retest, "自动复测"),
-                (Tab::Review, "代码审阅"),
-                (Tab::Trace, "故障追溯"),
-                (Tab::Scene, "现场快照"),
-                (Tab::Desktop, "电脑操作"),
-            ];
-            let count = if width > 665. {
-                3
-            } else if width > 435. {
-                2
-            } else {
-                0
-            };
-            for &(page, name) in &shortcuts[..count] {
-                ui.selectable_value(&mut next, page, t(name));
-            }
-            let more = shortcuts[count..].iter().find(|(page, _)| page == &original).map_or("更多", |row| row.1);
-            ui.menu_button(format!("{}  ▾", t(more)), |ui| {
-                for &(page, name) in &shortcuts[count..] {
-                    if ui.selectable_value(&mut next, page, t(name)).clicked() {
-                        ui.close_menu();
+            egui::Frame::new().inner_margin(14).show(&mut content, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 8.;
+                    if !self.studio.note.is_empty() {
+                        ui.colored_label(ACCENT(), &self.studio.note);
                     }
-                }
-                ui.separator();
-                if ui.button(t("模型连接")).clicked() {
-                    next = Tab::Models;
-                    ui.close_menu();
-                }
+                    match page {
+                        Tab::Agent | Tab::Ask | Tab::Pilot | Tab::Models => unreachable!(),
+                        Tab::Review => self.review_ui(ui),
+                        Tab::Retest => self.retest_ui(ui),
+                        Tab::Trace => self.trace_ui(ui),
+                        Tab::Scene => {
+                            self.capture_ui(ui);
+                            ui.separator();
+                            self.scenes_ui(ui)
+                        }
+                        Tab::Desktop => self.control_ui(ui),
+                    }
+                });
             });
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icon_button(ui, Icon::Close, t("关闭"), false).clicked() {
-                self.studio.open = false;
-            }
-            if screen_width > 690. && icon_button(ui, if self.studio.docked { Icon::Maximize } else { Icon::DockRight }, t("切换全屏与右侧停靠"), self.studio.docked).clicked() {
-                self.studio.docked = !self.studio.docked;
-            }
-            if original == Tab::Models {
-                return;
-            }
-            let p = &self.studio.profile;
-            let ready = p.validate(false).is_ok();
-            let width = ui.available_width();
-            if width < 115. {
-                if icon_button(ui, Icon::Gear, t("模型连接"), !ready).clicked() {
-                    next = Tab::Models;
-                }
-                return;
-            }
-            let label = if ready { p.model.as_str() } else { t("配置模型") };
-            let max = (width - 34.).max(36.);
-            let shortened = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(13.), TEXT()).size().x > max;
-            let button = if ready && shortened { t("模型连接") } else { label };
-            let text = RichText::new(format!("{button}  ▾")).size(13.).color(if ready { TEXT() } else { ACCENT() });
-            if ui
-                .add(
-                    egui::Button::new(text)
-                        .min_size(vec2(0., 28.))
-                        .corner_radius(7.)
-                        .fill(if ready { BG2() } else { ACCENT().gamma_multiply(0.12) }),
-                )
-                .on_hover_text(format!("{}  ·  {}\n{}", t("模型连接"), p.name, p.model))
-                .clicked()
-            {
-                next = Tab::Models;
+    }
+}
+
+impl App {
+    fn stop_inactive_computer(&mut self) {
+        self.guard_pilot();
+        if self.studio.computer_job.is_none() {
+            return;
+        }
+        if !self.studio.open {
+            self.studio.stop_receiving();
+        } else if self.studio.context != self.studio_root() {
+            self.studio.stop_receiving();
+            self.studio.note = t("工程已切换，已停止后续操作").into();
+        }
+    }
+    /// Select a tab only. Never pass a connection request through the serial
+    /// picker, change an existing port assignment, or replace a pending send.
+    fn show_studio_port(&mut self, port: crate::serial::PortEntry) {
+        if !self.studio.open || self.studio.context != self.studio_root() {
+            return;
+        }
+        let mut matches = self.ports.iter().filter(|p| p.name.eq_ignore_ascii_case(&port.name));
+        if !self.ports_seen || matches.next() != Some(&port) || matches.next().is_some() {
+            self.studio.output = t("串口列表正在变化，未切换。请重新查询后再试。").into();
+            return;
+        }
+        let slot = self.serial_tabs.iter().copied().find(|&slot| sess::serial_name_eq(self.serial_port_for(slot), &port.name));
+        let slot = slot.unwrap_or_else(|| {
+            let slot = self.new_serial_log_slot();
+            self.with_session(slot, |app| app.s.port.clone_from(&port.name));
+            slot
+        });
+        self.nav_manual();
+        if self.side_pane().is_none() || !self.focus_docked_serial(slot) {
+            self.goto_pane(Pane::Serial(slot));
+        }
+        let status = self.with_session(slot, |app| {
+            if app.conn.is_some() {
+                t("已切换到现有会话，保持原连接。")
+            } else if app.autobaud.is_some() || app.reconnect.is_some() {
+                t("已选中端口，原有自动检测或重连仍在进行。")
+            } else {
+                t("已选中调试端口，未发起连接。")
             }
         });
-        if back {
-            self.exit_connection();
-        } else if next == Tab::Models {
-            self.open_connection();
-        } else if next != original {
-            self.studio.tab = next;
-            self.studio.pending = None;
-            self.studio.note.clear();
-            if next == Tab::Trace && self.studio.origin.is_empty() {
-                self.studio.trace_slot = self.session_slot;
-            }
-        }
+        self.studio.output = format!("**{}** · {status}", port.name);
+        self.studio_reveal_project();
+    }
+}
+
+#[cfg(test)]
+mod serial_navigation_tests {
+    use crate::serial::PortEntry;
+    #[test]
+    fn closing_the_window_revokes_pending_local_computer_actions_before_delivery() {
+        let mut app = super::super::tests::fixture();
+        app.studio.open = true;
+        app.studio.context = app.studio_root();
+        let job = super::computer::Job::new(false);
+        let cancel = job.cancellation();
+        app.studio.computer_job = Some(job);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        app.studio.in_flight = Some(rx);
+        app.stop_inactive_computer();
+        assert!(!cancel.load(std::sync::atomic::Ordering::Acquire));
+        app.studio.open = false;
+        app.stop_inactive_computer();
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert!(app.studio.computer_job.is_none() && app.studio.in_flight.is_none());
+        assert!(tx.send(super::Answer::Delta("late".into())).is_err());
+    }
+    #[test]
+    fn selecting_a_com_preserves_prior_tabs_and_never_opens_a_port() {
+        let mut app = super::super::tests::fixture();
+        app.studio.open = true;
+        app.studio.context = app.studio_root();
+        let port = PortEntry {
+            name: "COM37".into(),
+            desc: "USB 37".into(),
+        };
+        app.ports_seen = true;
+        app.ports = vec![port.clone()];
+        app.s.port = "COM11".into();
+        app.on_rx(b"kept\r\n".to_vec());
+        let old = app.session_slot;
+        let count = app.serial_tabs.len();
+        let total = app.buf.total();
+        app.show_studio_port(port.clone());
+        let selected = app.session_slot;
+        assert_ne!(selected, old);
+        assert_eq!(app.serial_tabs.len(), count + 1);
+        assert_eq!(app.serial_port_for(old), "COM11");
+        assert_eq!(app.serial_port_for(selected), "COM37");
+        assert!(app.conn.is_none() && app.autobaud.is_none() && app.reconnect.is_none() && !app.serial_opened);
+        app.use_session(old);
+        assert_eq!(app.buf.total(), total);
+        app.show_studio_port(port.clone());
+        assert_eq!(app.session_slot, selected);
+        assert_eq!(app.serial_tabs.len(), count + 1);
+        assert!(app.conn.is_none() && app.reconnect.is_none());
+        app.use_session(old);
+        app.ports[0].desc = "identity changed".into();
+        app.show_studio_port(port.clone());
+        assert_eq!(app.session_slot, old);
+        app.ports = vec![port.clone(), port.clone()];
+        app.show_studio_port(port.clone());
+        assert_eq!(app.session_slot, old);
+        app.ports = vec![port.clone()];
+        app.studio.open = false;
+        app.show_studio_port(port);
+        assert_eq!(app.session_slot, old);
     }
 }

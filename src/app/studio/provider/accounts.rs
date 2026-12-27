@@ -82,10 +82,23 @@ impl Accounts {
         let current = disk.first().map(Profile::unlock).unwrap_or_default();
         (current, Self { disk, ..Self::default() })
     }
-    pub fn has_model(&self, name: &str, q: &str) -> bool {
-        self.disk
-            .iter()
-            .any(|p| p.name == name && (p.model.to_lowercase().contains(q) || p.recent.iter().any(|v| v.to_lowercase().contains(q))))
+    pub fn models_at<'a>(&'a self, draft: &Profile) -> impl Iterator<Item = &'a str> {
+        let same_address = self.disk.iter().any(|p| p.name == draft.name && p.endpoint(false) == draft.endpoint(false));
+        self.models(&draft.name).filter(move |_| same_address)
+    }
+    /// Listing saved IDs never calls get/unlock or needs a credential.
+    pub fn models(&self, name: &str) -> impl Iterator<Item = &str> {
+        let saved = self.disk.iter().find(|p| p.name == name);
+        let key = self.session.get(name).map(|(_, key)| key.as_str()).unwrap_or_default();
+        saved
+            .into_iter()
+            .flat_map(|p| [&p.model, &p.quick_model, &p.review_model].into_iter().chain(p.recent.iter().take(24)))
+            .map(String::as_str)
+            .filter(move |id| valid_deployment(id, key))
+    }
+    #[cfg(test)]
+    pub fn fixture(disk: Vec<Profile>) -> Self {
+        Self { disk, ..Default::default() }
     }
     pub fn has_credential(&self, name: &str) -> bool {
         self.session.contains_key(name) || self.disk.iter().any(|p| p.name == name && !p.sealed.is_empty())

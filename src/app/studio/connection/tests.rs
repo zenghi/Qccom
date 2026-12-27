@@ -45,6 +45,7 @@ fn pending_checks_cannot_cross_origins_or_project_policy() {
     let (tx, rx) = mpsc::channel();
     s.job = Some(Job {
         test: Test::List,
+        target: None,
         started: Instant::now(),
         rx,
     });
@@ -101,7 +102,7 @@ fn model_list_and_pings_are_isolated_from_question_and_headers() {
                 }
                 _ => {
                     assert!(text.contains("qccom_ping"));
-                    r#"{"choices":[{"message":{"tool_calls":[{"function":{"name":"qccom_ping"}}]}}]}"#
+                    r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"test-ping","type":"function","function":{"name":"qccom_ping","arguments":"{}"}}]}}]}"#
                 }
             };
             write!(sock, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{r}", r.len()).unwrap();
@@ -161,4 +162,131 @@ fn retiring_credentials_scrubs_pending_and_parked_questions() {
     assert_eq!(st.input, "payload [已隐藏]");
     let (text, restricted, _) = st.last_draft.unwrap();
     assert!(restricted && !text.contains("fixture-key"));
+}
+
+#[test]
+fn transient_probe_failures_preserve_the_previous_capability_and_stream_choice() {
+    let ctx = egui::Context::default();
+    let mut setup = Setup::new(&Studio::default(), Tab::Ask);
+    let finish = |setup: &mut Setup, kind: Probe, result| {
+        let (tx, rx) = mpsc::channel();
+        setup.job = Some(Job {
+            test: Test::Check(kind),
+            target: Some((Role::Main, Probes::identity(&setup.draft))),
+            started: Instant::now(),
+            rx,
+        });
+        tx.send(result).unwrap();
+        setup.poll(&ctx);
+        assert!(setup.job.is_none());
+    };
+    for kind in [Probe::Stream, Probe::Tool] {
+        setup.draft.stream = true;
+        finish(&mut setup, kind, Ok(vec![]));
+        finish(&mut setup, kind, Err("HTTP 429".into()));
+        assert!(!setup.feedback.as_ref().unwrap().0 && !setup.probes.unsupported(&setup.draft, kind));
+        assert!(setup.draft.stream);
+        finish(
+            &mut setup,
+            kind,
+            Err(provider::RequestError {
+                incompatible: true,
+                message: "plain text".into(),
+            }),
+        );
+        assert!(setup.probes.unsupported(&setup.draft, kind));
+        assert_eq!(setup.draft.stream, kind == Probe::Tool);
+        finish(&mut setup, kind, Err("HTTP 504".into()));
+        assert!(setup.probes.unsupported(&setup.draft, kind));
+        finish(&mut setup, kind, Ok(vec![]));
+        assert!(!setup.probes.unsupported(&setup.draft, kind));
+    }
+}
+
+#[test]
+fn three_deployment_probes_route_fixed_requests_without_leaking_other_roles_or_drafts() {
+    use serde_json::json;
+    let ok = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}]});
+    let (mut profile, server) = provider::agent::tests::server(Wire::Chat, vec![ok.clone(), ok.clone(), ok]);
+    profile.model = "main-deploy".into();
+    profile.quick_model = "  fast-deploy  ".into();
+    profile.review_model = "review-deploy".into();
+    profile.stream = true;
+    let mut st = Studio::default();
+    st.input = "private-task-fixture".into();
+    let ctx = egui::Context::default();
+    let mut setup = Setup::new(&st, Tab::Ask);
+    setup.replace(profile.clone(), false);
+    for (role, probe) in [(Role::Main, Probe::Text), (Role::Quick, Probe::Stream), (Role::Review, Probe::Tool)] {
+        setup.start_for(&ctx, Test::Check(probe), true, role);
+        let now = Instant::now();
+        while setup.job.is_some() {
+            assert!(now.elapsed() < Duration::from_secs(8));
+            setup.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(setup.feedback.as_ref().unwrap().1.contains(role.label()));
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    for (index, model) in ["main-deploy", "fast-deploy", "review-deploy"].into_iter().enumerate() {
+        assert_eq!(requests[index]["model"], model);
+        assert!(!requests[index].to_string().contains("private-task-fixture"));
+    }
+    assert_eq!(requests[1]["stream"], true);
+    assert!(requests[2].to_string().contains("qccom_ping"));
+    let fast = setup.check_profile(Role::Quick);
+    let review = setup.check_profile(Role::Review);
+    assert!(setup.probes.status(&profile, Probe::Text).unwrap().is_ok());
+    assert!(setup.probes.unsupported(&fast, Probe::Stream));
+    assert!(setup.probes.unsupported(&review, Probe::Tool));
+    assert!(!setup.probes.unsupported(&profile, Probe::Stream));
+    assert!(!setup.probes.unsupported(&profile, Probe::Tool));
+    assert!(setup.draft.stream);
+    st.profile = profile;
+    st.probes = setup.probes;
+    st.input = "What is UART?".into();
+    st.preview_question(None, false).unwrap();
+    let preview = st.safety.preview.as_ref().unwrap();
+    assert_eq!(preview.model, "fast-deploy");
+    assert!(!preview.stream && st.preview_current(preview, &None, false));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&preview.body).unwrap()["stream"], false);
+    assert!(st.profile.stream);
+}
+
+#[test]
+fn stale_role_results_are_discarded_and_empty_roles_share_the_main_checks() {
+    let mut setup = Setup::new(&Studio::default(), Tab::Ask);
+    setup.draft.quick_model = "quick".into();
+    let target = setup.check_profile(Role::Quick);
+    let (tx, rx) = mpsc::channel();
+    setup.job = Some(Job {
+        test: Test::Check(Probe::Tool),
+        target: Some((Role::Quick, Probes::identity(&target))),
+        started: Instant::now(),
+        rx,
+    });
+    tx.send(Ok(vec![])).unwrap();
+    setup.draft.quick_model.clear();
+    setup.poll(&egui::Context::default());
+    assert!(setup.job.is_none() && setup.feedback.is_none());
+    assert!(setup.probes.status(&setup.draft, Probe::Tool).is_none());
+    setup.probes.record(&setup.draft, Probe::Text, Ok(()));
+    assert!(setup.probes.status(&setup.check_profile(Role::Quick), Probe::Text).unwrap().is_ok());
+    assert!(setup.probes.status(&target, Probe::Text).is_none());
+}
+
+#[test]
+fn saving_a_promoted_quick_model_respects_its_probe_even_with_settings_collapsed() {
+    let mut setup = Setup::new(&Studio::default(), Tab::Ask);
+    setup.draft.model = "main".into();
+    setup.draft.quick_model = "other".into();
+    setup.draft.stream = true;
+    let other = setup.check_profile(Role::Quick);
+    setup.probes.record(&other, Probe::Stream, Err("unsupported".into()));
+    assert!(setup.effective_draft().stream);
+    setup.draft.model = "other".into();
+    assert!(!setup.effective_draft().stream);
+    setup.probes.record(&other, Probe::Stream, Ok(()));
+    assert!(setup.effective_draft().stream);
 }

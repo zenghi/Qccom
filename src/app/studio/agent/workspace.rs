@@ -25,6 +25,43 @@ pub(super) struct Change {
     pub after: String,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Replacement {
+    pub before: String,
+    pub after: String,
+    pub start_line: Option<usize>,
+}
+
+// A line hint limits the start position, never substitutes for an exact
+// match. Restrict the first line even when the replacement spans several.
+fn locate(text: &str, before: &str, line: Option<usize>) -> Result<usize, &'static str> {
+    let (base, span) = match line {
+        None => (0, text),
+        Some(0) => return Err("start_line 从 1 开始"),
+        Some(n) => {
+            let mut start = 0;
+            if n > 1 {
+                start = text.match_indices('\n').nth(n - 2).ok_or("start_line 超出文件范围")?.0 + 1;
+            }
+            (start, &text[start..])
+        }
+    };
+    let miss = "指定位置未找到原文，请重新读取当前草稿";
+    let index = span.find(before).ok_or(miss)?;
+    let starts_here = |offset| line.is_none() || !span[..offset].contains('\n');
+    if !starts_here(index) {
+        return Err(miss);
+    }
+    // Ordinary match_indices would miss overlapping matches like aa in aaa.
+    let second = index + before.chars().next().ok_or(miss)?.len_utf8();
+    if span[second..].find(before).is_some_and(|i| starts_here(second + i)) {
+        return Err("原文有多处匹配，请提供 start_line 或增加前后文");
+    }
+    Ok(base + index)
+}
+
+#[derive(Clone)]
 struct Document {
     created: bool,
     original: Vec<u8>,
@@ -47,13 +84,16 @@ impl Document {
     }
 }
 
+// A worker stages results independently. Sharing the index and unmodified
+// documents keeps a checkpoint inexpensive even with a large source tree.
+#[derive(Clone)]
 pub(super) struct Workspace {
     pub root: PathBuf,
     // Relative paths as spelled by Git. Do not turn a model argument into
     // a pathspec or guess case-insensitive aliases on Windows.
-    tracked: BTreeSet<String>,
+    tracked: Arc<BTreeSet<String>>,
     revision: String,
-    docs: BTreeMap<String, Document>,
+    docs: BTreeMap<String, Arc<Document>>,
     installed: BTreeSet<String>,
 }
 
@@ -95,7 +135,7 @@ fn safe_name(path: &str) -> bool {
 
 // Allow a smaller set for inspection/editing than for a trusted local build.
 // In particular, the agent cannot mutate manifests, build scripts or hooks.
-pub(super) fn allowed(path: &str) -> bool {
+pub(in crate::app::studio) fn allowed(path: &str) -> bool {
     if !safe_name(path) {
         return false;
     }
@@ -268,11 +308,14 @@ impl Workspace {
         let (tracked, revision) = index(&root)?;
         Ok(Self {
             root,
-            tracked,
+            tracked: Arc::new(tracked),
             revision,
             docs: BTreeMap::new(),
             installed: BTreeSet::new(),
         })
+    }
+    pub(super) fn build_inputs(&self) -> impl Iterator<Item = &str> {
+        self.tracked.iter().map(String::as_str)
     }
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.tracked.iter().map(String::as_str).filter(|p| allowed(p))
@@ -323,12 +366,12 @@ impl Workspace {
         }
         self.docs.insert(
             path.into(),
-            Document {
+            Arc::new(Document {
                 created: false,
                 original,
                 before: text.clone(),
                 after: text.clone(),
-            },
+            }),
         );
         Ok(text)
     }
@@ -362,26 +405,38 @@ impl Workspace {
         if after.trim().is_empty() {
             return Err("新建源文件不能为空".into());
         }
-        self.tracked.insert(path.into());
+        Arc::make_mut(&mut self.tracked).insert(path.into());
         self.docs.insert(
             path.into(),
-            Document {
+            Arc::new(Document {
                 created: true,
                 original: Vec::new(),
                 before: String::new(),
                 after,
-            },
+            }),
         );
         Ok(format!("已新建草稿 · {path}，未写入工程"))
     }
+    #[cfg(test)]
     pub fn edit(&mut self, path: &str, before: &str, after: &str) -> Result<String, String> {
+        self.edit_blocks(
+            path,
+            &[Replacement {
+                before: before.into(),
+                after: after.into(),
+                start_line: None,
+            }],
+        )
+    }
+
+    // Resolve every match in one immutable version. A failing block leaves
+    // all preceding replacements unmodified, even inside the draft.
+    pub fn edit_blocks(&mut self, path: &str, edits: &[Replacement]) -> Result<String, String> {
         if self.applied() {
             return Err("本次改动已应用，请先撤销或另起任务".into());
         }
-        let before = before.replace("\r\n", "\n");
-        let after = after.replace("\r\n", "\n");
-        if before.trim().is_empty() || before == after || before.len().max(after.len()) > 64 * 1024 || after.starts_with(BOM) || after.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
-            return Err("替换内容无效，请提供唯一的原文与新内容，每段最多 64 KiB".into());
+        if !(1..=8).contains(&edits.len()) {
+            return Err("一次只接受同一个文件中的 1 至 8 处修改".into());
         }
         let count = self.docs.values().filter(|d| d.before != d.after).count();
         let doc = self.docs.get_mut(path).ok_or("请先读取需修改的文件")?;
@@ -391,12 +446,33 @@ impl Workspace {
         if doc.original.contains(&b'\r') && doc.original.iter().filter(|&&c| c == b'\r').count() != doc.before.matches('\n').count() {
             return Err("文件混用了不同换行，请先统一换行".into());
         }
-        let start = doc.after.find(&before).ok_or("当前草稿中找不到原文，请重新读取")?;
-        if doc.after.rfind(&before) != Some(start) {
-            return Err("原文有多处匹配，请添加前后文".into());
+        let mut parts = Vec::with_capacity(edits.len());
+        for (index, edit) in edits.iter().enumerate() {
+            let before = edit.before.replace("\r\n", "\n");
+            let after = edit.after.replace("\r\n", "\n");
+            if before.trim().is_empty() || before == after || before.len().max(after.len()) > 64 * 1024 || after.starts_with(BOM) || after.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            {
+                return Err("替换内容无效，请提供唯一的原文与新内容，每段最多 64 KiB".into());
+            }
+            let start = locate(&doc.after, &before, edit.start_line).map_err(|e| format!("#{} · {e}", index + 1))?;
+            let line = doc.after[..start].matches('\n').count() + 1;
+            parts.push((start, start + before.len(), after, line));
         }
-        let mut next = doc.after.clone();
-        next.replace_range(start..start + before.len(), &after);
+        parts.sort_unstable_by_key(|p| p.0);
+        let mut next = String::with_capacity(doc.after.len());
+        let mut cursor = 0;
+        for (start, end, after, _) in &parts {
+            if *start < cursor {
+                return Err("修改范围重叠，请合并重叠部分后重试，草稿未变".into());
+            }
+            next.push_str(&doc.after[cursor..*start]);
+            next.push_str(after);
+            cursor = *end;
+        }
+        next.push_str(&doc.after[cursor..]);
+        if next == doc.after {
+            return Err("组合修改未产生变化".into());
+        }
         if doc.created && next.trim().is_empty() {
             return Err("新建源文件不能为空".into());
         }
@@ -404,8 +480,10 @@ impl Workspace {
         if next.len() + eol_bytes + usize::from(doc.original.starts_with(BOM.as_bytes())) * BOM.len() > FILE_LIMIT {
             return Err("修改后文件超过 512 KiB".into());
         }
+        let doc = Arc::make_mut(doc);
         doc.after = next;
-        Ok(format!("已更新草稿 · {path} · 第 {} 行，未写入工程", doc.after[..start].matches('\n').count() + 1))
+        let lines = parts.iter().map(|v| v.3.to_string()).collect::<Vec<_>>().join("、");
+        Ok(format!("已更新草稿 · {path} · 修改前第 {lines} 行，未写入工程"))
     }
     pub fn changes(&self) -> Vec<Change> {
         self.docs
@@ -436,7 +514,7 @@ impl Workspace {
         self.check_revision()?;
         let tmp = tempfile::Builder::new().prefix("qccom-agent-").tempdir().map_err(crate::history::io_msg)?;
         let mut remaining = COPY_LIMIT;
-        for name in &self.tracked {
+        for name in self.tracked.iter() {
             if cancel.load(Ordering::Acquire) {
                 return Err("已取消".into());
             }
@@ -474,11 +552,14 @@ impl Workspace {
         self.tracked.contains(name) && ordinary(&self.root, name).is_ok()
     }
     pub fn verify(&self, action: Verification, cancel: Arc<AtomicBool>) -> Result<String, String> {
+        self.verify_guarded(action, cancel, None)
+    }
+    pub(super) fn verify_guarded(&self, action: Verification, cancel: Arc<AtomicBool>, attempt: Option<&mut super::repair::Attempt>) -> Result<String, String> {
         let tmp = self.copy(&cancel)?;
-        action.execute(self, tmp.path(), cancel)
+        action.execute(self, tmp.path(), cancel, attempt)
     }
 
-    pub fn apply(&mut self, paths: &[String]) -> Result<(), String> {
+    fn selected_paths(&self, paths: &[String]) -> Result<BTreeSet<String>, String> {
         if self.applied() || paths.is_empty() || paths.len() > CHANGE_LIMIT {
             return Err("请选择尚未应用的改动".into());
         }
@@ -486,7 +567,40 @@ impl Workspace {
         if selected.len() != paths.len() || paths.iter().any(|path| !self.docs.get(path).is_some_and(|d| d.before != d.after)) {
             return Err("选择项重复或已经过期".into());
         }
-        self.install(selected, false)
+        Ok(selected)
+    }
+
+    /// Verify the exact overlay offered by local review. An unchecked edit
+    /// still participates in stale-file checks, but contributes its original
+    /// bytes. An unchecked addition is absent, including from build detection.
+    pub(super) fn selection(&self, paths: &[String]) -> Result<Self, String> {
+        let selected = self.selected_paths(paths)?;
+        let mut tracked = self.tracked.clone();
+        let mut docs = BTreeMap::new();
+        for (name, doc) in &self.docs {
+            let mut copy = doc.clone();
+            if !selected.contains(name) {
+                if doc.created {
+                    Arc::make_mut(&mut tracked).remove(name);
+                    continue;
+                }
+                if doc.after != doc.before {
+                    Arc::make_mut(&mut copy).after.clone_from(&doc.before);
+                }
+            }
+            docs.insert(name.clone(), copy);
+        }
+        Ok(Self {
+            root: self.root.clone(),
+            revision: self.revision.clone(),
+            tracked,
+            docs,
+            installed: Default::default(),
+        })
+    }
+
+    pub fn apply(&mut self, paths: &[String]) -> Result<(), String> {
+        self.install(self.selected_paths(paths)?, false)
     }
 
     pub fn undo(&mut self) -> Result<(), String> {
@@ -669,6 +783,69 @@ mod tests {
         w.edit("src/a.c", "x = 2;", "x = 8;\r\nint z = 2;").unwrap();
         w.edit("src/b.h", "Y 3", "Y 9").unwrap();
         w
+    }
+
+    #[test]
+    fn selected_verification_uses_only_chosen_changes_and_detects_disk_drift() {
+        let dir = project();
+        let root = dir.path();
+        let mut w = changes(root);
+        w.create("src/new.c", "int new_value;\n").unwrap();
+        let paths = ["src/b.h".to_string()];
+        let subset = w.selection(&paths).unwrap();
+        let cancel = AtomicBool::new(false);
+        let temp = subset.copy(&cancel).unwrap();
+        assert_eq!(fs::read(temp.path().join("src/a.c")).unwrap(), fs::read(root.join("src/a.c")).unwrap());
+        assert_eq!(fs::read_to_string(temp.path().join("src/b.h")).unwrap(), "#define Y 9\n");
+        assert!(!temp.path().join("src/new.c").exists());
+        assert_eq!(fs::read_to_string(root.join("src/b.h")).unwrap(), "#define Y 3\n");
+        assert_eq!(w.changes().len(), 3);
+        assert_eq!(subset.changes().len(), 1);
+        assert!(w.selection(&[]).is_err() && w.selection(&["extra.c".into()]).is_err());
+        assert!(w.selection(&["src/b.h".into(), "src/b.h".into()]).is_err());
+        let addition = w.selection(&["src/new.c".into()]).unwrap().copy(&cancel).unwrap();
+        assert!(addition.path().join("src/new.c").is_file() && !root.join("src/new.c").exists());
+        fs::write(root.join("src/a.c"), "external").unwrap();
+        assert!(subset.copy(&cancel).is_err());
+    }
+
+    #[test]
+    fn edit_blocks_use_one_based_exact_anchors_and_one_immutable_snapshot() {
+        let dir = project();
+        let root = dir.path();
+        let original = "首行\r\nwait(2);\r\nwait(2);\r\n// done\r\n";
+        fs::write(root.join("src/a.c"), original).unwrap();
+        let mut w = Workspace::new(root).unwrap();
+        w.read("src/a.c").unwrap();
+        let block = |before: &str, after: &str, start_line| Replacement {
+            before: before.into(),
+            after: after.into(),
+            start_line,
+        };
+        for bad in [
+            vec![block("wait(2);", "no", None)],
+            vec![block("wait(2);", "no", Some(1))],
+            vec![block("wait(2);", "no", Some(0))],
+            vec![block("wait(2);", "no", Some(usize::MAX))],
+            vec![block("首行", "new", None), block("not here", "missing", None)],
+            vec![block("wait(2);", "no", Some(2)), block("2", "8", Some(2))],
+            vec![block("wait(2);", "new", Some(2)), block("new", "no", Some(2))],
+            vec![block("首行", "new", None), block("// done", "\0", None)],
+        ] {
+            assert!(w.edit_blocks("src/a.c", &bad).is_err());
+            assert!(w.changes().is_empty());
+        }
+        assert!(locate("哈哈哈", "哈哈", Some(1)).is_err());
+        let result = w
+            .edit_blocks(
+                "src/a.c",
+                &[block("wait(2);\r\n// done", "wait(9);", Some(3)), block("首行", "首行\n新增", Some(1)), block("2", "6", Some(2))],
+            )
+            .unwrap();
+        assert!(result.contains("1、2、3"));
+        assert_eq!(w.inspect("src/a.c").unwrap(), "首行\n新增\nwait(6);\nwait(9);\n");
+        assert_eq!(w.docs["src/a.c"].encoded(), "首行\r\n新增\r\nwait(6);\r\nwait(9);\r\n".as_bytes());
+        assert_eq!(fs::read_to_string(root.join("src/a.c")).unwrap(), original);
     }
 
     #[test]

@@ -307,6 +307,7 @@ pub enum Act {
     ThemeToggle,
     CheckUpdate,
     ToggleShell,
+    ToggleStudio,
     NewShell,
     // 调试页
     Connect,
@@ -470,6 +471,7 @@ acts! {
     Act::PageCompare, "page.compare", "切换到比较页", Global, ["Ctrl+Shift+M"], true;
     Act::ThemeToggle, "theme.toggle", "切换深色 / 浅色主题", Global, ["Ctrl+K Ctrl+T"];
     Act::CheckUpdate, "update.check", "检查更新", Global, [];
+    Act::ToggleStudio, "studio.toggle", "显示 / 隐藏 AI 对话", Global, ["Ctrl+Shift+I"], true;
     Act::ToggleShell, "shell.toggle", "显示 / 隐藏终端面板", Global, ["Ctrl+Shift+`", "Alt+F12"], true;
     Act::NewShell, "shell.new", "新建终端", Global, ["Ctrl+Shift+5"], true;
     Act::Connect, "conn.toggle", "连接 / 断开", Debug, ["F5"], true;

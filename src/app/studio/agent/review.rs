@@ -272,6 +272,7 @@ mod tests {
         task.finish_tools(
             &p,
             ToolResult {
+                attempt: None,
                 workspace: None,
                 diffs: Some(vec![diff]),
                 outcome: Ok("edited".into()),

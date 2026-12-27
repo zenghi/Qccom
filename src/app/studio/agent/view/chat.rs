@@ -1,4 +1,23 @@
 use super::*;
+use crate::app::studio::markdown;
+
+fn nested(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
+    // egui 0.31 always places a submenu at the right edge of its parent.
+    // Expand in place on narrow displays so neither menu covers the other.
+    if ui.ctx().screen_rect().width() < 500. {
+        ui.collapsing(title, content);
+    } else {
+        ui.menu_button(title, content);
+    }
+}
+
+// CollapsingHeader uses Extend, even inside a narrow scroll area. Pre-layout
+// its title so one long tool path cannot widen every following message.
+fn summary_header(ui: &egui::Ui, title: &str, color: Color32) -> egui::CollapsingHeader {
+    let width = (ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x - 3.).max(8.);
+    let text = egui::WidgetText::from(RichText::new(title).color(color));
+    egui::CollapsingHeader::new(text.into_galley(ui, Some(egui::TextWrapMode::Truncate), width, egui::TextStyle::Button))
+}
 
 impl Task {
     pub(super) fn approval(&mut self, ui: &mut egui::Ui, click: &mut Click) {
@@ -9,12 +28,24 @@ impl Task {
             ui.weak(t("正在并行调查，完成后可选择要汇总的报告。"));
             return;
         }
+        let recover = |ui: &mut egui::Ui, click: &mut Click| {
+            let pending = self.team.interrupted();
+            if pending > 0
+                && ui
+                    .button(format!("{} · {pending}", t("恢复中断成员")))
+                    .on_hover_text(t("保留已完成的报告，重新预览待发请求。已发请求仍计入轮次。"))
+                    .clicked()
+            {
+                *click = Click::RetryTeam;
+            }
+        };
         if team && !self.team.waiting() {
             let n = self.team.members.iter().filter(|m| m.selected && m.report().is_some()).count();
             ui.horizontal_wrapped(|ui| {
                 if primary_button(ui, if n == 0 { t("仅主智能体继续") } else { t("汇总并预览") }).clicked() {
                     *click = Click::Combine;
                 }
+                recover(ui, click);
                 ui.label(format!("{}  {n} / 3", t("选用报告")));
             });
             return;
@@ -34,9 +65,12 @@ impl Task {
                 ui.label(b.model.trim());
             }
             ui.label(format!("{n} × API  ·  {:.1} KiB", bytes as f32 / 1024.));
-            ui.checkbox(&mut self.show_json, t("检查完整请求 JSON"));
+            if ui.selectable_label(self.show_json, if self.show_json { t("收起") } else { t("检查完整请求 JSON") }).clicked() {
+                self.show_json = !self.show_json;
+            }
         });
         if team {
+            recover(ui, click);
             // Show only requests awaiting this grant. Keep role names visible
             // even when a long deployment ID wraps on a half-width window.
             let routes = team::ROLES
@@ -51,148 +85,78 @@ impl Task {
         if !b.local {
             ui.colored_label(WARN(), t("请求可能计费。后续源码、差异和工具结果会发送到此端点，请核对脱敏内容。"));
         }
-        ui.horizontal_wrapped(|ui| {
-            if !b.local {
-                ui.checkbox(&mut self.grant, t("已核对外发范围和本轮内容"));
-            }
-            let remaining = if team {
-                self.team
-                    .members
-                    .iter()
-                    .filter(|m| m.task.phase == Phase::Preview)
-                    .map(|m| m.task.budget.saturating_sub(m.task.turns))
-                    .sum()
-            } else {
-                self.budget.saturating_sub(self.turns)
-            };
-            ui.checkbox(&mut self.auto, format!("{}  ≤ {remaining}", t("本次任务允许连续请求"))).on_hover_text(if team {
+    }
+    // Kept outside the scrollable request metadata so a long endpoint or
+    // three different model descriptions cannot push confirmation off-screen.
+    pub(super) fn approval_actions(&mut self, ui: &mut egui::Ui, click: &mut Click) {
+        let Some(binding) = &self.binding else { return };
+        let team = self.phase == Phase::Team;
+        let local = binding.local;
+        let remaining = if team {
+            self.team
+                .members
+                .iter()
+                .filter(|m| m.task.phase == Phase::Preview)
+                .map(|m| m.task.budget.saturating_sub(m.task.turns))
+                .sum()
+        } else {
+            self.budget.saturating_sub(self.turns)
+        };
+        let continuous = |ui: &mut egui::Ui, auto: &mut bool| {
+            ui.checkbox(auto, format!("{}  ≤ {remaining}", t("本次任务允许连续请求"))).on_hover_text(if team {
                 t("各成员的后续请求自动发往上方对应的模型。关闭后逐轮预览。")
             } else {
                 t("后续读取、搜索和草稿结果自动发送到同一模型。关闭后逐轮预览。")
             });
-        });
-        let allowed = b.local || self.grant;
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(allowed, |ui| {
-                if primary_button(
-                    ui,
-                    if team {
-                        t("并行调查")
-                    } else if self.turns == 0 {
-                        t("开始任务")
-                    } else {
-                        t("发送本轮")
-                    },
-                )
-                .clicked()
-                {
+        };
+        let stacked = ui.available_width() < 550.;
+        if !local && stacked {
+            continuous(ui, &mut self.auto);
+        }
+        let action = match (local, self.auto, team) {
+            (false, true, _) => t("确认连续发送"),
+            (false, false, true) => t("确认并行发送"),
+            (false, false, false) => t("确认发送本轮"),
+            (true, _, true) => t("并行调查"),
+            (true, _, _) if self.turns == 0 => t("开始任务"),
+            _ => t("发送本轮"),
+        };
+        ui.horizontal(|ui| {
+            if icon_button(ui, Icon::Pause, t("暂停任务"), false).clicked() {
+                *click = Click::Pause;
+            }
+            if !local && !stacked {
+                continuous(ui, &mut self.auto);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary_button(ui, action).clicked() {
                     *click = if team { Click::FanOut } else { Click::Send };
                 }
+                if self.turns == 0 && self.team.members.iter().all(|m| m.task.turns == 0) {
+                    let back = if ui.available_width() < 105. {
+                        icon_button(ui, Icon::Restore, t("返回编辑"), false)
+                    } else {
+                        ui.button(t("返回编辑"))
+                    };
+                    if back.clicked() {
+                        self.restore_unsubmitted();
+                    }
+                } else if team && ui.button(t("跳过待发项")).on_hover_text(t("仅汇总已选报告，预览主智能体的请求。")).clicked() {
+                    *click = Click::SkipTeam;
+                }
             });
-            if self.turns == 0 && self.team.members.iter().all(|m| m.task.turns == 0) && ui.button(t("返回编辑")).clicked() {
-                *self = Task {
-                    goal: self.history.first().map(|e| e.body.clone()).unwrap_or_default(),
-                    cap: self.cap,
-                    plan_only: self.plan_only,
-                    team: team::Team {
-                        enabled: self.team.enabled,
-                        ..Default::default()
-                    },
-                    attached_root: self.attached_root.clone(),
-                    has_ids: self.has_ids,
-                    local_only: self.local_only,
-                    has_logs: self.has_logs,
-                    ..Default::default()
-                };
-            }
         });
     }
-    pub(super) fn compose(&mut self, ui: &mut egui::Ui, click: &mut Click, has_draft: bool, desk: &mut Desk, setup: Setup, short: bool) {
+    pub(super) fn additions(&mut self, ui: &mut egui::Ui, click: &mut Click, has_draft: bool, desk: &mut Desk, parked: &[Task]) {
         let idle = self.phase == Phase::Idle;
-        let id = self.input_id();
-        let rows = if short {
-            1
-        } else if desk.expanded {
-            8
-        } else {
-            3
-        };
-        let response = egui::ScrollArea::vertical()
-            .max_height((rows * 19 + 5) as f32)
-            .id_salt(("goal", id))
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.goal)
-                        .id_salt(("agent-goal", id))
-                        .frame(false)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(rows)
-                        .hint_text(if idle {
-                            t("描述问题、期望结果和验证方法…")
-                        } else {
-                            t("继续追问，保留上下文和未写入的草稿…")
-                        })
-                        .char_limit(48000),
-                )
-            })
-            .inner;
-        if std::mem::take(&mut desk.focus) {
-            response.request_focus();
-        }
-        if !short {
-            ui.separator();
-        }
-        let wide = ui.available_width() > 560.;
-        let compact = ui.available_width() < 390.;
-        let action = match setup {
-            Setup::Project => t("打开工程"),
-            Setup::Key => t("配置 API Key"),
-            Setup::Model | Setup::LocalOnly => t("模型设置"),
-            Setup::Ready => t("预览任务"),
-        };
-        let shortcut = response.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter));
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.;
-            let area = ui.available_width();
-            let options = |ui: &mut egui::Ui, task: &mut Task, desk: &mut Desk| {
-                let title = if area < 300. {
-                    t("模式")
-                } else if task.plan_only {
-                    t("只读规划")
-                } else {
-                    t("编码与验证")
-                };
-                ui.menu_button(format!("{title} ▾"), |ui| {
-                    if idle {
-                        ui.selectable_value(&mut task.plan_only, false, t("编码与验证"));
-                        ui.selectable_value(&mut task.plan_only, true, t("只读规划"));
-                        ui.separator();
-                        ui.checkbox(&mut task.team.enabled, t("多智能体")).on_hover_text(t("三名只读成员分别查证，选用报告后由主智能体继续。"));
-                        ui.separator();
-                    } else if task.plan_only && ui.button(t("继续编码")).clicked() {
-                        task.start_coding(desk);
-                        ui.close_menu();
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(t("最多"));
-                        let mut n = task.cap();
-                        if ui.add(egui::DragValue::new(&mut n).range(2..=24).suffix(t("轮"))).changed() {
-                            task.cap = n;
-                        }
-                    });
-                    if !short {
-                        ui.checkbox(&mut desk.expanded, t("展开输入框"));
-                    }
-                    if !task.goal.is_empty() && ui.button(t("清空输入")).clicked() {
-                        task.clear_input();
-                        ui.close_menu();
-                    }
-                });
-            };
-            ui.menu_button(if wide { format!("＋ {}", t("上下文")) } else { "＋".into() }, |ui| {
-                for (name, item) in [(t("函数或选区"), Click::Selection), (t("最近日志"), Click::Logs)] {
-                    if ui.button(name).clicked() {
-                        *click = item;
+        let editing = (idle || self.phase == Phase::Done) && !self.applied();
+        ui.menu_button(RichText::new("＋").size(19.).strong(), |ui| {
+            ui.set_min_width(158.);
+            ui.set_max_width(238.);
+            if editing {
+                for (label, action) in [(t("函数或选区"), Click::Selection), (t("最近日志"), Click::Logs)] {
+                    if ui.button(label).clicked() {
+                        *click = action;
                         ui.close_menu();
                     }
                 }
@@ -204,39 +168,136 @@ impl Task {
                     *click = Click::Import;
                     ui.close_menu();
                 }
-            })
-            .response
-            .on_hover_text(t("上下文"));
-            if area > 205. {
-                options(ui, self, desk);
-                if !compact && idle && ui.available_width() > 235. {
-                    ui.checkbox(&mut self.team.enabled, t("多智能体")).on_hover_text(t("三名只读成员分别查证，选用报告后由主智能体继续。"));
-                } else if idle && self.team.enabled && ui.available_width() > 168. {
-                    pill(ui, "×3", VIOLET());
+                ui.separator();
+            }
+            if !self.active() {
+                nested(ui, t("任务列表"), |ui| {
+                    ui.set_max_width(215.);
+                    if ui.add_enabled(parked.len() < 4, egui::Button::new(t("新建任务"))).clicked() {
+                        *click = Click::Switch(None);
+                        ui.close_menu();
+                    }
+                    for (i, task) in parked.iter().enumerate().rev() {
+                        let name = if task.title.is_empty() { t("未发送草稿") } else { &task.title };
+                        if ui.add(egui::Button::new(name).truncate()).on_hover_text(name).clicked() {
+                            *click = Click::Switch(Some(i));
+                            ui.close_menu();
+                        }
+                    }
+                    if !self.history.is_empty() || !self.goal.is_empty() {
+                        ui.separator();
+                        if ui.button(t("清除此任务…")).clicked() {
+                            *click = Click::Discard;
+                            ui.close_menu();
+                        }
+                    }
+                    ui.weak(t("仅保留在本次会话，关闭软件后清除"));
+                });
+            }
+            nested(ui, t("任务策略"), |ui| {
+                if editing {
+                    if idle {
+                        ui.selectable_value(&mut self.plan_only, false, t("编码与验证"));
+                        ui.selectable_value(&mut self.plan_only, true, t("只读规划"));
+                        ui.checkbox(&mut self.team.enabled, t("多智能体")).on_hover_text(t("三名只读成员分别查证，选用报告后由主智能体继续。"));
+                    } else if self.plan_only && ui.button(t("继续编码")).clicked() {
+                        self.start_coding(desk);
+                        ui.close_menu();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(t("最多"));
+                        let mut n = self.cap();
+                        if ui.add(egui::DragValue::new(&mut n).range(2..=24).suffix(t("轮"))).changed() {
+                            self.cap = n;
+                        }
+                    });
+                    ui.checkbox(&mut desk.expanded, t("展开输入框"));
                 }
+                ui.checkbox(&mut desk.detailed, t("展开工具步骤"));
+                if !self.history.is_empty() && ui.button(t("概览")).clicked() {
+                    desk.page = Page::Overview;
+                    ui.close_menu();
+                }
+                if !self.team.members.is_empty() && ui.button(t("协作调查")).clicked() {
+                    desk.page = Page::Team;
+                    ui.close_menu();
+                }
+                if editing && !self.goal.is_empty() && ui.button(t("清空输入")).clicked() {
+                    self.clear_input();
+                    ui.close_menu();
+                }
+            });
+            if idle && ui.button(t("先用普通问答")).clicked() {
+                *click = Click::Ask;
+                ui.close_menu();
+            }
+        })
+        .response
+        .on_hover_text(t("上下文"));
+    }
+    pub(super) fn compose(&mut self, ui: &mut egui::Ui, click: &mut Click, has_draft: bool, desk: &mut Desk, setup: Setup, short: bool, parked: &[Task]) {
+        let id = self.input_id();
+        let editor = ui.make_persistent_id(("agent-goal", id));
+        let shortcut = ui.memory(|m| m.has_focus(editor)) && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter));
+        let rows = if short {
+            1
+        } else if desk.expanded {
+            8
+        } else {
+            2
+        };
+        let response = egui::ScrollArea::vertical()
+            .max_height((rows * 20 + 5) as f32)
+            .id_salt(("goal", id))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.goal)
+                        .id(editor)
+                        .frame(false)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(rows)
+                        .hint_text(t("描述你的需求…"))
+                        .char_limit(48000),
+                )
+            })
+            .inner;
+        if std::mem::take(&mut desk.focus) {
+            response.request_focus();
+        }
+        ui.horizontal(|ui| {
+            self.additions(ui, click, has_draft, desk, parked);
+            if self.local_only {
+                pill(ui, t("仅本机"), WARN());
+            } else if self.phase == Phase::Idle && self.team.enabled {
+                pill(ui, t("多智能体"), VIOLET());
+            } else if self.plan_only {
+                pill(ui, t("只读规划"), TEXT2());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let setup = if self.attached_root.is_none() && super::super::super::computer::Plan::parse(&self.goal).is_some() {
+                    Setup::Ready
+                } else {
+                    setup
+                };
                 let ready = setup != Setup::Ready || !self.goal.trim().is_empty();
-                if ui.add_enabled_ui(ready, |ui| primary_button(ui, action)).inner.on_hover_text("Ctrl + Enter").clicked() || shortcut {
+                let action = match setup {
+                    Setup::Project => t("打开工程"),
+                    Setup::Key => t("配置 API Key"),
+                    Setup::Model | Setup::LocalOnly => t("模型设置"),
+                    Setup::Ready => t("预览任务"),
+                };
+                let send = if setup != Setup::Ready {
+                    ui.button(action)
+                } else {
+                    crate::app::studio::ask::chat_arrow(ui, ready)
+                };
+                if send.on_hover_text(format!("{action}  ·  Ctrl + Enter")).clicked() || shortcut {
                     match setup {
                         Setup::Project => *click = Click::Project,
                         Setup::Key | Setup::Model | Setup::LocalOnly => *click = Click::Config,
                         Setup::Ready if self.goal.trim().is_empty() => desk.focus = true,
                         Setup::Ready => *click = Click::Begin,
                     }
-                }
-                if self.local_only && ui.available_width() > 64. {
-                    pill(ui, t("仅本机"), WARN());
-                }
-                if !short && ui.available_width() > 38. && icon_button(ui, if desk.expanded { Icon::Restore } else { Icon::Maximize }, t("展开输入框"), desk.expanded).clicked() {
-                    desk.expanded = !desk.expanded;
-                    desk.focus = true;
-                }
-                if !self.goal.is_empty() && ui.available_width() > 40. && icon_button(ui, Icon::Trash, t("清空输入"), false).clicked() {
-                    self.clear_input();
-                }
-                if ui.available_width() > 104. {
-                    ui.weak("Ctrl + Enter");
                 }
             });
         });
@@ -260,6 +321,11 @@ impl Task {
     }
 
     pub(super) fn timeline(&self, ui: &mut egui::Ui, detailed: bool) {
+        if let Some(quoted) = &self.quoted_context {
+            ui.collapsing(t("已附上轮问答"), |ui| {
+                ui.add(egui::Label::new(quoted).wrap().selectable(true));
+            });
+        }
         let mut idx = 0;
         while idx < self.history.len() {
             let e = &self.history[idx];
@@ -269,11 +335,15 @@ impl Task {
                     let group = &self.history[idx..idx + count];
                     let topics = group.iter().filter_map(|item| item.title.split('·').next()).map(str::trim).take(3).collect::<Vec<_>>().join("  ·  ");
                     let title = format!("✓   {count} {}   ·   {topics}{}", t("次工具调用"), if count > 3 { "…" } else { "" });
-                    egui::CollapsingHeader::new(RichText::new(title).color(TEXT2())).id_salt(("bundle", idx)).show(ui, |ui| {
-                        for (i, item) in group.iter().enumerate() {
-                            ui.push_id(i, |ui| Self::detail(ui, item));
-                        }
-                    });
+                    summary_header(ui, &title, TEXT2())
+                        .id_salt(("bundle", idx))
+                        .show(ui, |ui| {
+                            for (i, item) in group.iter().enumerate() {
+                                ui.push_id(i, |ui| Self::detail(ui, item));
+                            }
+                        })
+                        .header_response
+                        .on_hover_text(title);
                     idx += count;
                     continue;
                 }
@@ -281,52 +351,7 @@ impl Task {
             ui.push_id(idx, |ui| {
                 let user = e.kind == Kind::User;
                 match e.kind {
-                    Kind::User | Kind::Assistant => {
-                        egui::Frame::new()
-                            .fill(if user { BG2() } else { Color32::TRANSPARENT })
-                            .corner_radius(12.)
-                            .inner_margin(12)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    let (r, _) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
-                                    let col = if user { TEXT2() } else { ACCENT() };
-                                    draw_icon(ui.painter(), r, if user { Icon::Chat } else { Icon::Relations }, col);
-                                    ui.label(RichText::new(if user { t("你") } else { "QCCOM" }).color(col).strong());
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if icon_button(ui, Icon::Copy, t("复制"), false).clicked() {
-                                            ui.ctx().copy_text(e.body.clone());
-                                        }
-                                    });
-                                });
-                                if user {
-                                    ui.add(egui::Label::new(&e.body).wrap().selectable(true));
-                                } else {
-                                    for (i, s) in e.body.split("```").enumerate() {
-                                        if s.trim().is_empty() {
-                                            continue;
-                                        }
-                                        if i % 2 == 1 {
-                                            let (lang, body) = code_parts(s);
-                                            egui::Frame::new().fill(BG1()).stroke(st(1., LINE())).corner_radius(8.).inner_margin(10).show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.horizontal(|ui| {
-                                                    ui.colored_label(VIOLET(), lang);
-                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                        if icon_button(ui, Icon::Copy, t("复制代码"), false).clicked() {
-                                                            ui.ctx().copy_text(body.to_owned());
-                                                        }
-                                                    });
-                                                });
-                                                text_block(ui, body);
-                                            });
-                                        } else {
-                                            ui.add(egui::Label::new(s.trim()).wrap().selectable(true));
-                                        }
-                                    }
-                                }
-                            });
-                    }
+                    Kind::User | Kind::Assistant => crate::app::studio::ask::chat_message(ui, user, &e.body),
                     _ => Self::detail(ui, e),
                 }
             });
@@ -339,15 +364,16 @@ impl Task {
             Kind::Error => ("!", ERR()),
             _ => ("·", TEXT2()),
         };
-        egui::CollapsingHeader::new(RichText::new(format!("{}   {}", glyph, e.title)).color(color))
+        summary_header(ui, &format!("{}   {}", glyph, e.title), color)
             .id_salt("result")
-            .default_open(e.kind == Kind::Error)
             .show(ui, |ui| {
                 if ui.small_button(t("复制结果")).clicked() {
                     ui.ctx().copy_text(e.body.clone());
                 }
                 text_block(ui, &e.body);
-            });
+            })
+            .header_response
+            .on_hover_text(&e.title);
     }
     pub(super) fn collaborators(&mut self, ui: &mut egui::Ui) {
         let choosing = self.phase == Phase::Team;
@@ -404,7 +430,10 @@ impl Task {
                         }
                     });
                     if let Some(report) = m.report() {
-                        ui.add(egui::Label::new(report).wrap().selectable(true));
+                        if ui.small_button(t("复制结果")).clicked() {
+                            ui.ctx().copy_text(report.to_owned());
+                        }
+                        markdown::render(ui, report);
                     }
                     if !m.task.note.is_empty() {
                         ui.colored_label(WARN(), &m.task.note);
@@ -418,26 +447,5 @@ impl Task {
                 });
             });
         }
-    }
-}
-
-// Only treat a short, language-like info string followed by a newline as metadata.
-fn code_parts(s: &str) -> (&str, &str) {
-    let (language, body) = s
-        .split_once('\n')
-        .filter(|(info, _)| info.len() <= 32 && info.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b"_-+#.".contains(&b)))
-        .unwrap_or(("", s));
-    let language = if language.trim().is_empty() { t("代码") } else { language.trim() };
-    (language, body.strip_suffix("\r\n").or_else(|| body.strip_suffix('\n')).unwrap_or(body))
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn code_copy_omits_the_fence_language_and_preserves_indentation() {
-        assert_eq!(code_parts("c++\r\n  int a;\r\n"), ("c++", "  int a;"));
-        assert_eq!(code_parts("\n  x\n").1, "  x");
-        assert_eq!(code_parts("x += 1;\nreturn x;\n").1, "x += 1;\nreturn x;");
-        assert_eq!(code_parts("return x;").1, "return x;");
     }
 }

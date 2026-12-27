@@ -1,6 +1,7 @@
-//! Content is filtered on a copy. The operator approves the same immutable
-//! request that will be put on the wire. Never persist this struct.
+//! Build the same masked request for ordinary chat and reviewed actions.
+//! Authorization belongs to one click and is never saved.
 use super::*;
+use crate::history::store::hash_of;
 use regex_lite::Regex;
 use std::sync::OnceLock;
 
@@ -16,8 +17,13 @@ pub(super) struct Safety {
     pub inspector: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct Preview {
     pub question: String,
+    draft_hash: String,
+    extra_hash: String,
+    pub(super) history: bool,
+    restricted: bool,
     pub body: String,
     pub redactions: usize,
     pub name: String,
@@ -30,6 +36,75 @@ pub(super) struct Preview {
     pub local: bool,
     pub source: bool,
     pub logs: bool,
+}
+
+// Only explicit local-processing directives affect a draft. A generic
+// mention of "local" in a programming question is not a privacy setting.
+const LOCAL_ONLY: &[&str] = &[
+    "仅在本机",
+    "只在本机",
+    "仅限本机",
+    "仅在本地",
+    "只在本地",
+    "仅限本地",
+    "只用本机",
+    "只用本地",
+    "本地处理",
+    "本机处理",
+    "不要联网",
+    "不要上传云端",
+    "不要上传",
+    "不上传云端",
+    "不上传",
+    "不要发送到云端",
+    "不发送到云端",
+    "不发到云端",
+    "不发给云端",
+    "别上传",
+    "别联网",
+    "别外发",
+    "仅本机处理",
+    "仅本地处理",
+    "别发到云端",
+    "不要发到云端",
+    "不要发给云端",
+    "不发云端",
+    "禁止上传",
+    "不要外发",
+    "禁止外发",
+    "不要用云端",
+    "不出本机",
+    "不走云端",
+    "local only",
+    "locally only",
+    "only on this computer",
+    "only on my computer",
+    "do not upload",
+    "do not send to the cloud",
+    "don't upload",
+    "don't send to the cloud",
+    "without uploading",
+    "no cloud",
+    "keep this local",
+];
+
+pub(super) fn explicit_local(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    LOCAL_ONLY.iter().any(|w| lower.contains(w))
+}
+
+// Strip complete privacy qualifiers only at the sentence boundary, leaving
+// ordinary negations or quoted file names intact for the command parser.
+pub(super) fn local_command(text: &str) -> &str {
+    let trim = |c: char| c.is_whitespace() || matches!(c, ',' | '，' | '。' | ':' | '：');
+    let mut body = text.trim_matches(trim);
+    for _ in 0..3 {
+        let Some(rest) = LOCAL_ONLY.iter().find_map(|word| body.strip_prefix(word).or_else(|| body.strip_suffix(word))) else {
+            break;
+        };
+        body = rest.trim_matches(trim);
+    }
+    body
 }
 
 pub(super) fn device_data(s: &str) -> bool {
@@ -82,6 +157,7 @@ impl Studio {
     pub(super) fn preview_question(&mut self, root: Option<PathBuf>, private: bool) -> Result<(), String> {
         self.safety.preview = None;
         self.safety.approval = false;
+        self.private_draft |= explicit_local(&self.input);
         self.patch.check_origin(root.as_deref())?;
         if self.allow_plan && self.probes.unsupported(&self.profile, provider::Probe::Tool) {
             return Err("工具检测未通过，请先更新连接或重新检测".into());
@@ -95,6 +171,13 @@ impl Studio {
             return Err("请填写 96 KiB 以内的请求".into());
         }
         let (mut question, redactions) = mask(self.input.trim(), &self.profile.key, &self.safety.extra);
+        let mut history = false;
+        if let Some(context) = self.previous_exchange(root.as_deref()) {
+            if context.len() + question.len() <= 96 * 1024 {
+                question.insert_str(0, &context);
+                history = true;
+            }
+        }
         if self.allow_plan {
             question.push_str(desktop::INSTRUCTION);
         } else if self.allow_edits {
@@ -107,13 +190,17 @@ impl Studio {
         let body = serde_json::to_string_pretty(&profile.body(&question)).map_err(|e| e.to_string())?;
         self.safety.preview = Some(Preview {
             question,
+            draft_hash: hash_of(self.input.as_bytes()),
+            extra_hash: hash_of(self.safety.extra.as_bytes()),
+            history,
+            restricted: private || self.private_draft,
             body,
             redactions,
             name: self.profile.name.clone(),
             endpoint: self.profile.endpoint(false),
             model: profile.model,
-            key_id: crate::history::store::hash_of(self.profile.key.as_bytes()),
-            stream: self.profile.stream,
+            key_id: hash_of(self.profile.key.as_bytes()),
+            stream: profile.stream,
             mode: (self.allow_plan, self.allow_edits),
             project: root,
             local,
@@ -123,35 +210,114 @@ impl Studio {
         self.safety.inspector = true;
         Ok(())
     }
-    pub(super) fn request_ui(&mut self, ui: &mut egui::Ui, root: Option<PathBuf>, private: bool) {
+    // A click on Send covers only ordinary typed chat and its eligible
+    // masked history. Never grant permission to run tools or attach data.
+    pub(super) fn direct_chat(&self) -> bool {
+        !self.inline
+            && !self.private_draft
+            && !self.allow_plan
+            && !self.allow_edits
+            && !self.safety.source
+            && !self.safety.log
+            && self.safety.attached.is_empty()
+            && self
+                .safety
+                .preview
+                .as_ref()
+                .is_some_and(|p| !p.restricted && !p.source && !p.logs && p.mode == (false, false) && !device_data(&p.question))
+    }
+
+    pub(super) fn submit_direct_chat(&mut self, ctx: &egui::Context, root: Option<PathBuf>, private: bool) {
+        self.safety.approval = false;
+        if self.direct_chat() {
+            self.submit_preview(ctx, root, private);
+        }
+    }
+
+    pub(super) fn preview_current(&self, p: &Preview, root: &Option<PathBuf>, private: bool) -> bool {
+        self.preview_current_for(p, root, private, &self.question_profile())
+    }
+    pub(super) fn preview_current_for(&self, p: &Preview, root: &Option<PathBuf>, private: bool, profile: &Profile) -> bool {
+        p.project == *root
+            && p.draft_hash == hash_of(self.input.as_bytes())
+            && p.extra_hash == hash_of(self.safety.extra.as_bytes())
+            && p.endpoint == self.profile.endpoint(false)
+            && p.name == self.profile.name
+            && p.model == profile.model
+            && p.key_id == hash_of(self.profile.key.as_bytes())
+            && p.stream == profile.stream
+            && p.mode == (self.allow_plan, self.allow_edits)
+            && p.restricted == (private || self.private_draft)
+            && (!p.restricted || p.local)
+    }
+
+    fn invalidate_preview(&mut self) {
+        self.safety.preview = None;
+        self.safety.inspector = false;
+        self.note = "工程、权限或服务已改变，请重新预览".into();
+    }
+
+    fn submit_preview(&mut self, ctx: &egui::Context, root: Option<PathBuf>, private: bool) {
+        self.safety.approval = false;
+        if self.in_flight.is_some() || self.patch.running() {
+            return;
+        }
         let Some(p) = self.safety.preview.as_ref() else { return };
-        if p.project != root
-            || p.endpoint != self.profile.endpoint(false)
-            || p.name != self.profile.name
-            || p.model != self.question_profile().model
-            || p.key_id != crate::history::store::hash_of(self.profile.key.as_bytes())
-            || p.stream != self.profile.stream
-            || p.mode != (self.allow_plan, self.allow_edits)
-            || (!p.local && (private || self.private_draft))
-        {
-            self.safety.preview = None;
-            self.note = "工程、权限或服务已改变，请重新预览".into();
+        if !self.preview_current(p, &root, private) || p.history && !self.previous_exchange(root.as_deref()).is_some_and(|history| p.question.starts_with(&history)) {
+            self.invalidate_preview();
+            return;
+        }
+        // Retain a retry only for this one ordinary typed turn. Never
+        // save approval, an attachment or a tool request for replay.
+        let retry = self.direct_chat().then(|| p.clone());
+        let previous = std::mem::take(&mut self.output);
+        self.safety.approval = !p.local;
+        self.send(ctx, root, false, private);
+        self.safety.approval = false;
+        if self.in_flight.is_some() {
+            self.accept_turn(previous);
+            self.set_chat_retry(retry);
+        } else {
+            self.output = previous;
+        }
+    }
+    pub(super) fn request_ui(&mut self, ui: &mut egui::Ui, root: Option<PathBuf>, private: bool) {
+        // Authorization belongs to a single button click, never a previous preview.
+        self.safety.approval = false;
+        let Some(p) = self.safety.preview.as_ref() else { return };
+        if !self.preview_current(p, &root, private) {
+            self.invalidate_preview();
             return;
         }
         ui.horizontal_wrapped(|ui| {
             pill(ui, if p.local { t("本机") } else { t("云端") }, if p.local { OK() } else { WARN() });
-            ui.strong(&p.name);
-            ui.monospace(&p.model);
+            ui.add(egui::Label::new(RichText::new(&p.name).strong()).wrap());
+            ui.add(egui::Label::new(RichText::new(&p.model).monospace()).wrap());
         });
-        ui.add(egui::Label::new(RichText::new(&p.endpoint).small().color(TEXT2())).wrap());
+        ui.add(egui::Label::new(RichText::new(&p.endpoint).small().color(TEXT2())).wrap().selectable(true));
         ui.horizontal_wrapped(|ui| {
             let bytes = p.question.len();
-            ui.label(format!("{} B  ·  约 {} tokens", bytes, (bytes + 2) / 3));
-            pill(ui, &format!("已脱敏 {} 处", p.redactions), ACCENT());
+            ui.weak(format!("{bytes} B  ·  ≈ {} tokens", bytes.div_ceil(3)))
+                .on_hover_text(t("按 UTF-8 字节粗估。以服务商账单为准。"));
+            if p.redactions > 0 {
+                pill(ui, &format!("{} {}", t("已脱敏"), p.redactions), ACCENT());
+            }
+            if p.history {
+                ui.small(t("已附上轮问答"));
+            }
+            if p.source {
+                ui.small(t("代码或工程内容"));
+            }
+            if p.logs {
+                ui.small(t("日志或任务证据"));
+            }
         });
-        ui.weak(t("按 UTF-8 字节粗估。以服务商账单为准。"));
-        for label in &self.safety.attached {
-            ui.small(label);
+        if !self.safety.attached.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for label in &self.safety.attached {
+                    ui.add(egui::Label::new(RichText::new(label).small()).wrap());
+                }
+            });
         }
         ui.separator();
         egui::ScrollArea::vertical()
@@ -168,19 +334,16 @@ impl Studio {
         });
         if !p.local {
             ui.colored_label(WARN(), t("仅发送此预览。请检查残留的客户标识、附件与密钥。"));
-            if p.source || p.logs {
-                ui.small(format!("本次包含{}{}", if p.source { "代码或工程内容 " } else { "" }, if p.logs { "日志或任务证据" } else { "" }));
-            }
-            ui.checkbox(&mut self.safety.approval, t("已核对本次外发范围"));
         }
         let mut run = false;
         let mut cancel = false;
+        let label = if p.local { t("确认发送到本机") } else { t("确认发送到云端") };
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(p.local || self.safety.approval, |ui| run = primary_button(ui, t("确认发送一次")).clicked());
+            ui.add_enabled_ui(self.in_flight.is_none() && !self.patch.running(), |ui| run = primary_button(ui, label).clicked());
             cancel = ui.button(t("返回编辑")).clicked();
         });
         if run {
-            self.send(ui.ctx(), root, false, private);
+            self.submit_preview(ui.ctx(), root, private);
         } else if cancel {
             self.safety.preview = None;
             self.safety.inspector = false;
@@ -191,6 +354,111 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_chat_accepts_masked_text_and_same_origin_history_on_cloud_and_local() {
+        for endpoint in ["http://127.0.0.1:11434/v1", "https://example.invalid/v1"] {
+            let mut st = Studio {
+                profile: Profile::custom(Wire::Chat, endpoint.into(), "fixture".into(), "example-key".into()),
+                input: "first turn".into(),
+                ..Default::default()
+            };
+            st.preview_question(None, false).unwrap();
+            assert!(st.direct_chat() && !st.safety.approval);
+            st.accept_turn(String::new());
+            st.output = "answer token=confidential".into();
+            st.input = "follow up example-key 123456789012345".into();
+            st.preview_question(None, false).unwrap();
+            let p = st.safety.preview.as_ref().unwrap();
+            assert!(p.history && p.question.contains("first turn") && p.question.contains("answer"));
+            assert!(st.direct_chat() && !st.safety.approval);
+            for raw in ["confidential", "example-key", "123456789012345"] {
+                assert!(!p.body.contains(raw));
+            }
+        }
+    }
+
+    #[test]
+    fn direct_chat_sends_the_prepared_body_only_once() {
+        let response = serde_json::json!({"choices":[{"message":{"role":"assistant","content":"OK"}}]});
+        let (profile, server) = provider::agent::tests::server(Wire::Chat, vec![response]);
+        let mut st = Studio {
+            profile,
+            input: "hello token=private".into(),
+            ..Default::default()
+        };
+        st.preview_question(None, false).unwrap();
+        let body: serde_json::Value = serde_json::from_str(&st.safety.preview.as_ref().unwrap().body).unwrap();
+        let ctx = egui::Context::default();
+        st.submit_direct_chat(&ctx, None, false);
+        assert!(st.in_flight.is_some() && st.input.is_empty());
+        assert!(st.safety.preview.is_none() && !st.safety.approval && !st.safety.reviewed);
+        st.submit_direct_chat(&ctx, None, false);
+        assert_eq!(server.join().unwrap(), vec![body]);
+        assert_eq!(st.events.len(), 1);
+    }
+
+    #[test]
+    fn direct_chat_never_bypasses_review_or_reuses_a_stale_request() {
+        let ctx = egui::Context::default();
+        for (source, log, plan, edits) in [(true, false, false, false), (false, true, false, false), (false, false, true, false), (false, false, false, true)] {
+            let mut st = Studio::default();
+            st.profile = Profile::custom(Wire::Chat, "https://example.invalid/v1".into(), "fixture".into(), "example-key".into());
+            st.safety.source = source;
+            st.safety.log = log;
+            st.allow_plan = plan;
+            st.allow_edits = edits;
+            st.input = "inspect".into();
+            st.preview_question(None, false).unwrap();
+            assert!(!st.direct_chat());
+            st.safety.approval = true;
+            st.submit_direct_chat(&ctx, None, false);
+            assert!(st.safety.preview.is_some() && !st.safety.approval && st.in_flight.is_none());
+        }
+        let mut st = Studio::default();
+        st.profile = Profile::custom(Wire::Chat, "https://example.invalid/v1".into(), "fixture".into(), "example-key".into());
+        st.input = "draft".into();
+        for change in 0..6 {
+            st.preview_question(None, false).unwrap();
+            assert!(st.direct_chat());
+            match change {
+                0 => st.input.push('!'),
+                1 => st.safety.extra.push('!'),
+                2 => st.profile.key.push('!'),
+                3 => st.profile.model.push('!'),
+                4 => st.profile.base.push_str("/other"),
+                _ => {}
+            }
+            st.submit_direct_chat(&ctx, None, change == 5);
+            assert!(st.in_flight.is_none() && !st.safety.approval && st.safety.preview.is_none());
+        }
+        assert!(st.preview_question(None, true).is_err());
+        st.preview_question(None, false).unwrap();
+        st.safety.attached.push("source".into());
+        st.submit_direct_chat(&ctx, None, false);
+        assert!(st.in_flight.is_none() && !st.safety.approval && st.events.is_empty());
+    }
+    #[test]
+    fn rendering_cloud_preview_never_grants_or_reuses_consent() {
+        let mut app = super::super::tests::fixture();
+        let ctx = app.ctx.clone();
+        let st = &mut app.studio;
+        st.profile = Profile::preset(0);
+        st.profile.key = "test-only-credential".into();
+        st.input = "AT+CSQ serial number=123456".into();
+        st.safety.log = true;
+        st.preview_question(None, false).unwrap();
+        for private in [false, true] {
+            st.safety.approval = true;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| st.request_ui(ui, None, private));
+            });
+            assert!(st.in_flight.is_none() && !st.safety.approval);
+            assert_eq!(st.safety.preview.is_some(), !private);
+            assert_eq!(st.safety.inspector, !private);
+        }
+    }
+
     #[test]
     fn flags_device_ids_including_pasted_at_and_mac_values() {
         for s in ["+CICCID: 860123456", "aa:bb:cc:dd:ee:01", "serial number=fixture", "SN: 001", "设备编号=A"] {

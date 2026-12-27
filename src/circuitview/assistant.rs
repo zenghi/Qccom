@@ -494,7 +494,7 @@ impl CircuitView {
                 ui.label(RichText::new(&s.last_question).strong().color(TEXT()));
             }
             if !answer.text.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&answer.text).color(TEXT2())).wrap().selectable(true));
+                crate::app::studio::markdown::render(ui, &answer.text);
             }
             if let Some((pin, result)) = &answer.probe {
                 card(ui, |ui| {

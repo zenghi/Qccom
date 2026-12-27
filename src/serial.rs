@@ -181,7 +181,7 @@ pub(crate) fn scan_ports() -> Vec<PortEntry> {
     try_scan_ports().unwrap_or_default()
 }
 
-fn try_scan_ports() -> serialport::Result<Vec<PortEntry>> {
+pub(crate) fn try_scan_ports() -> serialport::Result<Vec<PortEntry>> {
     let mut out: Vec<PortEntry> = serialport::available_ports()?
         .into_iter()
         .filter(|p| {

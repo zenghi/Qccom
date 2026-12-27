@@ -1,5 +1,75 @@
 # Changelog
 
+## 3.6.0
+
+- Keep separate chat threads on Windows and Linux. Search, rename, resume or remove a conversation without sharing its draft or replaying actions.
+
+- Start a Windows desktop task in ordinary chat. Resolve app names, captions and the current external window locally. Ask for a title fragment on ambiguous matches.
+- Run precise low-risk requests without a model. Check empty fields twice, read back text and stop on uncertain input. Verify controls again after actions.
+- Let the primary model plan up to 32 turns. Ground image points in accessible controls, correct premature completion and re-observe uncertain actions without repeating clicks.
+- Review sensitive operations in chat. Keep optional, short-lived text access bound to the same windows, project and model. Approve image sharing separately for each task.
+
+## 3.5.0
+
+- Start a Windows desktop task from AI chat or the attachment menu. Select up to three windows, inspect controls and review an optional client-area preview.
+- Run ordered, offline control actions or ask the configured model to plan one action at a time. Match control identities again before acting, reobserve the selected windows and stop on uncertain delivery.
+- Keep image sharing off by default. Remote image requests include the first reviewed frame only. Closing the task or changing project, model or credentials revokes pending actions.
+- Precheck Rust and C/C++ drafts with the editor parsers. Allow up to two same-command verification retries on a failed project check with matching inputs and tools. Review changed code again.
+
+## 3.4.2
+
+- Review AT response timing in live and saved logs. Flag a successful AT+CSQ termination without a valid signal row and exclude concurrent requests from timing estimates.
+- Ask for local analysis of a saved text log, check a firmware digest against a supplied SHA-256 value or look up a companion file by exact stem.
+- Select two open COM tabs by name, filter live log timeouts and launch literal F1 text, changed-file or symbol searches from chat.
+- Select Windows applications by their numbered window list. Recheck both targets before tiling. Add fixed Device Manager and Task Manager shortcuts.
+- Assign saved matching deployments directly to roles and test capabilities per deployment. Offer a one-question primary model override and a fresh question without a prior exchange.
+- Navigate chat search results with arrow keys and Enter. Keep the current draft intact.
+- Support atomic groups of up to eight exact replacements per file, line-specific matches, and coordinated recovery of interrupted and pending investigators. Preserve file selection and discard late edits on pause.
+
+- Press Ctrl+F in the chat input to search questions, quick answers and file results locally. Highlight matches and keep the unsent draft intact.
+- Ask the main model for a second answer to a standalone question. Compare both replies locally without sharing the first answer.
+- Show elapsed time for slow requests and display numeric retry hints from busy model services.
+- Open, split and rearrange workspace pages in chat. Keep both serial sessions available when swapping panes.
+- Compare two local debug logs or inspect each pane separately. Jump to the first or a recent issue and check the CSQ signal range excluding unknown values.
+- Use the focused debugging pane for event inspection and manual log attachments. Keep short comparison tables aligned on half screens.
+- Jump to project source by relative path and line or by selecting a file in the results list.
+- Compare any two listed files byte by byte or calculate their SHA-256 locally. Show the first differing offset and preserve the last result in chat.
+- Rank model suggestions by role, search saved deployment IDs and check tool response structure on all three API protocols.
+- Keep pre-send revisions when returning to edit. Honor read-only follow-ups even after an inline file name.
+- Keep the paused task and queued calls intact when updated instructions fail length, privacy or tool budget checks.
+- Pause scrolling to read a long chat response and jump back to the latest text in both conversation and project views.
+- Show the answering model and offer a one-turn main-model retry after a failed quick answer. Cancel queued computer actions when the assistant closes.
+- Select a COM tab by name or after one insertion without opening the port. Review recent log issues and received CSQ values locally, then inspect the source row.
+- Copy or reveal a displayed search result by number. Keep the list active and recheck file identity before acting.
+- Verify a chosen subset of a draft in a temporary copy with an explicit command preview and local output. Resume interrupted team members while retaining finished reports.
+- Assign actual service IDs to each model role. Keep capability settings on transient probe failures. Handle multiline SSE and interrupted responses on all three protocols.
+
+- Find duplicate or missing developer tools by PATH position. Check for a particular COM number and flag possible renumbering without opening a port.
+- Combine a filename with an extension or use different filters for two folders. Check process ownership for common app names before arranging windows.
+- Keep short continuations with the main model. Retry interrupted plain chat explicitly, without forwarding partial answers. A failed tool probe keeps project work in the draft.
+- Send only predefined topics for optional model-assisted computer diagnostics. Keep quoted details local. Fix clipping of the active provider on narrow screens.
+- See which local step is running, stop queued work, and retry failed read-only checks without replaying a desktop action. Refreshing repeats only the selected local checks.
+- Inspect short CPU samples, available memory, application usage and storage with practical follow-up guidance. Keep explicitly local requests on the computer.
+- Compare serial-port snapshots after connecting or unplugging a device. Arrange two uniquely named Windows application windows on the same display.
+- Sort file metadata by size or date, filter by time and request totals. Compact tables keep paths, values and timestamps readable on narrow panes.
+- Choose main, quick and review models independently on supported aggregators. Improve searches for Ling 3.3, and check local IDs against the available deployment list.
+- Refine a single file search with follow-ups such as “Only CSV files”, “What about the desktop?” and “Open this folder”. Recheck the active project before using the previous query.
+- Keep log and source attachments with the message that used them. A new question starts clean, while editing the original message restores its privacy restrictions.
+- Distinguish engineering requests about CPU and memory from local measurements. Keep ordinary questions about resource metrics in chat.
+
+## 3.4.1
+
+- Run explicit desktop and local computer requests from chat. Look up files and hardware, query resource usage, open common folders and control individual Windows application windows. Keep results on the computer.
+- Send ordinary masked text on the first click and continue to review attachments and project changes separately.
+- Surface Ling 3.3 Flash deployment information and six model suggestions by use case.
+
+## 3.4.0
+
+- Open one conversation from the AI rail button or Ctrl+Shift+I. Dock it beside the project, resize it, or pin a separate window. Narrow layouts stack the conversation and project when space permits.
+- Render Markdown in model replies, including syntax-highlighted code, copy controls and scrollable tables. Keep links and remote images inert.
+- Keep bounded local chat history. Include a masked excerpt of the last eligible exchange only for the same project and model connection. Plain loopback questions can skip the second click. Cloud requests still require consent.
+- Recognize direct project requests in chat. Collapse tool details and show the proposed changes, verification state, file selection, write confirmation and undo in the conversation.
+
 ## 3.3.0
 
 - Redesign model setup around searchable providers, official API key links, editable model IDs, recent choices and independent connection checks. Save a separate configuration for each service with optional Windows account encryption.

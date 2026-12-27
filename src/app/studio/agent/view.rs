@@ -48,27 +48,34 @@ impl FileDiff {
         }
         diff
     }
-    fn render(&mut self, ui: &mut egui::Ui, locked: bool, expanded: bool, click: &mut Click) -> bool {
+    fn render(&mut self, ui: &mut egui::Ui, locked: bool, click: &mut Click) -> bool {
         let mut changed = false;
         ui.push_id(&self.path, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 if !locked {
-                    changed = ui.checkbox(&mut self.keep, "").changed();
+                    changed = ui.checkbox(&mut self.keep, "").on_hover_text(t("写入工程")).changed();
                 }
                 if self.created {
                     pill(ui, t("新文件"), OK());
                 }
-                if !self.created && !locked {
-                    if ui.link(&self.path).on_hover_text(t("跳至源文件")).clicked() {
-                        *click = Click::Open(self.path.clone(), self.sections.first().map_or(1, |s| s.0));
-                    }
-                } else {
-                    ui.strong(&self.path);
+                let openable = !self.created && !locked;
+                let width = (ui.available_width() - 97.).max(36.);
+                let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+                let label = egui::Label::new(RichText::new(name).color(if openable { ACCENT() } else { TEXT() }).strong())
+                    .truncate()
+                    .sense(if openable { Sense::click() } else { Sense::hover() });
+                let response = ui
+                    .allocate_ui_with_layout(vec2(width, 21.), Layout::left_to_right(Align::Center), |ui| ui.add(label))
+                    .inner
+                    .on_hover_text(&self.path);
+                if openable && response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t("跳至源文件")).clicked() {
+                    *click = Click::Open(self.path.clone(), self.sections.first().map_or(1, |s| s.0));
                 }
                 ui.colored_label(OK(), format!("+{}", self.added));
                 ui.colored_label(ERR(), format!("−{}", self.removed));
             });
-            egui::CollapsingHeader::new(t("查看逐行差异")).default_open(expanded).show(ui, |ui| {
+            egui::CollapsingHeader::new(t("查看逐行差异")).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&self.path).monospace().small()).wrap());
                 for (a, b, old, new) in &self.sections {
                     ui.weak(format!("@@ −{a}  +{b} @@"));
                     for (side, text, color) in [("−", old, ERR()), ("+", new, OK())] {
@@ -91,12 +98,16 @@ enum Click {
     #[default]
     None,
     Begin,
+    Switch(Option<usize>),
+    Discard,
     Steer,
     Open(String, usize),
     Send,
     Pause,
     Resume,
     Verify,
+    PreviewSelection,
+    RunSelection,
     Decline,
     Undo,
     Write,
@@ -108,6 +119,8 @@ enum Click {
     Import,
     Attach(String, bool),
     FanOut,
+    RetryTeam,
+    SkipTeam,
     Combine,
     Device(bool),
 }
@@ -116,6 +129,9 @@ fn text_block(ui: &mut egui::Ui, s: &str) {
 }
 impl Task {
     fn status(&self) -> &'static str {
+        if self.local_check.running() {
+            return t("正在验证所选文件");
+        }
         t(match self.phase {
             Phase::Device => "设备复测",
             Phase::Team => "协作调查",
@@ -128,6 +144,26 @@ impl Task {
             Phase::Done => "本轮已结束",
             Phase::Failed => "任务中断",
         })
+    }
+    fn progress_caption(&self) -> String {
+        if self.local_check.running() {
+            return self.status().to_owned();
+        }
+        if self.phase == Phase::Team {
+            let done = self.team.members.iter().filter(|m| m.report().is_some()).count();
+            return format!("{} · {done}/{}", self.status(), self.team.members.len());
+        }
+        let description = self.pending.front().map(tools::title).unwrap_or_else(|| self.status().to_owned());
+        let mut caption = format!("{}/{} · {description}", self.turns, self.budget);
+        if self.repair.enabled {
+            caption = format!("{} {} · {caption}", t("自动复测"), self.repair.remaining());
+        }
+        if self.network.is_some() || self.running.is_some() {
+            if let Some(secs) = self.started.map(|s| s.elapsed().as_secs()).filter(|s| *s >= 2) {
+                caption = format!("{secs} s · {caption}");
+            }
+        }
+        caption
     }
     fn inspector(&self, ui: &mut egui::Ui) {
         if !self.title.is_empty() {
@@ -172,8 +208,8 @@ impl Task {
                 });
             }
         }
-        if let Some((a, pass)) = &self.checked {
-            ui.colored_label(if *pass { OK() } else { ERR() }, format!("{} · {}", a.title(), if *pass { t("通过") } else { t("未通过") }));
+        if let Some((a, pass)) = self.visible_check() {
+            ui.colored_label(if pass { OK() } else { ERR() }, format!("{} · {}", a.title(), if pass { t("通过") } else { t("未通过") }));
         } else if !self.review.is_empty() {
             ui.weak(t("当前草稿尚未验证"));
         }
@@ -198,14 +234,26 @@ impl Task {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(WARN(), t("副本验证"));
                     ui.monospace(cmd.title());
-                    if primary_button(ui, t("运行一次")).clicked() {
+                    let run = if self.repair.reviewing_fix() {
+                        t("核对修改并复测")
+                    } else if self.repair.enabled {
+                        t("启动修复验证")
+                    } else {
+                        t("运行一次")
+                    };
+                    if primary_button(ui, run).clicked() {
                         *click = Click::Verify;
                     }
                     if ui.button(t("跳过验证")).clicked() {
                         *click = Click::Decline;
                     }
                 });
-                ui.weak(self.binding.as_ref().unwrap().root.display().to_string());
+                ui.checkbox(&mut self.repair.enabled, t("失败后允许同一命令自动复测，最多 2 次"))
+                    .on_hover_text(t("仅限本次任务。模型可在后续轮次请求复测。草稿修改后需重新核对，暂停即撤销。"));
+                if self.repair.reviewing_fix() {
+                    ui.colored_label(WARN(), t("修复草稿已更新，请核对全部改动再运行。"));
+                }
+                ui.add(egui::Label::new(self.binding.as_ref().unwrap().root.display().to_string()).wrap());
                 ui.weak(t("运行工程代码会使用当前用户的系统权限。请先审阅全部草稿，仅批准可信工程。"));
             }
             Phase::Paused if self.running.is_none() && self.turns < MAX_TASK && !self.applied() => {
@@ -238,22 +286,78 @@ impl Task {
         }
         let installed = self.applied();
         let locked = self.active() || installed;
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(t("文件改动"));
-            ui.weak(if installed { t("已写入所选文件") } else { t("草稿尚未写入磁盘") });
-        });
         let count = self.review.len();
-        for f in &mut self.review {
-            if installed && !self.applied.contains(&f.path) {
-                ui.weak(t("未写入此文件"));
-            }
-            egui::Frame::new().fill(BG1()).corner_radius(8.).inner_margin(10).stroke(st(1., LINE())).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if f.render(ui, locked, count <= 3, click) {
-                    self.confirm_write = false;
+        let added: usize = self.review.iter().map(|f| f.added).sum();
+        let removed: usize = self.review.iter().map(|f| f.removed).sum();
+        ui.add_space(6.);
+        egui::Frame::new().fill(BG1()).corner_radius(13.).inner_margin(14).stroke(st(1., LINE_HI())).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let (icon, _) = ui.allocate_exact_size(vec2(19., 19.), Sense::hover());
+                draw_icon(ui.painter(), icon, Icon::Files, ACCENT());
+                ui.strong(format!("{}  ·  {count}", t("文件改动")));
+                ui.colored_label(OK(), format!("+{added}"));
+                ui.colored_label(ERR(), format!("−{removed}"));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(if installed { t("已写入所选文件") } else { t("草稿尚未写入磁盘") });
+                if let Some((check, pass)) = self.visible_check() {
+                    ui.scope(|ui| {
+                        pill(ui, if pass { t("验证通过") } else { t("未通过") }, if pass { OK() } else { ERR() });
+                    })
+                    .response
+                    .on_hover_text(check.title());
+                } else if !installed && !self.local_check.running() {
+                    ui.weak(t("当前草稿尚未验证"));
                 }
             });
-        }
+            for f in &mut self.review {
+                ui.separator();
+                if installed && !self.applied.contains(&f.path) {
+                    ui.weak(t("未写入此文件"));
+                }
+                if f.render(ui, locked, click) {
+                    self.confirm_write = false;
+                    self.local_check.reset_scope();
+                }
+            }
+            if let Some((name, secs, stopping)) = self.local_check.progress() {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label(format!("{}  ·  {secs} s", t("正在验证所选文件")));
+                    if !stopping && ui.button(t("取消")).clicked() {
+                        self.local_check.cancel();
+                    }
+                });
+                text_block(ui, name);
+            } else if let Some(report) = self.selected_report() {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(if report.pass { OK() } else { ERR() }, t("所选文件 · 本地验证"));
+                    ui.weak(format!("{:.2} s", report.elapsed.as_secs_f32()));
+                    if !report.output.is_empty() && ui.small_button(t("复制输出")).clicked() {
+                        ui.ctx().copy_text(report.output.clone());
+                    }
+                });
+                text_block(ui, report.action.title());
+                if !report.output.is_empty() {
+                    egui::CollapsingHeader::new(t("验证输出"))
+                        .default_open(!report.pass)
+                        .id_salt(("selected-output", report.elapsed))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(170.)
+                                .id_salt("local-check-output")
+                                .show(ui, |ui| text_block(ui, &report.output));
+                        });
+                }
+            }
+            if !self.active() {
+                ui.separator();
+                self.review_actions(ui, click);
+            }
+        });
     }
     fn review_actions(&mut self, ui: &mut egui::Ui, click: &mut Click) {
         if self.active() || self.review.is_empty() {
@@ -262,7 +366,34 @@ impl Task {
         let installed = self.applied();
         let n = self.review.iter().filter(|r| r.keep).count();
         let count = self.review.len();
-        if !installed && n < count {
+        if let Some(preview) = &mut self.local_check.preview {
+            ui.strong(t("仅验证所选改动"));
+            text_block(ui, &self.binding.as_ref().unwrap().root.display().to_string());
+            for path in &preview.paths {
+                text_block(ui, &format!("+ {path}"));
+            }
+            ui.weak(t("在临时副本中运行，未选文件使用磁盘内容。输出仅在本机显示。"));
+            for &check in &preview.options {
+                let label = egui::Label::new(RichText::new(check.title()).monospace().size(12.)).wrap().sense(Sense::click());
+                ui.horizontal_top(|ui| {
+                    let radio = ui.radio(preview.selected == check, "");
+                    if ui.add(label).clicked() || radio.clicked() {
+                        preview.selected = check;
+                    }
+                });
+            }
+            ui.colored_label(WARN(), t("运行工程代码会使用当前用户的系统权限。请先审阅全部草稿，仅批准可信工程。"));
+            ui.horizontal_wrapped(|ui| {
+                if primary_button(ui, t("运行一次")).clicked() {
+                    *click = Click::RunSelection;
+                }
+                if ui.button(t("取消")).clicked() {
+                    self.local_check.preview = None;
+                }
+            });
+            return;
+        }
+        if !installed && n < count && self.selected_report().is_none_or(|r| !r.pass) {
             ui.colored_label(WARN(), t("只写入部分文件时，需要重新验证。"));
         }
         if self.confirm_write {
@@ -275,6 +406,13 @@ impl Task {
                 },
             );
             ui.weak(self.binding.as_ref().unwrap().root.display().to_string());
+            // Show full relative paths before committing, even if two files
+            // share the same basename or the compact title is truncated.
+            for file in &self.review {
+                if if installed { self.applied.contains(&file.path) } else { file.keep } {
+                    ui.add(egui::Label::new(RichText::new(&file.path).monospace().small()).wrap());
+                }
+            }
             ui.horizontal_wrapped(|ui| {
                 if primary_button(ui, if installed { t("确认撤销") } else { t("确认写入") }).clicked() {
                     *click = if installed { Click::Undo } else { Click::Write }
@@ -294,19 +432,14 @@ impl Task {
                         self.confirm_write = true;
                     }
                 });
+                if !self.plan_only && ui.add_enabled(n > 0, egui::Button::new(t("验证所选"))).clicked() {
+                    *click = Click::PreviewSelection;
+                }
                 if count > 1 && ui.button(if n == count { t("取消全选") } else { t("全选") }).clicked() {
+                    self.local_check.reset_scope();
                     for f in &mut self.review {
                         f.keep = n != count;
                     }
-                }
-                if let Some((_, pass)) = &self.checked {
-                    if *pass && n == count {
-                        pill(ui, t("验证通过"), OK());
-                    } else if !*pass {
-                        pill(ui, t("未通过"), ERR());
-                    }
-                } else {
-                    ui.weak(t("当前草稿尚未验证"));
                 }
             });
         }
@@ -345,7 +478,6 @@ impl Setup {
 enum Page {
     #[default]
     Chat,
-    Diff,
     Team,
     Memory,
     Overview,
@@ -355,7 +487,6 @@ pub(super) struct Desk {
     page: Page,
     focus: bool,
     bottom: bool,
-    last_length: usize,
     expanded: bool,
     detailed: bool,
 }
@@ -367,7 +498,34 @@ impl Agent {
 }
 impl App {
     fn agent_click(&mut self, click: Click, ctx: &egui::Context) -> Result<(), String> {
+        if self.studio.agent.task.local_check.running() && click != Click::Pause {
+            return Err(t("正在验证所选文件").into());
+        }
+        if click == Click::Begin && self.studio.agent.task.attached_root.is_none() {
+            if let Some(plan) = super::super::computer::Plan::parse(&self.studio.agent.task.goal) {
+                let root = self.studio_root();
+                let st = &mut self.studio;
+                if st.inline || !st.input.is_empty() || st.in_flight.is_some() || st.patch.running() || st.safety.preview.is_some() || !st.safety.attached.is_empty() || !st.actions.is_empty() {
+                    return Err(t("请先处理对话中的草稿或操作").into());
+                }
+                st.input = std::mem::take(&mut st.agent.task.goal);
+                st.agent.task.draft_id = None;
+                st.tab = Tab::Ask;
+                self.run_studio_computer(ctx, root, true, plan, false);
+                return Ok(());
+            }
+        }
         match click {
+            Click::Switch(index) => {
+                self.studio.agent.swap_to(index);
+                return Ok(());
+            }
+            Click::Discard => {
+                if !self.studio.agent.task.active() {
+                    self.studio.agent.discard = true;
+                }
+                return Ok(());
+            }
             Click::Open(file, line) => {
                 let root = self.studio_root().ok_or("请打开原工程")?;
                 if !self
@@ -383,7 +541,7 @@ impl App {
                 let file = desktop::project_file(&root, &file)?;
                 self.open_studio_file(&file, line)?;
                 self.goto_pane(Pane::Code);
-                self.studio.open = false;
+                self.studio_reveal_project();
                 return Ok(());
             }
             Click::Device(open) => return self.agent_device(open),
@@ -403,6 +561,7 @@ impl App {
                 self.studio.agent.task.pause("任务已暂停，已发出的请求仍可能计费");
                 return Ok(());
             }
+            Click::PreviewSelection | Click::RunSelection => return self.check_selection(ctx, click == Click::RunSelection),
             Click::Undo | Click::Write => return self.write_agent_files(click == Click::Undo),
             _ => (),
         }
@@ -414,15 +573,8 @@ impl App {
             }
             let (text, logs, private) = match click {
                 Click::Logs => {
-                    let mut buf = String::new();
-                    for row in self.buf.lines.iter().skip(self.buf.lines.len().saturating_sub(64)) {
-                        let signal = evidence::csq(&row.plain).unwrap_or_default();
-                        buf.push_str(&format!("{}  {}  {signal}\n", row.ts.format("%H:%M:%S%.3f"), row.plain.chars().take(320).collect::<String>()));
-                    }
-                    if buf.is_empty() {
-                        return Err("当前会话暂无日志".into());
-                    }
-                    (buf, true, false)
+                    let (_, text) = self.recent_studio_log(true)?;
+                    (text, true, false)
                 }
                 Click::Attach(text, private) => (text, true, private),
                 Click::Import => (self.studio.input.clone(), self.studio.safety.log, self.studio.private_draft),
@@ -460,29 +612,37 @@ impl App {
         task.note.clear();
         match click {
             Click::FanOut if task.phase == Phase::Team => {
+                if !p.review_model.trim().is_empty() {
+                    let mut reviewer = p.clone();
+                    reviewer.model = p.review_model.trim().to_owned();
+                    if self.studio.probes.unsupported(&reviewer, provider::Probe::Tool) && task.team.members.get(1).is_some_and(|m| m.task.phase == Phase::Preview) {
+                        task.revoke();
+                        return Err(t("复核模型未通过工具检测，请更换模型或重新检测。").into());
+                    }
+                }
                 let result = task.team.start(ctx, p, task.grant, task.auto);
                 task.grant = false;
                 result
+            }
+            Click::RetryTeam if task.phase == Phase::Team && task.team.interrupted() != 0 => {
+                task.revoke();
+                task.team.recover(p)
+            }
+            Click::SkipTeam if task.phase == Phase::Team && task.team.waiting() && !task.team.busy() => {
+                task.team.stop();
+                task.combine(p)
             }
             Click::Combine => task.combine(p),
             Click::Begin => {
                 let binding = Binding::new(&root, p, &self.studio.safety.extra)?;
                 task.begin(binding, p)
             }
-            Click::Steer if task.phase == Phase::Paused && task.running.is_none() && !task.applied() => {
+            Click::Steer => {
                 let binding = Binding::new(&root, p, &self.studio.safety.extra)?;
-                if task.binding.as_ref() != Some(&binding) || task.goal.trim().is_empty() {
-                    return Err("请检查工程和任务要求".into());
-                }
-                while !task.pending.is_empty() {
-                    task.record(p, Err("Cancelled by operator. Follow the updated user request.".into()));
-                }
-                task.team.combined |= !task.team.members.is_empty();
-                task.phase = Phase::Done;
-                task.begin(binding, p)
+                task.steer(binding, p)
             }
             Click::Send => task.send(ctx, p),
-            Click::Resume if task.phase == Phase::Paused && task.running.is_none() && !task.applied() => {
+            Click::Resume if task.phase == Phase::Paused && task.running.is_none() && !task.applied() && task.goal.trim().is_empty() => {
                 if task.turns >= MAX_TASK {
                     return Err("已达单任务轮次上限".into());
                 }
@@ -491,6 +651,7 @@ impl App {
                 }
                 task.revoke();
                 if !task.team.combined && !task.team.members.is_empty() {
+                    task.team.recover(p)?;
                     task.phase = Phase::Team;
                     return Ok(());
                 }
@@ -506,6 +667,7 @@ impl App {
                 task.start_tool(ctx, cmd)
             }
             Click::Decline if task.phase == Phase::Verify => {
+                task.repair = Default::default();
                 task.record(p, Err("Verification declined by operator. Do not request it again.".into()));
                 task.phase = Phase::Working;
                 Ok(())
@@ -552,7 +714,7 @@ mod tests {
                     },
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
-                            task.compose(ui, &mut action, false, &mut desk, Setup::LocalOnly, false);
+                            task.compose(ui, &mut action, false, &mut desk, Setup::LocalOnly, false, &[]);
                         });
                     },
                 );
@@ -560,5 +722,110 @@ mod tests {
         }
         assert!(action == Click::None && task.local_only);
         assert_eq!(task.goal, "context");
+    }
+
+    #[test]
+    fn rejected_steering_keeps_paused_calls_and_does_not_send_the_new_goal() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::app::studio::tests::fixture();
+        let ctx = app.ctx.clone();
+        let p = Profile::custom(Wire::Chat, "https://example.invalid/v1".into(), "main".into(), "fixture".into());
+        app.gitv.s.root = root.path().display().to_string();
+        app.studio.profile = p.clone();
+        let task = &mut app.studio.agent.task;
+        task.binding = Some(Binding::new(root.path(), &p, "").unwrap());
+        task.phase = Phase::Paused;
+        task.pending.push_back(Call {
+            id: "waiting".into(),
+            name: "read_file".into(),
+            args: json!({"path":"src/lib.rs"}),
+        });
+        for (calls, goal) in [(0, "不要外发，先分析日志".to_owned()), (0, "x".repeat(48 * 1024 + 1)), (MAX_TOOLS - 1, "updated task".into())] {
+            app.studio.agent.task.calls = calls;
+            app.studio.agent.task.goal = goal.clone();
+            assert!(app.agent_click(Click::Steer, &ctx).is_err());
+            assert!(app.agent_click(Click::Resume, &ctx).is_err());
+            let task = &app.studio.agent.task;
+            assert_eq!(task.phase, Phase::Paused);
+            assert_eq!(task.calls, calls);
+            assert_eq!(task.goal, goal);
+            assert_eq!(task.pending.front().unwrap().id, "waiting");
+            assert!(task.history.is_empty() && task.request.is_none() && task.network.is_none());
+        }
+        let task = &mut app.studio.agent.task;
+        task.calls = 0;
+        task.goal.clear();
+        app.agent_click(Click::Resume, &ctx).unwrap();
+        assert_eq!(app.studio.agent.task.phase, Phase::Working);
+        assert_eq!(app.studio.agent.task.pending.len(), 1);
+    }
+
+    #[test]
+    fn resume_paused_collaboration_opens_fresh_previews_then_skip_returns_to_coordinator() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::app::studio::tests::fixture();
+        let ctx = app.ctx.clone();
+        let p = Profile::custom(Wire::Chat, "https://example.com/v1".into(), "main".into(), "fixture".into());
+        app.gitv.s.root = root.path().display().to_string();
+        app.studio.profile = p.clone();
+        let task = &mut app.studio.agent.task;
+        task.team.enabled = true;
+        task.goal = "check the timeout".into();
+        task.begin(Binding::new(root.path(), &p, "").unwrap(), &p).unwrap();
+        task.auto = true;
+        task.pause("stop");
+        app.agent_click(Click::Resume, &ctx).unwrap();
+        let task = &app.studio.agent.task;
+        assert!(task.phase == Phase::Team && task.team.waiting() && !task.auto);
+        assert!(task.team.members.iter().all(|m| m.task.request.is_some() && !m.task.auto && m.task.network.is_none()));
+        app.agent_click(Click::SkipTeam, &ctx).unwrap();
+        let task = &app.studio.agent.task;
+        assert!(task.phase == Phase::Preview && task.team.combined && task.network.is_none() && !task.grant);
+    }
+
+    #[test]
+    fn standalone_cloud_preview_and_team_preview_never_grant_on_display() {
+        let root = tempfile::tempdir().unwrap();
+        let p = Profile::custom(Wire::Chat, "https://example.com/v1".into(), "main".into(), "fixture".into());
+        let ctx = egui::Context::default();
+        for team in [false, true] {
+            let mut task = Task {
+                goal: "check the timeout".into(),
+                ..Default::default()
+            };
+            task.team.enabled = team;
+            task.begin(Binding::new(root.path(), &p, "").unwrap(), &p).unwrap();
+            let mut action = Click::None;
+            for width in [360., 800.] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 480.))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            task.controls(ui, &mut action);
+                            task.approval_actions(ui, &mut action);
+                        });
+                    },
+                );
+            }
+            assert!(action == Click::None);
+            assert!(!task.grant && !task.auto && !task.consecutive && task.network.is_none());
+            assert!(task.team.members.iter().all(|m| !m.task.grant && m.task.network.is_none()));
+        }
+    }
+    #[test]
+    fn switching_tasks_revokes_pending_confirmations() {
+        let mut agent = Agent::default();
+        agent.task.goal = "local draft".into();
+        agent.task.confirm_write = true;
+        agent.task.grant = true;
+        agent.task.auto = true;
+        agent.swap_to(None);
+        assert!(agent.task.goal.is_empty());
+        agent.swap_to(Some(0));
+        assert_eq!(agent.task.goal, "local draft");
+        assert!(!agent.task.confirm_write && !agent.task.grant && !agent.task.auto);
     }
 }

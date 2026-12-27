@@ -3,12 +3,18 @@
 English · [简体中文](USER_GUIDE.zh-CN.md)
 
 - [Feature tour](#feature-tour)
-- [QCCOM 3.3 quick start](#qccom-33-quick-start)
+- [QCCOM 3.6.0 quick start](#qccom-360-quick-start)
   - [Two windows and UI performance](#two-windows-and-ui-performance)
   - [Git graph and merge preview](#git-graph-and-merge-preview)
   - [Firmware releases and checks](#firmware-releases-and-checks)
   - [Developer assistant](#developer-assistant)
+    - [Chat window and shortcut](#chat-window-and-shortcut)
+    - [Ask questions and read replies](#ask-questions-and-read-replies)
+    - [Models and data access](#models-and-data-access)
+    - [Local tools](#local-tools)
+    - [Windows desktop tasks](#windows-desktop-tasks)
   - [Project agent](#project-agent)
+    - [Agent workspace](#agent-workspace)
   - [Event timeline and raw recording](#event-timeline-and-raw-recording)
   - [Serial retests and evidence reports](#serial-retests-and-evidence-reports)
   - [Review edits in a temporary copy](#review-edits-in-a-temporary-copy)
@@ -54,25 +60,36 @@ Select **Play GIF** to start the demo. You can pause and resume playback, then r
 
 Skip the tour once to stop it opening automatically. Standalone tools and command-line launches that open a file, project or comparison bypass the tour. To open it again, use the gear at the bottom left, **Settings → About** or **Toolbox**, or press `Ctrl+Shift+P` and search for “Feature tour”.
 
-## QCCOM 3.3 quick start
+## QCCOM 3.6.0 quick start
 
-**Connect a model in 3.3.0**
+**Check devices without an API key.** Click **AI** in the activity bar or press `Ctrl+Shift+I`, type “Scan my LAN for devices” and press `Ctrl+Enter`. QCCOM runs the query on your computer and shows the results in chat. See [Ask questions and read replies](#ask-questions-and-read-replies).
 
-1. Open **AI** and click **Set up model**, the current model, or the gear in compact view to open **Model connection**. Browse providers by category or search by name.
-2. For a cloud provider, click **Get API Key**. Sign in to the provider’s site, create a key and paste it into QCCOM. QCCOM never reads keys from your browser. For a local model, start the local server first.
+**Connect a model for the first time**
+
+1. Click **AI** in the activity bar or press `Ctrl+Shift+I`. Click the model name or **Model settings** at the top. Browse providers by category or search by name.
+2. For a cloud provider, click **Get API key**. Sign in to the provider’s site, create a key and paste it into QCCOM. QCCOM never reads keys from your browser. For a local model, start the local server first.
 3. Enter the model or deployment ID, or click **List models** to choose one. **Test connection** sends a short text request without project data. The provider may charge for it. For the agent, test tool calls as well. Click **Save and return**.
+4. Ask “How do I read signal strength from an AT response?” Click the up arrow or press `Ctrl+Enter`. Plain text goes directly to your cloud or local model. To ask about a capture, add **＋ → Recent logs**, review the preview and confirm.
 
 **Model IDs**. Type a model or deployment ID directly on any service. Listing and testing are optional. Each service remembers up to five previous IDs. Switching providers keeps temporary edits while settings stay open. Save and return commits only the selected service.
 
+**Choose a model.** Open **AI → Model settings → Model picks · Ling 3.3** to see recommendations by use case and copy model IDs. Consider DeepSeek V4.1 Flash for daily logs, Claude Sonnet 5.6 for multi-file changes and GPT-6.3 Astra for difficult investigations. The list is editorial guidance, not benchmark results. Aggregator IDs apply to ZenMux and OpenRouter. For local Ling 3.3 deployments, copy `inclusionAI/Ling-3.3-flash` and use the actual deployment ID exposed by your server. Check the service catalog for cloud availability.
+
+In the ZenMux and OpenRouter recommendation list, select **Main**, **Quick** or **Review** before applying a model. Only the selected role changes. **Use main model** clears that role’s override. Review models need tool support. Search “Ling 3.3” to locate the local deployment reference. An ID shown in a public model card can differ from your local server’s model ID.
+
+The ranking follows the selected role. Main prioritizes project work, Quick favors short questions and logs, and Review favors complex investigations. Changing the ranking leaves saved assignments intact. Provider search also checks saved main, quick, review and recent deployment IDs. “Ling 3.3” matches tagged deployments and excludes 3.30.
+
 **Ant Group and other models**. Search for inclusionAI and open **Model library** on ZenMux or OpenRouter to find Ling 3.2 Flash or Air. Check access and pricing with that provider. Under **vLLM / llama.cpp**, open **Model card** for Ling 3.3 Flash or Ring. Run a compatible local server first. Replace the repository name with the actual model ID served. QCCOM does not download model weights.
 
-**Automatic model selection**. A single connection works by default. Under advanced settings, optionally enter two more model IDs on the same service. A smaller model can handle short questions. Logs, attached code, proposals and the main project task use the main model. An independent model with tool support can review risks when you enable team investigation. Preview shows the actual models. Routing runs locally, uses no additional API calls and never switches providers. Model pricing may vary.
+**Assign models from the service list.** After loading the model list, choose the main, quick or review role and select a deployment. Search for “Ling 3.3” to find matching served IDs. Enter selects a single match. Click an entry when several match. Recommendation numbers apply to matching IDs on the selected aggregator. Check the role and pricing before saving. Temporary timeouts, rate limits and authentication errors preserve previous tool and streaming probe results. Slow requests show elapsed seconds. When a busy service returns a valid delay in seconds, use it to time your next manual retry.
 
-**Project agent in 3.2.0**. Open **AI → Project agent** and follow the [walkthrough](#project-agent) to reuse project notes, compare three independent investigations, choose from nine build and test profiles, and review a live serial query.
+**Automatic model selection**. A single connection works by default. Under advanced settings, optionally enter two more model IDs on the same service. A smaller model can handle short questions. Logs, attached code, proposals and the main project task use the main model. An independent model with tool support can review risks when you enable team investigation. When a request needs review, the preview shows the actual models. Routing runs locally, uses no additional API calls and never switches providers. Model pricing may vary.
 
-**Try an offline check**. Open **AI → Retest → 28 B sample → Run offline checks** to locate `+CSQ: 27,99` in a captured reply. No port, model or API key is required. Device queries require separate approval. See “Serial retests and evidence reports”.
+**Continue in a project**. Open a project with Git-tracked files and choose **AI → ＋ → Continue in project**. Follow the [project agent walkthrough](#project-agent) to reuse project notes, compare three investigations, choose from nine build and test profiles and approve a live serial query.
 
-To investigate a failed reconnect, put the serial log beside the code editor. Right-click the error in the log and select **Trace issue**. Click a line number to inspect the code or a commit ID to see what changed. To resume later, open **AI → Workspace snapshots** in the activity bar and save a snapshot. All these steps work locally without an API key.
+**Try an offline check**. Open **AI → ＋ → Local tools → Retest → 28 B sample → Run offline checks** to locate `+CSQ: 27,99` in a captured reply. No port, model or API key is required. Device queries require separate approval. See “Serial retests and evidence reports”.
+
+To investigate a failed reconnect, put the serial log beside the code editor. Right-click the error in the log and select **Trace issue**. Click a line number to inspect the code or a commit ID to see what changed. To resume later, open **AI → ＋ → Local tools → Workspace snapshots** in the activity bar and save a snapshot. All these steps work locally without an API key.
 
 ### Two windows and UI performance
 
@@ -102,48 +119,173 @@ Use the three buttons at the top of Git. Narrow windows shorten the labels and m
 
 ### Developer assistant
 
-Open **AI** in the activity bar. The timeline, local search, snapshots, retests and project actions work without a model. To ask a model a question, open **Model connection** using the model button at the top right.
+#### Chat window and shortcut
 
-- **Get API Key** opens the official key console for any of the 30 built-in cloud providers. If a provider does not list models, enter the model or deployment ID shown in its console. If you use iFlytek Spark, paste the HTTP service’s `APIPassword` for the selected model. For a self-hosted endpoint, start your server, select Chat Completions, Responses or Anthropic Messages and enter the API base URL. Remote services require HTTPS. Loopback servers may use HTTP. Changing a custom URL clears its key.
+Click **AI** in the activity bar or press `Ctrl+Shift+I` to show or hide chat. Right-click **AI** or use the chat title bar to change the window layout. Your conversation and draft stay with you.
+
+- **Dock in main window** puts chat on the right, or at the bottom in a narrow window with enough height. Drag the divider to resize. In smaller windows chat fills the workspace. Use the shortcut again to return to the project.
+- Use **Expand chat** to read a long reply. Choose **Open in a separate window** to move chat to another monitor. The pin icon opens a separate window with **Keep window on top** enabled so you can use a terminal or another app alongside it. **Unpin** leaves it in a separate window. Choose **Dock in main window** to bring it back.
+- Use the back arrow to return from settings or a local tool. Hiding chat pauses an active project task. You can switch layouts while it runs.
+
+#### Ask questions and read replies
+
+**Arrange your workspace.** Try “Open MQTT” or “Show code and serial side by side”. Use **Swap panes**, **Collapse split** or **Restore split** to adjust the result. On a narrow display, QCCOM stacks the panes or offers tabs if height is limited. When chat covers the workspace, opening a page reveals the project. Press `Ctrl+Shift+I` to bring chat back. Page changes do not initiate connections or transmit data.
+
+**Jump to project source.** Open a project in Code and say “Open project file src/main.c:32”. Or list project files and use the code icon in **File actions**, or say “Open row 1 in editor at line 32”. Only supported source and text files up to 2 MiB within the open project are eligible. QCCOM reuses an open tab to preserve edits. Check the listing again after changing projects or replacing a file.
+
+**Start F1 search in chat.** Open a project and try “Search project code for main”, “Search changed files for delay” or “Find symbol init”. Quote spaces and special characters, as in “Search project code for `AT+CSQ?`”. F1 uses your saved filters and unsaved editor buffers. Select a result and press **Enter**.
+
+**Work with your computer.** Try “List recent PDF files in Downloads”, “Open my Downloads folder” or “Show my system information and then check disk space”. Up to five explicit actions run in sequence. File searches list metadata in Desktop, Downloads, Documents or the project. Quote a file name fragment to filter by it. On Windows you can also launch Notepad, Calculator or Paint, list windows, or say “Maximize Notepad”. An ambiguous title leaves the windows unchanged.
+
+After a single folder lookup, try “Only CSV files”, “What about the desktop?”, “Clear filter” or “Open this folder”. Changing folders keeps the filter. Opening the folder never launches a file from the list. Specify the folder again after changing projects. A new question excludes previous attachments and the replies based on them. **Edit again** restores the question and its privacy restrictions.
+
+**Start with a local task.** In an empty conversation, use **Try a local task** to place an editable example in the composer. Nothing runs until you send it. Type “List the largest 5 PDF files in Downloads”, then choose **Filter** to change the order, date range or summary. The total covers all matches found during the bounded search. “Today” uses the local calendar date. “Last 7 days” covers the previous 168 hours. The list shows up to 24 matches.
+
+**Combine filters.** Try “List CSV files on my desktop and PDF files in Downloads” or “Find BIN files in Downloads containing ‘STM32’”. After searching one folder, “Only HEX files” keeps the name filter. “Clear name” and “All types” clear individual filters. Open **＋ → Try a local task** to see the examples again.
+
+**Check development tools.** Ask “Check my development tools” or “Check if Git and CMake are installed”. A position such as `#2` refers to the second entry in the app's PATH. Filter for missing or duplicate commands. QCCOM looks for known candidate filenames without running them or checking versions. Links and inaccessible folders may be skipped. A missing entry does not prove a tool is absent. Restart QCCOM after changing PATH.
+
+**Compare serial ports.** Ask “List my serial ports”, connect or unplug the adapter, then refresh or ask “Which serial port changed?” The latest local snapshot distinguishes new ports, missing ports and changed descriptions. It never opens a port. You can also ask “Is COM37 still present?” or follow up with “COM3”. If one disappearing port matches a new port by a unique description, it may have changed number. The description cannot establish device identity, availability or communication status. No port is switched.
+
+**Tile two windows on Windows.** Ask “Tile Notepad and Calculator side by side”. Make sure both windows are already open and have unique titles. For common app names QCCOM checks which process owns the window. Use a quoted, unique title fragment for a specific document. Both are placed on the display of the first window. If the second window closes while arranging the first, the first may have moved already.
+
+**Pick a window by number.** Ask “List windows” and use **Window actions**. For tiling, choose the left window first and then the right one. You can also say “Focus window 2” or “Snap window 3 right”. The list shows up to 36 windows. Refresh if a title changes or the application restarts. You can open Device Manager or Task Manager by name. Windows manages any permission prompts.
+
+**Keep the request local.** Start a request with “Local only”. Normal local queries work offline. A request that needs a model requires a local service under this restriction. **Stop task** cancels remaining steps. Submitted operations cannot be undone by stopping. Refresh keeps your draft and repeats the actual checks without resending the question. Use **Retry failed checks** to repeat unsuccessful reads. Actions that launch apps or move windows are excluded.
+
+**Investigate a slowdown.** Ask “Why is my computer slow?” With an eligible connection, QCCOM sends only predefined topics such as a slowdown to the model to choose read-only checks. The original request stays on this computer. QCCOM displays the measured results locally and excludes them from automatic follow-ups. Without a model it uses standard resource checks. A sample alone cannot prove the cause. Routine queries and explicit window actions run directly. Builds and file writes still require approval.
+
+**Check this computer.** In regular chat, try “What is my local IP?”, “List my serial ports” or “Show my system information”. These queries work without an API key or a running local model. Results stay on this computer and are excluded from automatic follow-up context. Click **Refresh** to run the query again.
+
+“Scan my LAN for devices” reads the local IPv4 neighbor cache and uses local mDNS to find devices advertising services. Cached devices may have gone offline. Devices that have never communicated with this computer may be missing. Check your router for the complete DHCP lease list. This query covers the current LAN only, with no port probing or custom targets.
+
+**Retry an interruption.** For ordinary chat, **Retry send** resends the original masked request in the same turn. The provider may charge again. Interrupted replies do not become automatic context. If the provider, key, project or masking rules change, the original request cannot be replayed. When fixing a key for the same service and project, review the restored masked question and send it manually. A new draft takes precedence.
+
+**Use a file result.** Ask “List the largest 5 PDF files in Downloads”. Choose **File actions**, or type “Copy path 1” or “Reveal file 2”. Windows selects the file in Explorer. Linux opens its folder. QCCOM never launches the file. Only displayed rows from one directory are eligible. QCCOM keeps the original order and checks file identity before acting. If a file moves or changes, refresh and check the number again. Copied paths are subject to your system clipboard sync settings.
+
+**Check two firmware files.** List BIN files in Downloads, check the row numbers and choose **File actions → Compare #1 and #2** or say “Compare files 1 and 2”. For a longer list, choose **Select two**, pick two rows and click **Compare**. The result counts all differing bytes, including extra data at the end, and shows the first difference as a zero-based offset and both SHA-256 checksums. Ask “SHA256 file 1” to check just one file. Only an explicit check or comparison reads file contents locally, up to 128 MiB per file. Contents stay on the computer.
+
+**Find companion files and verify a checksum.** After listing BIN files, say “Matching HEX for row 1” to keep the exact filename stem. To check a BIN against a trusted reference, enter “Verify SHA-256 for file 1” followed by a space and the 64 hexadecimal digits. The result and measured digest appear below the list.
+
+**Select a serial tab.** Ask “List my serial ports”, plug in one device and say “Switch to the new serial port”. You can also say “Switch to COM3”. Use the COM number when several ports appear. QCCOM checks the port list, preserves existing sessions and selects a tab without starting a connection, changing settings or sending data. Existing reconnection policies remain in effect.
+
+**Review the current log locally.** Try “Summarize current log”, then “Errors only”, “Check decoding” or “Last CSQ”. Choose **Inspect context** to review the suggested row and nearby events. Only the most recent 300 completed rows are checked, up to the first 512 bytes of each decoded line. TX rows do not count as errors or signal samples. Replacement characters and timeout keywords are clues. Signal summaries come from previously received `+CSQ` lines. No AT command is sent. “Signal range” shows the minimum and maximum RSSI indices. An index of 99 counts as unknown. When there are several errors, select **Issue rows** and inspect the first or most recent cases, up to 12 locations. After switching sessions, ask again. Refresh keeps these results local.
+
+**Analyze a saved log.** Ask “List LOG files in Downloads”, check the row number and say “Analyze log 1” or click the magnifier in **File actions**. A LOG or TXT file up to 128 MiB is checked locally for possible errors, timeouts, line numbers and +CSQ range. Unknown samples (99) are counted separately. Dated QCCOM recordings with direction tags include the longest RX/RB gap. Recognized TX lines are excluded from issues. Up to 4096 bytes per line are analyzed. GBK is tried on non-UTF-8 lines. A changed file, cancellation or timeout discards the result.
+
+**Check AT responses.** Try “Check serial AT responses” or ask “AT responses only” after a live log summary. QCCOM recognizes common AT commands and final text rows by direction. It estimates the longest response time for non-overlapping requests and flags AT+CSQ followed by OK without a valid +CSQ line. The same checks apply to saved text with QCCOM date and direction tags. Results only cover the sampled text and cannot establish byte loss.
+
+**Compare two debug sessions.** With two sessions in split view, ask “Compare both logs”. Check RX and TX counts, the latest receive times and possible errors. Use **Filter → Main only** or **Side only** to inspect one pane. You can also ask “Check side log”. Each pane contributes up to 300 completed rows. Time intervals may differ, so a count difference alone cannot establish packet loss. Ask again after swapping panes or reconnecting.
+
+Choose two already open COM tabs for a split view. After reviewing a live log, ask “Timeouts only” to inspect those positions separately.
+
+In split view, recent logs, recent events and project log attachments follow the focused debug pane. Attaching logs manually includes log text. Check the device data in the preview before sending.
+
+**Find earlier answers.** Press **Ctrl+F** in the chat input or select **＋ → Find in conversation**. Type a command, filename or error keyword to highlight matches. Expand a matching excerpt to read the exchange. The newest matches appear first. Search includes quick-model answers and the latest file action on a list. Unsent drafts are excluded. Click **×** to return to chat. Queries stay local and clearing chat clears the history.
+
+Use **Up / Down** to select a match and **Enter** or **Go to message** to jump to the original exchange. This leaves unsent text in place.
+
+**Reading long replies.** Scroll up in chat or a project task to pause automatic scrolling. Select **Jump to latest** to follow the reply again. In a narrow pane, use the down arrow.
+
+**Retry with the main model.** When an ordinary quick-model response is interrupted, choose **Retry with main model** to resend only the original masked question and its eligible context to the same service. The charge may differ. No retry is automatic. The next new question still follows your chosen routing. Each answer shows the actual model when space allows. Hover to see the full source. Closing the assistant cancels pending local steps. Already issued actions cannot be undone.
+
+**Get a second answer.** After a standalone quick-model answer, leave the composer empty and select **Ask main model too**. Only that masked question goes to the main model on the same service. Additional charges may apply. Expand **Quick model answer** to compare. Subsequent follow-ups use the main answer. This option is unavailable for requests with history, attachments or tools.
+
+**Continue an answer.** After a main-model answer, “Continue” and “Expand on step 2” keep that model. New questions still use normal routing. Hover over **QCCOM** above a reply to check the service and model selected for that turn, or see that the result came from this computer. Only the most recent eligible exchange can be included. If the tool probe failed, a project task stays in the editor as a draft.
+
+**Choose how to send one question.** If you have a quick model, choose **＋ → Main for one turn** to use the primary model directly. Choose **Fresh question** to skip the previous exchange while retaining chat history. Manual attachments stay included. Click **×** to reset. Sending restores automatic selection.
+
+**Ask a model**
+
+1. Type your question or use **＋ → Common questions** for serial, MQTT or coding prompts. Use **＋** to add **Recent logs** (up to 18 lines of 360 characters), **Function or selection** (up to 200 lines and 24,000 characters) or **Selected commit** (the commit ID). **Undo attachment** removes the last addition. After editing the draft, remove unwanted text manually. You can also right-click code and choose **Review selection with AI** or use **AI review** in Git to create a local draft.
+2. Click the up arrow or press `Ctrl+Enter`. QCCOM masks common secrets and sends ordinary text immediately, including to a cloud model. Project restrictions still apply. Check pasted text before sending. When attaching logs or code or requesting action proposals, review the address, model, attachments and masked text. Choose **Back to editing** to make changes, or **Send to cloud model** or **Send to local model** to approve. The provider may charge for requests and continue processing after you stop streaming.
+3. Markdown replies display headings, lists, quotes, tables and code. Select text to copy it, or use the copy icon on a highlighted code block. The copy icon at the top of the reply copies the Markdown source. Choose **＋ → Source** to view the latest reply as text. Very long replies fall back to plain text. Reading a reply never loads links or images.
+4. Type a follow-up. When the project, provider, key and model match and permissions allow, a read-only question can include a short excerpt from the last read-only exchange. Plain-text follow-ups go directly to the model with any eligible excerpt. Older messages are for reading only. You can also choose **＋ → Quote last reply**, or use **Check evidence** or **Plan a retest** under **Common questions**. With the editor empty, use **Edit again** to revise the last question. Use **＋ → Clear** to start fresh.
+
+With a project open, a request to inspect or change its code may open a [project task preview](#project-agent). Check the mode and scope before starting. For action proposals in ordinary chat, choose **Preview actions** and authorize local execution separately.
+
+#### Models and data access
+
+- Search for a name like Ling 3.3 and assign a matching saved deployment to a role. In advanced connection settings, select the main, quick or review model before testing text, tools or streaming. Each test contacts just the displayed deployment and may incur charges. Identical provider, address, key and model combinations share results. Unassigned roles use the main model.
+
+- **Get API key** opens the official key console for any of the 30 built-in cloud providers. If a provider does not list models, enter the model or deployment ID shown in its console. If you use iFlytek Spark, paste the HTTP service’s `APIPassword` for the selected model. For a self-hosted endpoint, start your server, select Chat Completions, Responses or Anthropic Messages and enter the API base URL. Remote services require HTTPS. Loopback servers may use HTTP. Changing a custom URL clears its key.
 - Each provider has its own settings. Keys stay in memory for the session unless you opt into encrypted storage under your Windows account. To remove a key from QCCOM, select the provider, click **Clear key** and confirm. To invalidate the key, revoke it on the provider’s site as well.
-- **Reuse assistant settings**. In **AI → Model connection**, import the circuit assistant’s saved endpoint and model. Enter the key separately. In **Circuit assistant → AI connection settings**, **Get API Key** appears for recognized cloud endpoints. To import the active connection instead, choose **Use developer assistant settings**. This includes the current session key. Circuit assistant keeps it in memory only. Alternatively, click **Load key from environment** to read `QCCOM_AI_API_KEY`. Reload the key after changing the circuit assistant’s endpoint or protocol.
-- **Local-only projects**. Enable **Only use local models for this project** under Model connection to allow new assistant requests and model lists only on loopback. A restricted draft keeps its protection when you switch projects. Clear the draft to start fresh. Project restrictions also apply to the circuit assistant. Manage MCP and external programs separately. You can also use **Project data restrictions** to keep code, logs, or all attachments on local models. Check manually pasted text separately.
-- In **Chat**, enter a question or start with a serial, MQTT or coding prompt. Use **＋ Context** to add **Recent logs** (up to 18 lines, 360 characters each), **Function or selection** or **Selected commit** (the commit ID). **Undo attachment** removes only the most recent addition. Once you edit the draft, remove unwanted text manually. Right-click selected code and choose **Review selection with AI**, or use **AI review** in Git, to prepare a local draft. Choose read-only analysis, suggested edits or desktop proposals. The 96 KiB prompt limit includes action instructions.
-- **Follow up**. Ask another question, check evidence or design a retest under a reply. This creates an editable, read-only draft with short excerpts of the previous exchange. Undo or preview before sending.
-- **Investigate failures**. The project agent can rank permitted sources and drafts using up to six symbols, error codes or log fragments. Inspect the referenced lines to confirm the cause. The agent pauses on repeated results or consecutive tool failures. Add clues or adjust the scope before resuming. Verification applies to the tested copy only.
-- **Review every request**. Enter additional redaction terms such as customer names, one per line, for this session. Press `Ctrl+Enter` in the editor or click **Preview request** to review the endpoint, model, attachment scope, filtered text and request body. Automatic masking covers common tokens, authorization headers, long device numbers and certificates. Check for missed fields and return to editing if needed. For remote services, confirm the disclosure scope before approving one submission. Preview again after changing the project, permissions or service. The provider may continue processing after you stop receiving.
-- Under **Model connection**, optionally test streaming and tool calls. Each test sends a separate request that may incur charges. The tool probe uses a no-op `qccom_ping` without project data. A successful text test does not guarantee tool support. If the streaming test fails, QCCOM uses ordinary replies. Questions and code reviews remain available if the tool test fails.
+- **Reuse assistant settings**. In **AI → Model settings**, import the circuit assistant’s saved endpoint and model. Enter the key separately. In **Circuit assistant → AI connection settings**, **Get API key** appears for recognized cloud endpoints. To import the active connection instead, choose **Use developer assistant settings**. This includes the current session key. Circuit assistant keeps it in memory only. Alternatively, click **Load key from environment** to read `QCCOM_AI_API_KEY`. Reload the key after changing the circuit assistant’s endpoint or protocol.
+- **Local-only projects**. Enable **Only use local models for this project** under **Model settings** to allow new assistant requests and model lists only on loopback. A restricted draft keeps its protection when you switch projects. Use **＋ → Clear** to start fresh. Project restrictions also apply to the circuit assistant. Manage MCP and external programs separately. You can also use **Project data restrictions** to keep code, logs, or all attachments on local models. Check manually pasted text separately.
+- Open **＋ → Models and permissions** to review attachments. Chat defaults to read-only. Choose **Suggest code changes only** or **Allow desktop action proposals** if needed. The 96 KiB prompt limit includes action instructions. Under **Additional terms to mask**, enter one term per line for this session. Masking covers common tokens, authorization headers, long device numbers and certificates. Check custom fields yourself. For requests that require confirmation, review the preview again if the project, service or permissions change.
+- In **Model settings**, optionally test streaming and tool calls. Each test sends a separate request that may incur charges. The tool probe uses a no-op `qccom_ping` without project data. Verify tool support separately after a successful text test. If streaming fails, QCCOM uses ordinary replies. Questions and code reviews remain available if the tool test fails.
+
+#### Local tools
+
+In regular chat, open **＋ → Local tools**. Issue tracing, snapshots, [retests](#serial-retests-and-evidence-reports) and desktop actions work offline.
+
+- Use **＋ → View recent events** to inspect serial input, or right-click a log line to start [diagnostics](#event-timeline-and-raw-recording).
+- Open the MCP entry under **＋ → Local tools** to configure debug session sharing.
 - **Trace issues**. Enter an error code, function or MQTT topic and press Enter. With a project open, the search covers recent logs, Git-tracked code and related commits. Click a result to navigate or choose **Add to AI draft**. The log search checks up to 8,192 recent lines or 2 MiB and lists up to 20 matches. A tag containing a commit cannot establish when an issue started.
 - **Workspace snapshots**. Name the snapshot and click **Save snapshot**. QCCOM keeps the latest 20. Reopen the same project before restoring its layout, open files, cursor and selected commit. Log navigation requires the original lines to remain in the buffer. Busy serial ports keep their settings. MQTT subscriptions are restored only when offline with the same broker settings. Restore leaves connections and branches alone. Snapshots omit passwords and log contents. Check paths, hostnames and topics before exporting JSON.
 - **Desktop actions**. Select a local action such as Git status, an offline Cargo check or test, or a CMake build. Alternatively, click **Preview actions** in a model response. Review the project path, proposed edit or target window for each step and click **Approve once**. Editor changes support undo and follow your autosave preferences. Builds and tests run project code and can write files. Use them only on trusted projects. On Windows you can select an external window to focus, tile left or right, maximize, restore or minimize. Output from the desktop actions page stays local until you explicitly add it to a draft and send it.
 
+#### Switching conversations
+
+On Windows and Linux, use **New chat** to keep your previous messages and unsent draft. Open **Chat** to search saved conversations by title, message or draft, rename them, or delete them with confirmation. Select a title to resume that conversation. Ctrl+F searches the active chat. Switching never replays an action or sends a message.
+
+Up to 16 chats share an 8 MiB budget for paused text. QCCOM will ask you to free space before exceeding the limit. Paused chats stay in memory and are cleared on exit or credential changes. Switch back to the original project to continue a project conversation. Stop active work or wait for it to finish before switching.
+
+#### Windows desktop tasks
+
+**Give an instruction in chat.** Press `Ctrl+Enter` after entering “Type “Hello” in Notepad” or “Click Refresh in the current window”. Use straight double quotes or “ ” around literal text. Try “Inspect the current screen and tell me the version number” with a vision model. No picker is required.
+
+1. **Locate.** The assistant matches up to three windows locally by application and title. “Current window” uses the foreground external window, or the previous eligible window in Z order when QCCOM has focus. Clarify ambiguous targets by typing a title fragment in chat. An explicit open request can start Notepad, Calculator or Paint.
+2. **Act.** A unique refresh button, a named navigation tab or simple user-supplied text for a unique empty editor may run automatically. Auto-fill checks emptiness before writing and reads the result back. Avoid simultaneous typing. Unclear, sensitive or overwriting operations stop or require review. Password fields, terminals and unverified controls are restricted.
+3. **Observe.** The primary model plans complex tasks using fresh observations. If no change is clear, the assistant reads the window twice more without replaying the click. Expand the action log for details. Chat tasks stop at 32 turns or 10 minutes. Press Esc in the assistant or use Stop to cancel future actions. Already submitted actions cannot be recalled.
+4. **Privacy.** Simple local actions work without an API key. Approve sharing the task, target titles, control descriptions and receipts with a remote model. Optionally reuse text access for identical windows for 15 minutes while the assistant stays open. A change to the project, endpoint or key invalidates access. Separate image access allows repeated images of the first target during this task. Hide sensitive content before approving. Image points must map to a single accessible clickable control. Custom canvases can be view-only.
+
+**Manual sequences** remain available from **AI → ＋ → Desktop task**. Select 1–3 restored windows and choose **Inspect controls**. Windows UI Automation lists up to 128 visible controls per window. The following settings apply to the manual page.
+
+- **Without a model**, pick a control and add a click, focus, navigation key or text replacement. Switch windows to add more steps. Review the ordered list and choose **Run listed steps once**. A sequence supports 16 steps. Text replaces the entire field with up to 512 characters on one line. Completed actions cannot be rolled back automatically.
+- **With a model**, enter a goal and review the model, endpoint and targets. You can authorize a specific refresh, paging, expand, collapse or tab control for one click. Focus and navigation inside a focused editor can run automatically. Review other clicks and text replacements before approving. QCCOM inspects the controls after each action for up to 16 turns. One correction is allowed for an invalid proposal. Check the window if delivery is uncertain.
+- **Image analysis** requires a vision model. Select **Include an image of the first window** and inspect the preview. Clicking the image selects the corresponding control locally. Images are not automatically redacted. Remote models only receive the first image in the first turn. Local models can receive updated target images. Custom canvases may be view-only. Protected windows, terminals and password fields are unsupported.
+- **Privacy**. Remote tasks require permission to send the goal, selected titles, controls and step receipts. Text redaction follows your settings. Use a local model or offline steps for restricted work. **Back to chat** keeps the report without automatically adding it to later prompts.
+- **Stop** using Esc in the assistant or the stop button. Leaving the task, closing the assistant or changing the project or model stops further actions. Select again if a window is reopened or renamed or the control is gone. Requests already submitted to Windows or the model cannot be recalled.
+
+**Project repair and retests**. The project agent prechecks Rust, C and C++ drafts for syntax errors. At the first verification in a temporary copy you can enable up to two automatic reruns of a failed command. Permission applies only to that task, command, build inputs and tools. Review new draft edits before retesting. Pausing or passing the check revokes permission. Applying edits to the project remains a separate decision.
+
 ### Project agent
 
-Choose a model that supports tool calls under **AI → Model connection**. Go to **AI → Project agent**. If no project is open, click **Open project** and choose a directory with Git-tracked files. Try “Use the serial log to investigate why MQTT retries drop from 30 seconds to 1 second. Check for counter wraparound, cite the evidence and add a regression test for attempts 256 and 257.”
+Choose a model that supports tool calls in **AI → Model settings** and open a project with Git-tracked files. In chat, choose **＋ → Continue in project**. Try “Use the serial log to investigate why MQTT retries drop from 30 seconds to 1 second. Check for counter wraparound, cite the evidence and add a regression test for attempts 256 and 257.” Use **＋ → Include chat draft** to bring in a draft from ordinary chat.
 
-1. Open the mode menu below the prompt. **Plan only** searches code, inspects symbols and Git changes, and proposes next steps. **Code and verify** can also draft changes across files and request checks. Attach **Recent logs** or **Function or selection** as needed. File tools read from disk, so save any edits you want the agent to see.
-2. **Review what leaves your computer.** Press `Ctrl+Enter` in the editor or click **Preview task** and check the project, model, masked text and attachments before clicking **Start task**. Both modes contact the model. Cloud requests require approval each round by default. **Allow consecutive requests** lets this task automatically send search results, source excerpts and verification output in later requests. Additional charges may apply. Local models default to consecutive requests. Masking can miss sensitive data. Use project data restrictions for confidential work.
+1. In a new task, open **＋ → Task settings**. **Plan only** searches code, inspects symbols and Git changes, and proposes next steps. **Code and verify** can also draft changes across files and request checks. Attach **Recent logs** or **Function or selection** as needed. File tools read from disk, so save any edits you want the agent to see.
+2. **Review the request.** Click the up arrow or press `Ctrl+Enter`. Check the project, model, masked text and attachments. Expand **Inspect full request JSON** for details. Cloud requests default to **Send this turn**, or **Send in parallel** for a team. Enabling automatic follow-up requests and approving **Allow consecutive requests** lets future requests include search results, source excerpts and verification output. Additional charges may apply. For local models, click **Start task**. Local requests default to automatic follow-ups. Builds, hardware actions and file writes require separate approval.
 3. **Check the plan and results.** Approve each verification separately. QCCOM copies eligible tracked files and all drafts to a temporary directory and runs the exact build or test steps in the preview. Project code can still access local files and the network. Approve only trusted projects. After a failure, the model can use the output to revise the draft and request another check.
-4. **Review and apply.** Inspect each diff, choose files, click **Apply selected files** and confirm. Verify again if you apply only a subset. **Undo changes** checks that the files still match what QCCOM wrote. If the branch, index or target files changed, review the current state and start a new task. The agent does not automatically commit, push or flash devices.
-5. **Switch tasks.** Closing the assistant pauses your task. You may still be charged for requests already sent. Choose **New task** to start another investigation and **Tasks** to return. Tasks, unapplied drafts and undo history live in memory for this session only. Review any work you want to keep before quitting.
+4. **Review file changes.** The **File changes** card in chat shows the file count, lines added and removed, and verification status. After the task ends and before writing, click an existing filename to jump to its source. Expand **Show line-by-line diff** to inspect paths and changes. Files are selected by default. Keep the files you want, click **Apply to project**, check the full paths and click **Confirm write**. Unsaved edits to target files block the write. Verify again if you apply a subset.
+5. **Undo a write.** On the same card, choose **Undo write → Confirm undo**. QCCOM checks the file contents, restores previous contents and removes files created by the write. If the branch, index or files have changed, inspect the current state first. The agent never automatically commits, pushes or flashes devices.
+6. **Switch tasks.** After pausing or finishing, use **＋ → Tasks** to create or switch tasks. The list holds up to five tasks. Closing chat pauses an active task. Previously sent requests may still be billed. Tasks, drafts and undo records stay in memory during this session. Clearing a task or quitting removes its undo records and leaves applied files on disk.
 
-The default budget is 12 rounds, adjustable from 2 to 24. Each task can use up to 32 rounds and 64 tool calls in total, with changes to up to 16 files of 512 KiB each. The agent edits eligible Git-tracked text files and can create source files in directories that already contain tracked files. Temporary copies are limited to 20,000 files and 256 MiB in total.
+**Switch to analysis.** Pause and say “Inspect `retry.rs`, no edits”. Subsequent requests omit edit, create, verification and hardware tools. Choose **Continue coding** when ready to make changes. Before the first request is sent, returning to edit restores the original goal and subsequent instructions. Oversized requests leave the paused queue and draft intact.
 
-After planning, use **Continue coding** to reuse the investigation. Pause to resume later or add instructions to skip queued calls and preview a revised request. In the draft review, click an existing filename to visit its source. The task list holds up to five tasks.
+**Propose related edits together.** The agent can propose up to eight replacements against one version of a file. A starting line can disambiguate repeated text. Each original block must match exactly and ranges must be disjoint. Any failure leaves the whole draft unchanged. Later edits preserve your file selections. Pausing prevents late results from overwriting accepted drafts.
 
-#### Agent workspace in 3.2.0
+**Test a subset before writing.** Tick files in the change card and click **Check selected**. Review the command and paths before running once. Existing unchecked files use their on-disk content. Unchecked new files are absent. Output from this check stays local and separate from model-requested verification. Rerun after changing the selection. Project code runs with your account permissions, so only run trusted projects.
 
-Use **Chat** to describe the goal, inspect tool output and handle approvals. Check progress and the latest verification in **Overview**, then review individual diffs in **Changes**. **Collaboration** shows independent findings and **Project memory** keeps reusable notes. Switch views as you work in a narrow window.
+**Resume interrupted members.** Completed reports and selections stay intact. Choose **Resume interrupted** to continue pending read-only checks and preview outstanding requests again. **Skip pending** goes to the coordinator preview with selected reports. Previously sent requests count toward the original budget and may be billed.
+
+The default budget is 12 rounds. Adjust it from 2 to 24 under **＋ → Task settings**. Each task can use up to 32 rounds and 64 tool calls in total, with changes to up to 16 files of 512 KiB each. The agent edits eligible Git-tracked text files and can create source files in directories that already contain tracked files. Temporary copies are limited to 20,000 files and 256 MiB in total.
+
+After planning, choose **Continue coding** to reuse your investigation. You can pause and resume, or add instructions to skip queued calls and preview a revised request. If the new instructions exceed the input or tool limit, or require local processing on a cloud connection, the queue stays paused. Clear those instructions to resume the original task. The agent can search for up to six symbols, error codes or log fragments and rank matches by coverage and rarity. If it pauses after repeated results or consecutive tool failures, add clues before resuming.
+
+#### Agent workspace
+
+Inspect results, handle approvals and review file changes directly in chat. Click a group of successful tool calls to inspect it. In **＋ → Task settings**, enable **Show tool steps** or open **Overview** or **Team investigation**. Use the back arrow to return to regular chat. If a task exists, use the history icon to **Resume last chat**.
 
 **Keep a finding for the next session**
 
-1. In **Project memory**, create a note under the board and interface category, such as “115200 baud, 8N1, CRLF for AT queries.” You can also extract a summary after pausing or finishing a task. Check the findings and verification status before saving.
+1. In **＋ → Project memory**, create a note under the board and interface category, such as “115200 baud, 8N1, CRLF for AT queries.” You can also extract a summary after finishing a task and before applying files. Check the findings and verification status before saving.
 2. Each local project directory has its own notes, including separate Git worktrees. The limit is 64 notes per project and 6 KiB per note body. Notes are stored locally in plain text. Keep secrets out and restrict sensitive notes to local models.
 3. Reopen the project, search for notes, select the ones to add to your task draft and review the request. The 16 KiB attachment limit includes selected notes hidden by a filter. Saving or pinning a note never sends it. Deleting a note leaves copies already attached to tasks intact.
 
 **Compare three investigations**
 
-Before previewing a new task, open the mode menu and enable **Multi-agent**. Review and authorize the member requests. Three read-only investigators use the selected model in parallel with independent conversations. One traces the code, another checks risks and edge cases, and the third designs tests. Each gets up to three rounds and eight tool calls. Additional API charges may apply. Members cannot edit, build or operate hardware. In **Collaboration**, select the finished reports to include, then review the main agent request separately. Clear all selections for an independent assessment.
+Before previewing a new task, open **＋ → Task settings** and enable **Multi-agent**. Review and authorize the member requests. Three read-only investigators work in parallel using the models shown in the preview. Each has its own conversation. One traces the code, another checks risks and edge cases, and the third designs tests. Each gets up to three rounds and eight tool calls. Additional API charges may apply. Members cannot edit, build or operate hardware. In **Team investigation**, select the finished reports to include, then review the main agent request separately. Clear all selections for an independent assessment.
 
 **Choose a project check**
 
@@ -169,9 +311,9 @@ Prepare the toolchain and dependencies locally. Detection suggests candidates wi
 
 ### Event timeline and raw recording
 
-- Right-click a log line and choose log diagnosis, or open recent events in **AI assistant**. Local analysis gathers the selected line and up to 12 buffered lines before it and 24 after. Select an event to check its time, byte count and the first 4,096 bytes in HEX. The error-to-reconnect interval relies on keywords. Verify the device state and message IDs separately.
+- Right-click a log line and choose log diagnosis, or choose **AI → ＋ → View recent events**. Local analysis gathers the selected line and up to 12 buffered lines before it and 24 after. Select an event to check its time, byte count and the first 4,096 bytes in HEX. The error-to-reconnect interval relies on keywords. Verify the device state and message IDs separately.
 - Trace the relevant code or add a line or event range to a draft. Adding evidence leaves the draft local.
-- For complete RX, connect the port and open **AI → Workspace snapshots → Raw serial recording**. Check the port and choose a new BIN file. This records subsequent incoming bytes for that session without TX, timestamps, line numbers or extra line endings. The text recording and auto-save settings are separate.
+- For complete RX, connect the port and open **AI → ＋ → Local tools → Workspace snapshots → Raw serial recording**. Check the port and choose a new BIN file. This records subsequent incoming bytes for that session without TX, timestamps, line numbers or extra line endings. The text recording and auto-save settings are separate.
 - Click **Stop recording**, wait for the file to finish writing and verify the byte count. A reconnect requires a new recording. Treat backlog, write errors and length mismatches as incomplete evidence. Raw BIN files are unredacted.
 - **Read the recording index**. Choosing `rx.bin` also creates `rx.bin.jsonl`. Use new filenames and keep both files private. The `start` record identifies the port, session and settings. Each `rx` record maps its `offset` and `len` to a byte range in the BIN. The host records block receipt in UTC microseconds (`utc_us`). Individual bytes have no wire-level timestamps.
 - **Check completeness**. Compare `written_bytes` and `sha256` in the `stop` record with the BIN. Treat a missing `stop` after a crash or power loss, a digest or length mismatch, or `complete: false` as incomplete. If the recording queue cannot accept another block (4 MiB or 4,096 entries), raw recording stops and normal serial reception continues. On Windows, `driver` records capture driver warnings. The `overflow_reports` count measures observed reports. It cannot establish how many bytes were lost. A quiet driver cannot rule out loss.
@@ -179,14 +321,14 @@ Prepare the toolchain and dependencies locally. Detection suggests candidates wi
 
 ### Serial retests and evidence reports
 
-**Run offline first**. In **AI → Retest**, select an AT query and CR or CRLF. Save and load templates to reuse the query, timing, assertions and MQTT settings. Templates omit samples and device authorization. Topics and expected messages may be sensitive.
+**Run offline first**. In **AI → ＋ → Local tools → Retest**, select an AT query and CR or CRLF. Save and load templates to reuse the query, timing, assertions and MQTT settings. Templates omit samples and device authorization. Topics and expected messages may be sensitive.
 
 1. Click **28 B sample** to restore the example template. Alternatively, paste text or HEX, open a raw BIN sample or select lines in the serial log and click **Use selected RX**. This reads primary RX only, excluding TX, system lines and monitor port B. Limit each sample to 64 KiB. Use HEX or BIN to preserve exact line endings and binary data.
 2. **Match lines** checks full lines in order, allowing other lines in between. A trailing `*` matches a non-empty suffix. For example, `+CSQ: *` checks that a value was returned. Enter `+CSQ: 27,99` to require those values. **Exact HEX** checks every RX byte, including echo and line endings.
 3. Click **Run offline checks**. In the sample, `+CSQ: 27,99\r\n` starts at offset 9 and occupies 13 bytes. Removing these bytes leaves 15 bytes and should fail the original assertion. Passing establishes only that the sample matched.
 4. For **Check MQTT message**, enter the exact topic, expected full payload and actual offline message. Before testing hardware, connect MQTT and subscribe to the topic. Each round compares the first matching-topic message observed after write acknowledgement, byte for byte. This test never publishes or subscribes automatically. Timing alone cannot establish which device produced a message. Clear the topic and expected payload to disable this check.
 
-**Retry interval experiment**. In **AI → Retest**, simulate 300 retries locally. Keep the defaults of 1 s initially and a 30 s cap. Select the 8-bit wrapping counter and jump to **#257**. The interval drops to 1 s. Switch to stopping the counter at the cap to see the interval stay at 30 s from retry 6 onward. This exercise sends no device commands. Verify actual firmware behavior separately.
+**Retry interval experiment**. In **AI → ＋ → Local tools → Retest**, simulate 300 retries locally. Keep the defaults of 1 s initially and a 30 s cap. Select the 8-bit wrapping counter and jump to **#257**. The interval drops to 1 s. Switch to stopping the counter at the cap to see the interval stay at 30 s from retry 6 onward. This exercise sends no device commands. Verify actual firmware behavior separately.
 
 **Authorize one hardware run**. Use only a physical module known to support the selected AT query. Each round writes real bytes and cannot be rolled back. Only the listed AT queries can run. Sample contents are never executed.
 
@@ -200,8 +342,8 @@ Prepare the toolchain and dependencies locally. Detection suggests candidates wi
 
 ### Review edits in a temporary copy
 
-1. In an editable project file, select up to 24,000 characters within 72 KiB and press `Ctrl+I`. Describe the intended change, preview and confirm. You can retrieve your previous draft.
-2. Once a recognized replacement arrives, open **Code review**. Select individual blocks or discard all. The original text must occur in the selection and match uniquely. If the project, file or draft changed, select the code again and press Ctrl+I.
+1. In an editable project file, select up to 24,000 characters within 72 KiB and press `Ctrl+I`. Describe the intended change, preview and confirm. Choose **＋ → Restore previous draft** to recover your question.
+2. Once a recognized replacement arrives, choose **Preview actions** to open **Code review**. Select individual blocks or discard all. The original text must occur in the selection and match uniquely. If the project, file or draft changed, select the code again and press Ctrl+I.
 3. Optionally approve an offline Cargo check or test, or a CMake build, in a temporary copy. It includes Git-tracked files on disk and the proposed target draft, up to 20,000 files and 256 MiB. Other unsaved drafts, untracked dependencies and the original build cache may be absent. Project programs can still access local files and the network. Run trusted projects only. You can stop the task or copy its results.
 4. Apply selected changes to the editor. Autosave settings still apply. Press `Ctrl+Z` once to undo. Verify hardware separately.
 
@@ -219,7 +361,7 @@ The thin **activity bar** on the far left switches between the pages:
 |---|---|
 | Serial | Serial log and send controls. Connection state appears at the bottom. |
 | MQTT, BLE, TCP, SSH | Click a protocol to open its workspace. Right-click to choose where it docks. A dot shows connection or receive activity. |
-| AI | **Developer assistant** connects logs, code and Git, saves snapshots and accesses the model you configure. |
+| AI | Press `Ctrl+Shift+I` to show or hide the **Developer assistant**. Right-click to dock, expand, pop out or pin chat. |
 | `</>` | **Code**: browse source code next to the log. |
 | Branch | **Git**: branches, commit graph and diffs. |
 | Two panes | **Compare**: folder, text, hex, table compare and three-way merge. |
@@ -1075,6 +1217,7 @@ Every shortcut can be changed in Settings → Keyboard Shortcuts (`Ctrl+K Ctrl+S
 | Ctrl+K Ctrl+S | Keyboard shortcuts |
 | Ctrl+K Ctrl+T | Toggle dark / light theme |
 | Ctrl+Shift+D / E / G / M / B | Debug / Code / Git / Compare / Toolbox page |
+| Ctrl+Shift+I | Show / hide AI chat |
 | Ctrl+Shift+N | New window |
 
 **Debug page**

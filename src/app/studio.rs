@@ -2,18 +2,26 @@
 use super::*;
 mod agent;
 mod ask;
+mod at_trace;
 mod backoff;
+mod computer;
 mod connection;
 mod desktop;
 mod evidence;
 mod guard;
 pub(crate) mod key_portals;
+pub(crate) mod markdown;
+mod neighbors;
+mod os_facts;
+mod os_files;
 mod patch;
+mod pilot;
 mod privacy;
 mod provider;
 mod retest;
 mod routing;
 mod scene;
+mod surface;
 #[cfg(test)]
 mod tests;
 mod trace;
@@ -54,25 +62,30 @@ impl App {
 
 #[derive(Default, PartialEq, Clone, Copy)]
 enum Tab {
-    #[default]
     Agent,
+    #[default]
     Ask,
     Review,
     Trace,
     Retest,
     Scene,
     Desktop,
+    Pilot,
     Models,
 }
 enum Answer {
+    ComputerStep(computer::Progress),
+    Computer(computer::Report),
     Delta(String),
     Finish(Result<Vec<String>, String>, provider::Usage),
 }
 #[derive(Default)]
 pub(super) struct Studio {
     pub open: bool,
-    docked: bool,
+    surface: surface::Surface,
     agent: agent::Agent,
+    pilot: pilot::Pilot,
+    desktop_grant: Option<pilot::Grant>,
     ask: ask::AskState,
     setup: Option<connection::Setup>,
     saved: provider::Accounts,
@@ -100,10 +113,11 @@ pub(super) struct Studio {
     output: String,
     note: String,
     in_flight: Option<Receiver<Answer>>,
+    computer_job: Option<computer::Job>,
     asking_list: bool,
     allow_plan: bool,
     private_draft: bool,
-    focus_layer: Option<egui::LayerId>,
+
     tracing: Option<Receiver<Result<trace::Hits, String>>>,
     hits: trace::Hits,
     origin: String,
@@ -128,10 +142,16 @@ impl Studio {
         self.events.truncate(40);
     }
     pub(super) fn editing(&self, ctx: &egui::Context) -> bool {
-        self.open && self.focus_layer.is_some() && ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).is_some_and(|r| Some(r.layer_id) == self.focus_layer)
+        self.open && self.surface.editing(ctx)
     }
 
     fn send(&mut self, ctx: &egui::Context, root: Option<PathBuf>, list: bool, private: bool) {
+        self.send_inner(ctx, root, list, private, false)
+    }
+    fn send_inner(&mut self, ctx: &egui::Context, root: Option<PathBuf>, list: bool, private: bool, primary_retry: bool) {
+        if primary_retry && (list || !self.direct_chat()) {
+            return;
+        }
         if self.in_flight.is_some() {
             return;
         }
@@ -143,7 +163,7 @@ impl Studio {
             self.note = "此工程或草稿仅限本机模型。请选择本机服务，或先清空受限草稿。".into();
             return;
         }
-        let profile = self.question_profile();
+        let profile = if primary_retry { self.profile.clone() } else { self.question_profile() };
         let question = if list {
             String::new()
         } else {
@@ -159,7 +179,7 @@ impl Studio {
                 || p.name != self.profile.name
                 || p.model != profile.model
                 || p.key_id != crate::history::store::hash_of(profile.key.as_bytes())
-                || p.stream != self.profile.stream
+                || p.stream != profile.stream
                 || p.mode != (self.allow_plan, self.allow_edits)
             {
                 self.note = "请求目标或授权变更，请重新预览".into();
@@ -183,6 +203,7 @@ impl Studio {
             self.audit(format!("发送问题 · {} / {} · {} 字节", profile.name, profile.model, question.len()));
         }
         self.asking_list = list;
+        self.ask.started = Some(std::time::Instant::now());
         self.in_flight = Some(rx);
         let _ = std::thread::Builder::new().name("qccom-assistant".into()).spawn(move || {
             let mut usage = provider::Usage::default();
@@ -197,10 +218,17 @@ impl Studio {
             ctx.request_repaint()
         });
     }
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn poll(&mut self, ctx: &egui::Context) -> Option<crate::serial::PortEntry> {
+        let mut navigate = None;
         for _ in 0..128 {
             let Some(next) = self.in_flight.as_ref().map(Receiver::try_recv) else { break };
             match next {
+                Ok(Answer::ComputerStep(step)) => {
+                    self.note = step.label;
+                    if !step.completed.is_empty() {
+                        self.output = step.completed;
+                    }
+                }
                 Ok(Answer::Delta(s)) => {
                     self.note = "正在生成…".into();
                     self.output.push_str(&s)
@@ -208,12 +236,27 @@ impl Studio {
                 Err(mpsc::TryRecvError::Empty) => break,
                 answer => {
                     self.in_flight = None;
+                    let computer_job = self.computer_job.take();
                     match answer {
+                        Ok(Answer::Computer(mut result)) => {
+                            if self.open && computer_job.as_ref().is_some_and(|job| !job.refreshing && !job.row_action) {
+                                navigate = result.executed.take_port_view();
+                            }
+                            if let Some(path) = result.executed.take_clipboard() {
+                                if !self.open || !computer_job.is_some_and(|job| job.row_action && !job.refreshing) {
+                                    self.note = t("已取消").into();
+                                    continue;
+                                }
+                                ctx.copy_text(path);
+                            }
+                            self.finish_computer(result)
+                        }
                         Ok(Answer::Finish(Ok(models), _)) if self.asking_list => {
                             self.models = models;
                             self.note = format!("已读取 {} 个模型", self.models.len())
                         }
                         Ok(Answer::Finish(Ok(_), usage)) => {
+                            self.chat_delivery(true);
                             self.usage = usage;
                             self.note = "回复完成".into();
                             if self.safety.reviewed {
@@ -232,8 +275,14 @@ impl Studio {
                                 }
                             }
                         }
-                        Ok(Answer::Finish(Err(e), _)) => self.note = e,
-                        _ => self.note = "请求已停止".into(),
+                        Ok(Answer::Finish(Err(e), _)) => {
+                            self.chat_delivery(false);
+                            self.note = e;
+                        }
+                        _ => {
+                            self.chat_delivery(false);
+                            self.note = "请求已停止".into();
+                        }
                     }
                     break;
                 }
@@ -260,6 +309,7 @@ impl Studio {
         if self.in_flight.is_some() || self.tracing.is_some() || self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100))
         }
+        navigate
     }
 }
 fn ready<T>(slot: &mut Option<Receiver<Result<T, String>>>) -> Option<Result<T, String>> {

@@ -210,7 +210,7 @@ impl App {
             self.studio.actions.retain(|a| !matches!(a, Action::Replace{path,..} if path==&p.path));
             p.blocks.clear();
             self.goto_pane(Pane::Code);
-            self.studio.open = false;
+            self.studio_reveal_project();
         }
         Ok(())
     }

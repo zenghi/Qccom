@@ -37,5 +37,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does a 200 ms gap show up as +0 ms at midnight?](33-replay-clock.md) · [简体中文](../replay-clock.zh-CN.md). Compare timestamps, scheduled waits and byte progress across eight offline logs.
 - [Why does a 100 ms gap turn into one second after saving a filtered log?](34-filtered-copy.md) · [简体中文](../filtered-copy.zh-CN.md). Compare a selected row with the saved view and locate missing records offline.
 - [Why does searching for 4F 4B in HEX view find a different row?](35-log-views.md) · [简体中文](../log-views.zh-CN.md). Search the same RX messages in three views and reopen copies of ASCII and Chinese text.
+- [Why do 18 bytes and 9 bytes look the same in a QCCOM log?](36-ansi-tabs.md) · [简体中文](../ansi-tabs.zh-CN.md). Compare ANSI colors, tabs and spaces in three RX messages and count the bytes in each saved view.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

@@ -33,3 +33,5 @@
 如果用方向键复核，选中 `pwm_a` 后从 10 µs 连按两次右方向键。A 先停在下降沿 35 µs，再到上升沿 110 µs。B 保持不动。也可以用文本编辑器检查文件头的 `$timescale 1 us $end`，每个时间单位是 1 µs，`#110` 表示从起点算起的 110 µs。
 
 [QCCOM 工具箱手册](USER_GUIDE.zh-CN.md#数据和协议) · [在官网电路示例中观察 PWM 经过 RC 滤波后的变化](https://www.zenghi.com/qccom-guides/lab/circuit/)
+
+[频率相同，为什么滤波输出看起来像一条直线？在 C5 里检查纹波](pwm-ripple.zh-CN.md)

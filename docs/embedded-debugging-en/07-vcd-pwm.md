@@ -33,3 +33,5 @@ Divide the high time by the period. For `pwm_a`, 25 ÷ 100 gives **25%**. For `p
 For a keyboard check, select `pwm_a` and press the right arrow key twice starting at 10 µs. A visits the falling edge at 35 µs before reaching the rising edge at 110 µs. B stays put. You can also inspect the file in a text editor. Its `$timescale 1 us $end` header sets one tick to 1 µs, so `#110` means 110 µs from the time origin.
 
 [QCCOM toolbox manual](../USER_GUIDE.md#toolbox) · [See how an RC filter responds to PWM in a QCCOM circuit example](https://www.zenghi.com/qccom-guides/lab/en/circuit/)
+
+[Check for ripple in C5 when the filtered PWM output looks flat](27-pwm-ripple.md)

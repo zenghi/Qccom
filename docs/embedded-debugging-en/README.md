@@ -56,5 +56,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why does one ADDR= match become four after copying a serial log?](52-log-directions.md) · [简体中文](../log-directions.zh-CN.md). Preserve direction markers, compare whole rows with character selections and check how Echo TX affects imported records.
 - [Why does the QCCOM VCD cursor skip 20 ns?](53-vcd-xz.md) · [简体中文](../vcd-xz.zh-CN.md). Distinguish unknown from high impedance, then move a cursor stop by changing one bit.
 - [Why do the same 17 bytes have a zero S7 address after splitting?](54-srec-split.md) · [简体中文](../srec-split.zh-CN.md). Read the first S3, compare the S7 entry and check your own S-Record exports.
+- [Why does a new subscriber see online after I received offline?](55-mqtt-will.md) · [简体中文](../mqtt-will.zh-CN.md). Compare MQTT Will Retain with publication Retain, trace both exit paths and distinguish an empty message from no replay.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)

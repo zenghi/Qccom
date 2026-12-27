@@ -1,0 +1,8 @@
+fixture	line_1	line_2	points
+plain	0, 20k	50, 5k	0:20000,50:5000
+broken	0, 20k	50°C, 5k	0:20000
+one	0, 20k	-	0:20000
+reverse	50, 5k	0, 20k	0:20000,50:5000
+units	0, 20kΩ	50, 5kΩ	0:20000,50:5000
+space	0, 20kΩ	50, 5 kΩ	0:20000,50:5
+beta	-	-	-

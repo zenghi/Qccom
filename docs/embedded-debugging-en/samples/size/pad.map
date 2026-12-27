@@ -1,0 +1,63 @@
+
+Discarded input sections
+
+ .comment       0x00000000       0x20 sample.o
+ .note.GNU-stack
+                0x00000000        0x0 sample.o
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+FLASH            0x08000000         0x00010000         xr
+RAM              0x20000000         0x00004000         rw
+*default*        0x00000000         0xffffffff
+
+Linker script and memory map
+
+
+.text           0x08000000        0x0
+ .text          0x08000000        0x0 sample.o
+
+.iplt           0x08000000        0x0
+ .iplt          0x08000000        0x0 sample.o
+
+.rodata         0x08000000       0x10
+ *(.rodata*)
+ .rodata.signature
+                0x08000000       0x10 sample.o
+                0x08000000                signature
+
+.rel.dyn        0x08000010        0x0
+ .rel.got       0x08000010        0x0 sample.o
+ .rel.iplt      0x08000010        0x0 sample.o
+
+.data           0x20000000      0x420 load address 0x08000010
+ *(.data*)
+ .data          0x20000000        0x0 sample.o
+ .data.config   0x20000000       0x10 sample.o
+                0x20000000                config
+ *fill*         0x20000010       0x10
+ .data.buffer   0x20000020      0x400 sample.o
+                0x20000020                buffer
+
+.got            0x20000420        0x0 load address 0x08000430
+ .got           0x20000420        0x0 sample.o
+
+.got.plt        0x20000420        0x0 load address 0x08000430
+ .got.plt       0x20000420        0x0 sample.o
+
+.igot.plt       0x20000420        0x0 load address 0x08000430
+ .igot.plt      0x20000420        0x0 sample.o
+
+.bss            0x20000420       0x10 load address 0x08000430
+ *(.bss*)
+ .bss           0x20000420        0x0 sample.o
+ .bss.scratch   0x20000420       0x10 sample.o
+                0x20000420                scratch
+ *(COMMON)
+
+/DISCARD/
+ *(.comment)
+ *(.note*)
+LOAD sample.o
+OUTPUT(pad.elf elf32-i386)

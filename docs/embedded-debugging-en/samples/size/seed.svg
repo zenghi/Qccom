@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="396" viewBox="0 0 1080 396">
+  <title>base.map to seed.map, one buffer in two memory budgets</title>
+  <desc>The initial bytes for buffer start at 0x08000020 in Flash. The writable array starts at 0x20000010 in RAM. Each costs 1024 bytes, and the CSV row sums both changes.</desc>
+  <rect width="1080" height="396" fill="#0a1621" rx="16"/>
+  <g font-family="DejaVu Sans Mono,monospace" font-size="24" fill="#c7d9e9">
+    <text x="43" y="52" font-weight="bold">base.map → seed.map</text>
+    <text x="1037" y="52" text-anchor="end">.data.buffer</text>
+    <rect x="42" y="83" width="442" height="194" rx="12" fill="#163b3b"/>
+    <rect x="596" y="83" width="442" height="194" rx="12" fill="#29324f"/>
+    <text x="74" y="130" fill="#83f5cf" font-weight="bold">FLASH · LMA</text>
+    <text x="628" y="130" fill="#b3c6ff" font-weight="bold">RAM · VMA</text>
+    <g font-size="42" fill="#fff" font-weight="bold">
+      <text x="72" y="192">+1024 B</text>
+      <text x="626" y="192">+1024 B</text>
+    </g>
+    <text x="74" y="244">0x08000020</text>
+    <text x="628" y="244">0x20000010</text>
+    <path d="M505 180H573M554 161L573 180 554 199" fill="none" stroke="#e8f6ff" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M43 308H1037" stroke="#385166" stroke-width="2"/>
+    <text x="43" y="359" fill="#f9cf88" font-weight="bold">CSV delta</text>
+    <text x="1037" y="359" fill="#f9cf88" text-anchor="end" font-weight="bold">1024 + 1024 = 2048</text>
+  </g>
+</svg>

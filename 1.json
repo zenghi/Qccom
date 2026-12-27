@@ -1,9 +1,9 @@
 {
   "version": "3.6.0",
-  "url": "https://raw.githubusercontent.com/zenghi/Qccom/2f8609ae52b1140796c7a3c3689a61f693057439/qccom.exe",
+  "url": "https://order-1309900828.cos.ap-shanghai.myqcloud.com/qccom.exe",
   "sha256": "a480454b20054389fdd83180eda996f764dacfc91826ffc91d1d762ec362924e",
   "size": 20815872,
-  "url_linux": "https://raw.githubusercontent.com/zenghi/Qccom/2f8609ae52b1140796c7a3c3689a61f693057439/qccom-linux-x64",
+  "url_linux": "https://order-1309900828.cos.ap-shanghai.myqcloud.com/qccom-linux-x64",
   "sha256_linux": "8ec00beee6c5ebc4da5c2c3859ab52d8978e825d99ebd848466137cf9bbf7b7c",
   "size_linux": 26023408,
   "date": "2026-12-27",

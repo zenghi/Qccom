@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<device schemaVersion="1.3">
+  <name>LoggerLab</name><version>1.0</version><description>A fictitious data logger</description>
+  <addressUnitBits>8</addressUnitBits><width>32</width>
+  <size>8</size><access>read-write</access><resetValue>0x00</resetValue><resetMask>0xFF</resetMask>
+  <peripherals><peripheral>
+    <name>LAB</name><description>Offline example only</description><baseAddress>0x00001000</baseAddress>
+    <registers><register>
+      <name>CTRL</name><description>Sample configuration</description><addressOffset>0x04</addressOffset>
+      <resetValue>0xA5</resetValue>
+      <fields>
+        <field><name>EN</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+        <field><name>MODE</name><lsb>1</lsb><msb>2</msb>
+          <enumeratedValues>
+            <enumeratedValue><name>Idle</name><value>0</value></enumeratedValue>
+            <enumeratedValue><name>Single</name><value>1</value></enumeratedValue>
+            <enumeratedValue><name>Stream</name><value>2</value></enumeratedValue>
+            <enumeratedValue><name>Burst</name><value>3</value></enumeratedValue>
+          </enumeratedValues>
+        </field>
+        <field><name>GAIN</name><bitRange>[6:4]</bitRange></field>
+      </fields>
+    </register></registers>
+  </peripheral></peripherals>
+</device>

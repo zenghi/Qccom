@@ -44,5 +44,6 @@ Reproducible examples for embedded developers. The supplied records and files ar
 - [Why did a single OLED pixel move within an 18-byte array?](40-oled-bitmap.md) · [简体中文](../oled-bitmap.zh-CN.md). Compare four scan modes, bit order and inversion with two tiny PNGs and 32 reference arrays.
 - [Both addresses say 0x16. Where is 55 in the left BIN?](41-bin-alignment.md) · [简体中文](../bin-alignment.zh-CN.md). Move an insertion across a 16-byte row boundary and compare aligned reports with raw file offsets.
 - [Why does 4K75 read as 4.8 kΩ with four bands?](42-resistor-bands.md) · [简体中文](../resistor-bands.zh-CN.md). Decode the stripes and compare one reading with both tolerance intervals.
+- [Why does a change from 0x25 to 0xA5 show no field changes?](43-svd-fields.md) · [简体中文](../svd-fields.zh-CN.md). Flip unnamed bits and compare two register dumps with a small fictional SVD.
 
 [QCCOM website](https://www.zenghi.com/en/) · [Public source repository](https://github.com/zenghi/Qccom)
